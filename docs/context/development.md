@@ -20,3 +20,14 @@ Date/time (with timezone), task and outcome; planning revision/commit consumed; 
 - No website implementation started. No uncommitted or unpushed project changes. Next: continue discovery in the Inverno ChatGPT project.
 
 Planning snapshot: d69002295c27bfcb55d4b413e414e6af75b5fcb1
+
+## Development environment readiness audit (2026-12-02 20:35 +06:00, Asia/Dhaka)
+
+- Outcome: ready for discovery and general local development. No missing mandatory prerequisites and no website implementation, stack choice, deployment, CI workflow or new dependency. No software, plugins or accounts added, and no persistent machine, Git, or security settings changed. Main was clean at 4f5c9a37bacb11c0121a6d4b56320886086927ba.
+- Machine: Windows 11 Pro 25H2 x64, Intel i5 (4 cores / 8 threads), Intel UHD Graphics, approximately 16 GiB RAM and 58 GiB free disk. Memory available at the initial check was about 3.2 GiB. WSL2 and the existing Docker engine responded. No container or browser downloads were needed.
+- Smoke tests: Node 24.11.0 and npm 11.6.1 generated a lockfile offline, ran npm ci, and passed a Node test in a temporary fixture. Python 3.14.3 created a venv, ran pip check and executed an in-memory SQLite query. Node served an IPv4 loopback page. Edge DevTools automation clicked it at 390 CSS pixels and captured a PNG. Headless WebGL2 context creation and WebP encoding succeeded. Loopback ports 4173 and 5173 accepted IPv4 and IPv6 binds at the test. Existing Docker listeners occupied IPv4 5432, 6379, and 8080.
+- Repository evidence: authenticated GitHub API and remote-ref reads succeeded. Gitleaks 8.30.1 reported zero matches over 12 locally reachable commits and rejected a synthetic credential fixture in a disposable clone. The configured pre-commit hook ran. Tested ignore rules hid private fixture paths and permitted the environment template. No tracked files matched ignore rules. Actions is enabled with read-only default workflow permissions and no workflows.
+- Follow-ups: system Node is behind the official 24.x LTS update (24.23.0 at audit time). Keep the machine-wide install until the owner approves a patch or a project-specific runtime is selected. An inherited Codex shell omitted GitHub CLI and Gitleaks despite their registry PATH entries. The audit refreshed only the current process PATH. The GitHub connector allows all actions without prompts, the CLI credential has broad scopes, and server-enforced branch rules remain unavailable on this plan. No permissions were changed.
+- Next: continue discovery. Once implementation is approved, pin one runtime and package manager, commit its lockfile, and add minimal PR checks. Evaluate Playwright, accessibility checks, visual baselines, Lighthouse, image processing and optional motion against a real page. Choose data, migration, backup and deployment tooling after architecture approval. No unpushed implementation work.
+
+Planning snapshot: e5e7172380e4b8e7b48b92040127be070f575848

@@ -36,3 +36,4 @@ Discovery and feasibility phase. New website, no existing site source to import.
 
 ## Change log
 - 2026-12-02: Initial seed by ChatGPT, after two-way GitHub handshake. Confirmed facts separated from observations, proposals and unresolved details.
+- 2026-12-02: Context bridge operational. PR #1 merged at 4f5c9a37bacb11c0121a6d4b56320886086927ba; Codex acknowledgement verified at 9b34d8417f902386ada14f66ea2e6f7fa3bc7fdf. ChatGPT project instructions are present. The on-demand helper is committed; Codex reports successful concurrency and working-tree preservation tests (not independently rerun by ChatGPT). Dedicated context branch remains convention-protected; no website implementation authorization or new product requirements. Continue discovery.

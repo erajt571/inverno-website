@@ -28,7 +28,9 @@ Discovery and feasibility phase. New website, no existing site source to import.
 - Historical promotion content is not evidence of a current offer or permanent pricing rule.
 
 ## Observed after-sales policy (owner report, 2026-12-03)
-- Customers are expected to pay delivery charges for exchanges and returns. Some do not pay and Inverno absorbs the loss. Exact amounts, refused COD treatment, return eligibility/window, defective or wrong-item exceptions, cancellation and refund terms remain unresolved; do not treat the current practice as a finalized published customer policy.
+- Customers ordinarily pay delivery charges for exchanges and returns. Some do not pay and Inverno absorbs the loss.
+- Owner clarified on 2026-12-03: customers may exchange products within 72 hours of receipt; Inverno bears additional delivery charges for wrong product/order, wrong size sent by Inverno, or defective product. Customers may cancel orders before dispatch without charges. These are confirmed business rules, not yet a finalized public policy text.
+- Unresolved: return eligibility and time window (72 hours explicitly confirmed for exchanges only), refund method/timing, advance payment refund handling for free pre-dispatch cancellation, exact charge amounts/legs, refused COD treatment, defect reporting deadline and exchange condition requirements. Do not invent restrictions or apply the exchange deadline to returns or defects without clarification.
 
 ## Proposed after-sales and customer notification workflows (not yet approved)
 - Handle cancellation, refused/failed delivery, return and exchange from the original order in the simple owner portal. Record actual return receipt and condition before restocking; support partial returns/exchanges and link replacement dispatch to original order; reserve replacement variant only when approved. Record actual extra delivery charges, amount recovered, merchant-borne loss and any refund manually; avoid full accounting or automatic refunds. Preserve order, payment and stock history. Exact transitions and charge/refund rules require approval.
@@ -36,7 +38,7 @@ Discovery and feasibility phase. New website, no existing site source to import.
 
 ## Unresolved / next discovery
 - Final assortment, product fields, media, sizing guidance, stock and catalogue policies.
-- Full order state machine, edits, cancellation timing, returns/exchanges, failed deliveries, COD settlement, payment evidence, shipping zones/rates and exceptions.
+- Full order state machine, edits, cancellation implementation and advance refunds, remaining return/exchange details, failed deliveries, COD settlement, payment evidence, shipping zones/rates and exceptions.
 - Checkout/identity requirements, notifications, content management, owner permissions, operational reports, security/privacy, accessibility, performance and hosting/operational costs.
 - Approved visual direction and actual assets; architecture, stack, data model, implementation phases and acceptance tests.
 - No raw transcripts imported. This initial seed uses recoverable summaries of the Dec 1 planning chat and Dec 2 brand-assets chat; reconcile against originals as the project progresses. Do not treat omissions as decisions.
@@ -48,3 +50,5 @@ Discovery and feasibility phase. New website, no existing site source to import.
 - 2026-12-02: General environment audit received from Codex (see development.md, readiness entry). No mandatory missing prerequisite reported; no new installation or website code. ChatGPT reviewed published findings and actual .gitignore, pre-commit hook and AGENTS.md; local tests not independently rerun. Advisory follow-ups before implementation: recheck fresh-shell GitHub CLI/Gitleaks PATH, runtime support and patch status, credential least privilege, free memory/disk and port conflicts; add framework-specific ignore rules and pinned dependencies only after architecture approval. Prefer minimal browser/test tooling and defer heavier optional tools. No new implementation authorization; resume discovery.
 
 - 2026-12-03: Master Planning & Business Requirements — owner reported customer-paid delivery for returns/exchanges with occasional unrecovered charges borne by Inverno. Recorded current practice, unresolved policies and proposed simple after-sales workflow separately. Recovered prior notification/advance-payment proposals; no final approval or implementation authorization.
+
+- 2026-12-03: Master Planning & Business Requirements — owner confirmed 72-hour exchange window after receipt, merchant-paid delivery for wrong order/size or defects, and free cancellation before dispatch. Preserve outstanding return/refund and failed-delivery questions. Recommended fresh chat for storefront/customer experience at this discovery checkpoint; no implementation authorization.

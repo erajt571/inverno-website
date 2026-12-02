@@ -1,0 +1,38 @@
+# Environment variables and local overrides
+.env
+.env.*
+.envrc
+.envrc.local
+.direnv/
+!.env.example
+!.env.sample
+!.env.template
+!.env.*.example
+!.env.*.sample
+!.env.*.template
+
+# Credentials and private keys
+.aws/
+.ssh/
+.gnupg/
+.secrets/
+secrets/
+credentials/
+credentials.json
+secrets.json
+.netrc
+_netrc
+.git-credentials
+.codex/auth.json
+*.key
+*.pem
+*.p12
+*.pfx
+*.kdbx
+
+# Local-only notes, exports, and machine files
+/local-only/
+*.log
+.DS_Store
+Thumbs.db
+Desktop.ini

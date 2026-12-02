@@ -1,5 +1,5 @@
 # Inverno planning context
-Revision: 2026-12-02 — initial recovered context; not a complete transcript.
+Revision: 2026-12-03 — discovery updates; not a complete transcript.
 Owner of this document: ChatGPT Inverno Project. Codex reads it, proposes changes via development status, and does not silently reinterpret requirements.
 
 ## Status and scope
@@ -27,6 +27,13 @@ Discovery and feasibility phase. New website, no existing site source to import.
 - Immersive art-directed campaigns, editorial discovery, shoppable lookbooks, refined intentional motion and exceptional mobile UX are exploratory creative ideas, not an approved final design or mandatory feature list. Maintain the high ambition while evaluating feasibility.
 - Historical promotion content is not evidence of a current offer or permanent pricing rule.
 
+## Observed after-sales policy (owner report, 2026-12-03)
+- Customers are expected to pay delivery charges for exchanges and returns. Some do not pay and Inverno absorbs the loss. Exact amounts, refused COD treatment, return eligibility/window, defective or wrong-item exceptions, cancellation and refund terms remain unresolved; do not treat the current practice as a finalized published customer policy.
+
+## Proposed after-sales and customer notification workflows (not yet approved)
+- Handle cancellation, refused/failed delivery, return and exchange from the original order in the simple owner portal. Record actual return receipt and condition before restocking; support partial returns/exchanges and link replacement dispatch to original order; reserve replacement variant only when approved. Record actual extra delivery charges, amount recovered, merchant-borne loss and any refund manually; avoid full accounting or automatic refunds. Preserve order, payment and stock history. Exact transitions and charge/refund rules require approval.
+- Previous planning discussion proposed immediate checkout receipt, SMS on receipt/confirmation/dispatch, optional delivered SMS/email, private unguessable no-account status link, manually entered REDX tracking, manual bKash advance verification with deduction from remaining COD, and owner-controlled exceptions. Customer notification channel, costs, provider, duplicate REDX notifications and payment state rules not finalized. Do not implement automated customer risk scoring based on profile or communication style.
+
 ## Unresolved / next discovery
 - Final assortment, product fields, media, sizing guidance, stock and catalogue policies.
 - Full order state machine, edits, cancellation timing, returns/exchanges, failed deliveries, COD settlement, payment evidence, shipping zones/rates and exceptions.
@@ -39,3 +46,5 @@ Discovery and feasibility phase. New website, no existing site source to import.
 - 2026-12-02: Context bridge operational. PR #1 merged at 4f5c9a37bacb11c0121a6d4b56320886086927ba; Codex acknowledgement verified at 9b34d8417f902386ada14f66ea2e6f7fa3bc7fdf. ChatGPT project instructions are present. The on-demand helper is committed; Codex reports successful concurrency and working-tree preservation tests (not independently rerun by ChatGPT). Dedicated context branch remains convention-protected; no website implementation authorization or new product requirements. Continue discovery.
 - 2026-12-02: User requested a Codex prompt for pre-development dependency/tooling readiness checks and appropriate installations in the existing setup chat. Prompt supplied for user to submit; scope is environment audit and justified general-purpose preparation, not website implementation or stack selection. Architecture-specific packages, paid services, significant system changes and external account connections remain deferred or require explicit user approval. Findings to be published by Codex in development.md; no installations verified yet.
 - 2026-12-02: General environment audit received from Codex (see development.md, readiness entry). No mandatory missing prerequisite reported; no new installation or website code. ChatGPT reviewed published findings and actual .gitignore, pre-commit hook and AGENTS.md; local tests not independently rerun. Advisory follow-ups before implementation: recheck fresh-shell GitHub CLI/Gitleaks PATH, runtime support and patch status, credential least privilege, free memory/disk and port conflicts; add framework-specific ignore rules and pinned dependencies only after architecture approval. Prefer minimal browser/test tooling and defer heavier optional tools. No new implementation authorization; resume discovery.
+
+- 2026-12-03: Master Planning & Business Requirements — owner reported customer-paid delivery for returns/exchanges with occasional unrecovered charges borne by Inverno. Recorded current practice, unresolved policies and proposed simple after-sales workflow separately. Recovered prior notification/advance-payment proposals; no final approval or implementation authorization.

@@ -1,0 +1,38 @@
+# Inverno planning context
+Revision: 2026-12-02 — initial recovered context; not a complete transcript.
+Owner of this document: ChatGPT Inverno Project. Codex reads it, proposes changes via development status, and does not silently reinterpret requirements.
+
+## Status and scope
+Discovery and feasibility phase. New website, no existing site source to import. Do not begin implementation until user explicitly authorizes it. Technology, architecture, final design and complete requirements are not locked. GitHub private repository is shared context/implementation infrastructure.
+
+## Confirmed direction
+- Inverno Apparels is a small-scale clothing business currently using Instagram. Public storefront should aspire to an international digital flagship, not merely a polished local shop. Benchmarks supplied/discussed: Aritzia, Sézane, Lilith. User wants substantially better creative quality than preliminary direction.
+- Ambitious storefront; simple, practical, mobile-friendly private owner portal. Preserve the owner's familiar workflow and avoid needless operational complexity.
+- Discovery proceeds deliberately; clarify business realities and feasibility before design or build commitments.
+- Project chat handles planning, research, design, business requirements and independent audits. Codex implements approved scope, tests, debugs and deploys as requested. Recommend fresh project chats when context quality starts to degrade; maintain continuity.
+
+## Approved in principle: orders and inventory
+- Existing workflow: Instagram chat -> product selection, phone and delivery address -> owner confirmation -> REDX pickup request. Parcels collected daily; most orders are COD.
+- Direct website checkout and manually entered Instagram orders should feed a unified owner order management workflow. Instagram orders continue; do not assume Instagram integration. Owner reviews/confirms orders; pack, arrange REDX manually initially, track dispatch/delivery/payment statuses. Automated courier integration deferred; not a launch requirement.
+- Owner currently tracks stock mentally. Keep inventory simple: enter starting quantity once per actual sellable SKU; reserve on owner confirmation; deduct on dispatch; cancellation before dispatch releases reservation; manual restock. Detailed return, failed delivery, reconciliation and edge-case rules not yet approved.
+- Catalogue supports independent optional size and colour dimensions, including one or multiple values or neither dimension, in any combination. Track stock against actual sellable size/colour combination; do not assume all products are multi-variant or free size. Prevent over-reservation; exact implementation is not decided.
+- Editable product content and central inventory are agreed direction. COD settlement details remain a proposal requiring confirmation.
+
+## Observed delivery/payment policy (owner report; not fixed checkout rules)
+- Approximately 95% COD. Inside Dhaka delivery BDT 80. Outside Dhaka BDT 100–150 depending on REDX; examples Savar BDT 100, Chattogram BDT 150.
+- Owner sometimes requests delivery charge in advance via bKash, tries to collect it for outside-Dhaka orders, but applies discretion. Do not hard-code a universal mandatory advance policy. Exact zone mapping, calculation, payment verification, exceptions and owner override workflow need discovery.
+
+## Brand and creative exploration
+- Instagram page screen recording 17636.mp4 supplied in ChatGPT project as preliminary visual reference only. User intends to supply original HD logo, product photos and other brand materials before actual build. Those assets are not in this repository; do not invent final media or infer live product availability.
+- Immersive art-directed campaigns, editorial discovery, shoppable lookbooks, refined intentional motion and exceptional mobile UX are exploratory creative ideas, not an approved final design or mandatory feature list. Maintain the high ambition while evaluating feasibility.
+- Historical promotion content is not evidence of a current offer or permanent pricing rule.
+
+## Unresolved / next discovery
+- Final assortment, product fields, media, sizing guidance, stock and catalogue policies.
+- Full order state machine, edits, cancellation timing, returns/exchanges, failed deliveries, COD settlement, payment evidence, shipping zones/rates and exceptions.
+- Checkout/identity requirements, notifications, content management, owner permissions, operational reports, security/privacy, accessibility, performance and hosting/operational costs.
+- Approved visual direction and actual assets; architecture, stack, data model, implementation phases and acceptance tests.
+- No raw transcripts imported. This initial seed uses recoverable summaries of the Dec 1 planning chat and Dec 2 brand-assets chat; reconcile against originals as the project progresses. Do not treat omissions as decisions.
+
+## Change log
+- 2026-12-02: Initial seed by ChatGPT, after two-way GitHub handshake. Confirmed facts separated from observations, proposals and unresolved details.

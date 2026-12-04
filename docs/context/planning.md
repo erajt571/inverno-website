@@ -1,5 +1,5 @@
 # Inverno planning context
-Revision: 2026-12-03 — discovery updates; not a complete transcript.
+Revision: 2026-12-04 — discovery updates; not a complete transcript.
 Owner of this document: ChatGPT Inverno Project. Codex reads it, proposes changes via development status, and does not silently reinterpret requirements.
 
 ## Status and scope
@@ -58,3 +58,5 @@ Discovery and feasibility phase. New website, no existing site source to import.
 - 2026-12-03: 03 — Storefront Design & UX — user clarified provisional creative preference: Option B (immersive, cinematic brand-first experience) with the shopping accessibility, usability and commercial practicality of Option C (hybrid flagship). Explicitly defer final creative direction until original available brand assets have been supplied and reviewed; do not rush or lock homepage/design decisions beforehand. User is considering a Google Drive folder for asset sharing; access, completeness and supported media review are not yet verified. No approved final creative direction or implementation authorization.
 
 - 2026-12-04: 03 — Storefront Design & UX — user requested an editable persistent discovery questionnaire allowing partial answers, deferral and later revisions. Created [Inverno — Live Discovery Questionnaire](https://docs.google.com/spreadsheets/d/1MFXFfaOHyRaGoqp9hs-dCSVU_aiGnyu1oKcMtfE7B_U/edit) with 67 questions across nine topics, stable IDs, answer fields and statuses. Read live responses during subsequent planning conversations; reconcile confirmed decisions into planning.md, flag contradictions and discuss drafts. The sheet is a discovery input, not implementation authorization or replacement for the GitHub source of truth. Asset-dependent questions initially deferred. No new feature approvals.
+
+- 2026-12-04: Brand Assets & Creative Direction — user supplied a [Google Drive asset folder](https://drive.google.com/drive/folders/12qJJxAwGU3_2ed9Nh_k3_3ya18ko3wnw?usp=drive_link), explicitly incomplete with more materials to be added. ChatGPT verified folder listing and direct children of five subfolders (logo PNG and AI source, eight product subfolders, six videos, one interactive-story PNG, and 44 additional media files). File-level visual review and completeness, rights, current catalogue status and media suitability are not yet verified. Treat Drive as a working asset reference, not a finalized catalogue; do not copy raw assets into Git or begin implementation. Re-read live folder when needed.

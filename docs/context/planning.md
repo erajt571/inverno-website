@@ -1,5 +1,5 @@
 # Inverno planning context
-Revision: 2026-12-04 — discovery updates; not a complete transcript.
+Revision: 2026-12-05 — discovery updates; not a complete transcript.
 Owner of this document: ChatGPT Inverno Project. Codex reads it, proposes changes via development status, and does not silently reinterpret requirements.
 
 ## Status and scope
@@ -68,3 +68,5 @@ Discovery and feasibility phase. New website, no existing site source to import.
 - 2026-12-04: Storefront concept review, V2 correction. For the next private study, the user explicitly prefers the original campaign’s editorial framing and scroll choreography, with V2’s shade and angle controls, size and measurements, quick view and bag with delivery estimates. Retire the uniform two-column catalogue as the main browsing layout. Explore asymmetric full-bleed imagery, knit detail and Olive/White/Burgundy transitions with native vertical scrolling, transform/opacity motion and reduced-motion support. These are review criteria for the concept. Final creative direction, merchandise facts and website implementation remain open.
 
 - 2026-12-05: Continuing storefront discovery — user confirmed preference for V3's layout and shopping flow, but identified the first draft's use of actual campaign footage as the source of its artistic quality. Review the full available collection together, not a bolero-centric storefront; use Lilith, Sézane and Aritzia as benchmarks while aiming substantially higher in creative quality. User will confirm the actual shop assortment, prices, sizes and measurements before build. These are confirmed creative review criteria, not final design or implementation approval. Drive assets are still being supplied; do not infer catalogue facts or lock the design before review.
+
+- 2026-12-05: Live Drive inventory rechecked. Nine product folders now listed (44 product-folder image files, including screenshots): Halter top, Sleeveless Polo, Square Neck Top, Pointelle knit Cardigan, Mesh Shirt, Cable knit Co-ords set, Bolero sets, Argyle Cardigan, Co ords. Separate campaign folder and six named videos in Videos, including Season 2, Season 3 and S3 trailer; additional footage includes large original files. This is folder/file metadata verification only, not a fresh frame-by-frame or complete visual review; media quality, rights and final availability still open. Questionnaire readback: 0 answered, 6 deferred; no additional decisions. Benchmark Lilith refers to lilith.fit. No new design or feature approval.

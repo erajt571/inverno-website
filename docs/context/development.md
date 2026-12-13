@@ -40,3 +40,12 @@ Planning snapshot: e5e7172380e4b8e7b48b92040127be070f575848
 - No uncommitted or unpushed repair work. The shared protocol amendment remains a proposal. No website implementation, deployment, procurement or requirement changes. Next step is independent verification of the merged code and this live entry. Website work requires separate authorization.
 
 Planning snapshot: a42f588e856c2d90068b6a392dead06de950d676
+
+## P1 preflight — 2026-12-13 13:22 +06:00
+
+- Owner authorized B08 P1 only. Started from clean main 53df1ce39dec742351bcc2ad60cfdb2099b8c069. Repaired helper read and rechecked the seven documents at the snapshot below. B01 closed. Planning through P0 closure reconciles with v1.2, S01–13 (58 decisions, AUD-01 deferred), A01–10, IA-01–13 and F01–26.
+- Git blobs, in helper order, protocol d3b8b9249baca4f45ea0c0a0ae2968b3ed6efc57, planning c2e5531d16e922a9746e7a9c15c3e861386b0a0c, development 4839ee3901c6a47ef7b735dbe02f7ff366218464, Studio f400979ad796b54c13e8ec0f8e1c8287a94880ae, architecture bc8774c5666a9941868aa41fe2aff02681874557, integrated audit 4bbd80c440ee56e067ceb629852cd9e9e5b86050, baseline 996922e4b85edd260333d9bc98eb42daeb8b1a99.
+- Recovered all three user-designated HTML originals from local Downloads into ignored local-only/reference. Desktop and Mobile match recorded hashes and sizes. All 58 embedded media and four font payloads match between them, including protected 202. Owner Portal V1 title and 55 lines consistent with planning, 97,561 bytes, first SHA-256 92f72a24bb7764324a3306878791fa21b7df200c75a3aaf7feeaeafa0aa00a8c. No prior independent Studio digest. Private Drive manifest contains 138 distinct source IDs with checksums. Rights, exact original mapping and physical device tests remain gated. Ignore probes passed and no tracked ignored files.
+- Local uncommitted dev container setup on codex/p1-checks, no application implementation yet. Next is CI with real InnoDB and disposable failure controls. No procurement, host selection, data import or deployment.
+
+Planning snapshot: 15c6d9ca5901bfe42329c9a27b094544deaff162

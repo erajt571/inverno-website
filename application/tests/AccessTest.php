@@ -162,4 +162,13 @@ final class AccessTest extends AppTestCase
         $this->travel(10)->days();
         $this->visit('/session')->assertUnauthorized();
     }
+
+    public function test_assertion_endpoints_are_throttled(): void
+    {
+        $this->visit('/sign-in')->assertOk();
+        for ($i = 0; $i < 10; $i++) {
+            $this->visit('/assertion/options', '{}')->assertOk();
+        }
+        $this->visit('/assertion/options', '{}')->assertStatus(429);
+    }
 }

@@ -11,7 +11,11 @@ final class StudioRequest
     public function handle(Request $request, Closure $next): Response
     {
         if (! $request->isMethodSafe()) {
-            abort_unless($request->isJson() && strlen($request->getContent()) <= 65536, 400);
+            if ($request->routeIs('studio.upload')) {
+                abort_unless((int) $request->header('Content-Length') <= 8388608, 413);
+            } else {
+                abort_unless($request->isJson() && strlen($request->getContent()) <= 65536, 400);
+            }
             abort_unless(hash_equals($request->session()->token(), (string) $request->header('X-CSRF-TOKEN')), 419);
         }
 

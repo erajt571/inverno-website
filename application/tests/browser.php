@@ -37,5 +37,8 @@ foreach ($response->headers->getCookies() as $cookie) {
         $headers['Set-Cookie'] = (string) $cookie;
     }
 }
-echo json_encode(['status' => $response->getStatusCode(), 'body' => $response->getContent(), 'headers' => $headers], JSON_THROW_ON_ERROR);
+ob_start();
+$response->sendContent();
+$body = (string) ob_get_clean();
+echo json_encode(['status' => $response->getStatusCode(), 'body' => base64_encode($body), 'headers' => $headers], JSON_THROW_ON_ERROR);
 $kernel->terminate($request, $response);

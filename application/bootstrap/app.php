@@ -13,6 +13,7 @@ Passkeys::ignoreRoutes();
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(using: function (): void {
+        Route::domain(config('app.shop'))->name('shop.')->group(base_path('routes/shop.php'));
         Route::domain(config('app.shop'))->get('/health', fn () => view('health'));
         Route::domain(config('app.studio'))->middleware('web')->group(base_path('routes/studio.php'));
     })

@@ -36,3 +36,22 @@ _netrc
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# Private references, originals and application runtime output
+/reference/
+/originals/
+/Inverno-*.html
+/application/vendor/
+/application/node_modules/
+/application/public/build/
+/application/public/hot
+/application/storage/*
+!/application/storage/.gitignore
+/application/bootstrap/cache/*
+!/application/bootstrap/cache/.gitignore
+/application/.phpunit.cache/
+/application/.phpunit.result.cache
+/application/.phpstan.cache/
+/application/auth.json
+*.sql
+*.sql.gz

@@ -1,0 +1,35 @@
+name: inverno-p1
+services:
+  sql:
+    image: mariadb:11.4@sha256:221c31c85c2243416cd7067326bc803694243bcf1d1edd3e655bee3e3124a476
+    environment:
+      MARIADB_RANDOM_ROOT_PASSWORD: "yes"
+      MARIADB_DATABASE: inverno_testing
+      MARIADB_USER: fixture
+      MARIADB_PASSWORD: local-dummy
+    tmpfs: [/var/lib/mysql]
+    healthcheck:
+      test: [CMD, healthcheck.sh, --connect, --innodb_initialized]
+      interval: 2s
+      timeout: 4s
+      retries: 30
+  check:
+    build: dev
+    volumes:
+      - ./application:/app
+      - vendor:/app/vendor
+      - modules:/app/node_modules
+      - ./dev:/checks:ro
+    environment:
+      APP_ENV: testing
+      DB_HOST: sql
+      DB_DATABASE: inverno_testing
+      DB_USERNAME: fixture
+      DB_PASSWORD: local-dummy
+    depends_on:
+      sql:
+        condition: service_healthy
+    command: sh /checks/check.sh
+volumes:
+  vendor:
+  modules:

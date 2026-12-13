@@ -49,3 +49,11 @@ Planning snapshot: a42f588e856c2d90068b6a392dead06de950d676
 - Local uncommitted dev container setup on codex/p1-checks, no application implementation yet. Next is CI with real InnoDB and disposable failure controls. No procurement, host selection, data import or deployment.
 
 Planning snapshot: 15c6d9ca5901bfe42329c9a27b094544deaff162
+
+## P1 checks — 2026-12-13 13:32 +06:00
+
+- [Draft PR #3](https://github.com/erajt571/inverno-website/pull/3) codex/p1-checks cf85352fa717477ea8c5692def15919f6e1c87ba. B02/B08/B11, A01/A06, IA-01, F22. Locked dependencies, isolated Compose, checks and reference manifest before application code. No unpushed changes at checkpoint. Only development blob changed since preflight, to 7f532cbdb665f751c40e5510ea1952e915e1f9f7.
+- Local PHP 8.4.28, Composer 2.11.3, Laravel 13.46.0, Node 24.24.0, npm 11.21.3, MariaDB 11.4.14 InnoDB. Locked install, platform, both audits, Pint, PHPStan level 6 passed. PHPUnit 13.5.2 EngineTest rollback saw zero persisted rows (1 test, 2 assertions). Disposable failing assertion returned 1. Gitleaks 8.30.1 staged and history scans clean. A sequential synthetic AWS-shaped example was missed in an isolated repo. Synthetic GitHub-shaped example blocked the hook (exit 1), and the CI stdin probe returned detection code 42 as required. No real secrets. Scanning supplements manual review.
+- Hosted CI verification pending. Next is stacked portable application foundation, using Laravel's first-party passkeys package directly for a restricted route surface. No merge or deployment.
+
+Planning snapshot: 73a45bc3a123f40d2e0655aa81c50ade6042fe6b

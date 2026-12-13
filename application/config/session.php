@@ -1,7 +1,7 @@
 <?php
 
 return [
-    'driver' => 'database',
+    'driver' => 'private-database',
     'lifetime' => 14 * 24 * 60,
     'encrypt' => true,
     'cookie' => '__Host-inverno-studio',

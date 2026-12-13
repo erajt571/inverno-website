@@ -16,6 +16,7 @@ type Draft = {
   chart: { part: string; size: string; label: string; value: string }[]
 }
 type Source = {
+  suggested?: Draft['chart']
   name: string
   issues: string[]
   fields: Record<string, { label: string; value: string; note: string }>
@@ -29,6 +30,7 @@ type Entry = {
   archived: boolean
   source: Source | null
   library: number[]
+  permissions: Record<string, string>
   history: { id: number; revision: number; created_at: string }[]
 }
 type Candidate = {
@@ -77,6 +79,9 @@ const sheet = ref(''),
   progress = ref(0),
   rights = ref(false),
   retry = ref<File>()
+const permissions = ref<Record<string, string>>({ ...selected?.permissions })
+const attested = ref<string[]>([])
+const replacing = ref<string>()
 const current = computed(() => (adding.value ? null : selected))
 const list = computed(() =>
   products.filter(
@@ -139,10 +144,12 @@ function error(status: number) {
 async function submit(action: string, edition?: number) {
   if (busy.value) return
   if (
-    ['publish', 'restore', 'archive', 'import'].includes(action) &&
+    ['publish', 'restore', 'archive', 'import', 'clear'].includes(action) &&
     !confirm(
       (
         {
+          clear:
+            'I have checked permission and product accuracy for the selected photographs. Confirm their use in the Inverno shop? This records my confirmation without publishing.',
           publish: 'Publish this saved version?',
           archive: 'Remove this piece from the shop?',
           restore:
@@ -186,6 +193,8 @@ async function submit(action: string, edition?: number) {
           id: current.value?.id || 0,
           revision: current.value?.revision || 0,
           action,
+          photos: action === 'clear' ? attested.value : undefined,
+          confirmed: action === 'clear' ? true : undefined,
           edition,
           data: action === 'save' ? form.value : undefined,
         },
@@ -225,13 +234,16 @@ async function submit(action: string, edition?: number) {
   }
 }
 let photoKey = ''
-function upload(file?: File) {
+function upload(file?: File, target?: string) {
   if (!file || busy.value || !rights.value) return
   if (file.size > 8388608) {
     message.value = error(413)
     return
   }
-  if (file !== retry.value) photoKey = key()
+  if (file !== retry.value) {
+    photoKey = key()
+    replacing.value = target
+  }
   retry.value = file
   busy.value = true
   message.value = ''
@@ -252,10 +264,27 @@ function upload(file?: File) {
       message.value = error(xhr.status)
       return
     }
-    const { asset } = JSON.parse(xhr.responseText)
-    if (!form.value.gallery.some((p) => p.asset === asset))
-      form.value.gallery.push({ asset, colour: '', alt: '' })
-    else message.value = 'This photo is already in the gallery.'
+    const result = JSON.parse(xhr.responseText)
+    const asset = result.asset
+    permissions.value[asset] = result.rights
+    const index = form.value.gallery.findIndex(
+      (p) => p.asset === replacing.value,
+    )
+    if (form.value.gallery.some((p) => p.asset === asset))
+      message.value = 'This photo is already in the gallery.'
+    else if (replacing.value && index < 0)
+      message.value = 'The original was removed. Add the new photo again.'
+    else {
+      const next = {
+        asset,
+        colour: form.value.gallery[index]?.colour || '',
+        alt: '',
+      }
+      if (index < 0) form.value.gallery.push(next)
+      else form.value.gallery.splice(index, 1, next)
+      form.value.verified = false
+    }
+    replacing.value = undefined
     retry.value = undefined
   }
   xhr.send(file)
@@ -281,7 +310,9 @@ async function restorePhotos() {
         message.value = error(response.status)
         return
       }
-      const { asset } = await response.json()
+      const result = await response.json()
+      const asset = result.asset
+      permissions.value[asset] = result.rights
       if (!form.value.gallery.some((p) => p.asset === asset))
         form.value.gallery.push({ asset, colour: '', alt: '' })
       transferred.value++
@@ -295,6 +326,12 @@ async function restorePhotos() {
 function move(i: number, offset: number) {
   const items = form.value.gallery
   items.splice(i + offset, 0, ...items.splice(i, 1))
+}
+function useCheckedChart() {
+  const rows = current.value?.source?.suggested
+  if (!rows || form.value.chart.length) return
+  form.value.chart = rows.map((row) => ({ ...row }))
+  form.value.verified = false
 }
 function addRow() {
   const prev = form.value.chart.at(-1)
@@ -349,6 +386,12 @@ function addRow() {
             </button>
             <details v-for="item in preview" :key="item.source">
               <summary>{{ item.worksheet.name }} · {{ item.status }}</summary>
+              <p>
+                Suggested · {{ item.data.kind || 'Type to check' }} ·
+                {{ item.data.chart.length }} measurements ·
+                {{ item.data.basis || 'Basis to check' }}
+              </p>
+              <p>{{ item.data.description }}</p>
               <p v-for="issue in item.worksheet.issues">{{ issue }}</p>
               <p v-for="(cell, refName) in item.worksheet.fields">
                 {{ refName }} · {{ cell.label }} — {{ cell.value || 'Unknown' }}
@@ -441,6 +484,7 @@ function addRow() {
               <div class="pair">
                 <label
                   >Type<select v-model="form.kind">
+                    <option :value="null">Choose type</option>
                     <option value="single">Single</option>
                     <option value="set">Packed set</option>
                   </select></label
@@ -507,6 +551,10 @@ function addRow() {
             </details>
             <details class="card" open>
               <summary>Photos · {{ form.gallery.length }}</summary>
+              <label
+                ><input type="checkbox" v-model="rights" /> I have permission to
+                use my new uploads.</label
+              >
               <template v-if="current?.library.length">
                 <p>
                   Review the supplied photographs, describe each one and match
@@ -532,6 +580,40 @@ function addRow() {
                 />
                 <div>
                   <b>{{ i === 0 ? 'Cover' : 'Photo ' + (i + 1) }}</b>
+                  <p v-if="permissions[photo.asset] === 'approved'">
+                    Permission confirmed
+                  </p>
+                  <template v-else>
+                    <p>Permission pending</p>
+                    <label v-if="current && !dirty"
+                      ><input
+                        type="checkbox"
+                        :value="photo.asset"
+                        v-model="attested"
+                      />
+                      I verified permission and accuracy</label
+                    >
+                    <p v-else>Save the draft to confirm permission.</p>
+                  </template>
+                  <details>
+                    <summary>Replace photo</summary>
+                    <p>
+                      Check permission for new uploads above. The new photo
+                      keeps this position and colour. Add a fresh description.
+                    </p>
+                    <input
+                      type="file"
+                      :aria-label="'Replace photo ' + (i + 1)"
+                      :disabled="!rights"
+                      accept="image/jpeg,image/png,image/webp"
+                      @change="
+                        upload(
+                          ($event.target as HTMLInputElement).files?.[0],
+                          photo.asset,
+                        )
+                      "
+                    />
+                  </details>
                   <label
                     >Show for<select v-model="photo.colour">
                       <option :value="photo.colour == null ? null : ''">
@@ -572,10 +654,13 @@ function addRow() {
                   </button>
                 </div>
               </div>
-              <label
-                ><input type="checkbox" v-model="rights" /> I have permission to
-                use these photos.</label
+              <button
+                v-if="attested.length && current && !dirty"
+                type="button"
+                @click="submit('clear')"
               >
+                Confirm permission · {{ attested.length }} selected
+              </button>
               <label
                 >Choose a photo · JPEG, PNG or WebP up to 8 MB<input
                   type="file"
@@ -595,8 +680,35 @@ function addRow() {
               max="100"
               aria-label="Photo upload"
             />
-            <details class="card" :open="!!form.chart.length">
+            <details
+              class="card"
+              :open="
+                !!form.chart.length || !!current?.source?.suggested?.length
+              "
+            >
               <summary>Measurements · inches</summary>
+              <div
+                v-if="current?.source?.suggested?.length && !form.chart.length"
+              >
+                <p>
+                  Check this chart against the correct product before using it.
+                  {{ current.source.suggested.length }} values are waiting for
+                  review.
+                </p>
+                <details>
+                  <summary>Check suggested measurements</summary>
+                  <p v-for="row in current.source.suggested">
+                    {{ row.part }} {{ row.size }} · {{ row.label }}
+                    {{ row.value }}″
+                  </p>
+                  <button
+                    type="button"
+                    @click="useCheckedChart"
+                  >
+                    I checked this chart · Use values
+                  </button>
+                </details>
+              </div>
               <label
                 >Measured on<select v-model="form.basis">
                   <option value="">Choose</option>

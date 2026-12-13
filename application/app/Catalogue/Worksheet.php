@@ -45,9 +45,9 @@ final class Worksheet
                 abort_unless(str_starts_with(trim($rows[$start + $offset - 1][0] ?? ''), $label), 422);
             }
             for ($i = $start; $i < $start + 19; $i++) {
-                $fields['B'.($i + 1)] = ['label' => $rows[$i][0] ?? '', 'value' => trim($rows[$i][1] ?? ''), 'note' => $rows[$i][2] ?? ''];
+                $fields['B'.($i + 1)] = ['label' => $rows[$i][0] ?? '', 'value' => $rows[$i][1] ?? '', 'note' => $rows[$i][2] ?? ''];
             }
-            $value = fn (int $offset) => $fields['B'.($start + $offset)]['value'];
+            $value = fn (int $offset) => trim($fields['B'.($start + $offset)]['value']);
             $issues = self::CHECKS[$index] ?? [];
             $price = $value(4);
             if ($price !== '' && Piece::price($price) === null) {
@@ -56,7 +56,13 @@ final class Worksheet
             }
             $name = $value(1) ?: $match[1];
             $variants = $this->counts($value(11), 'B'.($start + 11), $issues);
-            $result[] = $this->candidate($code, $name, $fields, $issues, $value(2), $price, $variants);
+            $facts = WorksheetFacts::read($start, $fields, $issues);
+            $suggested = [];
+            if (in_array($index, [4, 6, 10], true)) {
+                $suggested = $facts['chart'];
+                $facts['chart'] = [];
+            }
+            $result[] = $this->candidate($code, $name, $fields, $issues, $value(2), $price, $variants, $facts, $suggested);
         }
         foreach (['Crochet', 'Multicolour Crewneck'] as $name) {
             $result[] = $this->candidate('folder:'.$name, $name, [], ['Folder only. Verify all facts.']);
@@ -101,14 +107,17 @@ final class Worksheet
     /** @param array<string,mixed> $fields
      * @param list<string> $issues
      * @param list<array<string,mixed>> $variants
+     * @param array<string,mixed> $facts
+     * @param list<array<string,mixed>> $suggested
      * @return array<string,mixed> */
-    private function candidate(string $source, string $name, array $fields, array $issues, string $category = '', string $price = '', array $variants = []): array
+    private function candidate(string $source, string $name, array $fields, array $issues, string $category = '', string $price = '', array $variants = [], array $facts = [], array $suggested = []): array
     {
         $old = DB::table('products')->where('source', $source)->first();
-        $worksheet = compact('fields', 'issues', 'name');
+        $gallery = EditionLibrary::candidates($source);
+        $worksheet = compact('fields', 'issues', 'name', 'suggested', 'gallery');
         $json = json_encode($worksheet, JSON_THROW_ON_ERROR);
         $status = ! $old ? 'new' : ($old->worksheet === $json ? 'unchanged' : ($old->edited ? 'protected' : 'update'));
-        $data = Piece::validate(['name' => $name, 'category' => $category ?: null, 'price' => $price === '' ? null : $price, 'verified' => false, 'variants' => $variants, 'chart' => [], 'gallery' => []]);
+        $data = Piece::validate($facts + ['name' => $name, 'category' => $category ?: null, 'price' => $price === '' ? null : $price, 'verified' => false, 'variants' => $variants, 'chart' => [], 'gallery' => $gallery]);
 
         return compact('source', 'worksheet', 'status', 'data') + ['revision' => $old->revision ?? 0];
     }

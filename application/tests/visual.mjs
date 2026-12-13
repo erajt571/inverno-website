@@ -1,3 +1,4 @@
+import { companyCheck, recordCompany } from './company.mjs'
 import { chromium } from 'playwright-core'
 import { request } from 'node:http'
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -19,6 +20,8 @@ const sizes = [
   [390, 844],
   [1440, 900],
   [320, 640],
+  [375, 568],
+  [667, 375],
   [430, 932],
   [768, 1024],
   [844, 390],
@@ -32,7 +35,7 @@ function local(url, range) {
         const call = request(
           {
             hostname: '127.0.0.1',
-            port: 18128,
+            port: Number(process.env.VISUAL_PORT || 18128),
             path: url.pathname + url.search,
             headers: { host: url.hostname, ...(range ? { range } : {}) },
           },
@@ -56,6 +59,7 @@ function local(url, range) {
 }
 async function pageFor(width, height, mode = 'normal') {
   const page = await browser.newPage({
+    deviceScaleFactor: mode === 'film' ? 2 : 1,
     viewport: { width, height },
     hasTouch: width < 900,
     javaScriptEnabled: mode !== 'nojs',
@@ -84,7 +88,7 @@ async function pageFor(width, height, mode = 'normal') {
     await route.fulfill(result)
   })
   await page.addInitScript((mode) => {
-    if (mode === 'deny')
+    if (mode === 'deny' || mode === 'film')
       HTMLMediaElement.prototype.play = () =>
         Promise.reject(new DOMException('Blocked', 'NotAllowedError'))
     if (mode === 'save')
@@ -101,7 +105,7 @@ async function pageFor(width, height, mode = 'normal') {
     }).observe({ type: 'layout-shift', buffered: true })
   }, mode)
   await page.goto(site, { waitUntil: 'load' })
-  await page.evaluate(() => document.fonts.ready)
+  if (mode !== 'nojs') await page.evaluate(() => document.fonts.ready)
   await page.waitForTimeout(650)
   return { page, responses }
 }
@@ -138,9 +142,10 @@ async function record(page, prefix, width) {
     await page.waitForTimeout(250)
     await target.evaluate(async (el) =>
       Promise.all(
-        [...el.querySelectorAll('img')].map((img) =>
-          img.decode().catch(() => {}),
-        ),
+        [...el.querySelectorAll('img')].map((img) => {
+          img.loading = 'eager'
+          return img.decode()
+        }),
       ),
     )
     if (id === '.ending')
@@ -163,132 +168,152 @@ async function record(page, prefix, width) {
 }
 try {
   console.log('Chromium', browser.version())
-  for (const [width, height] of sizes) {
-    const reference = await browser.newPage({
-      hasTouch: width < 900,
-      viewport: { width, height },
-      reducedMotion: 'no-preference',
-    })
-    await reference.addInitScript(() => {
-      HTMLMediaElement.prototype.play = () =>
-        Promise.reject(new DOMException('Blocked', 'NotAllowedError'))
-    })
-    await reference.goto(
-      pathToFileURL(
-        resolve(
-          'local-only/reference/Inverno-' +
-            (width === 1440
-              ? 'Line-of-Sight-Edition-II'
-              : 'Edition-II-Mobile') +
-            '.html',
-        ),
-      ).href,
-    )
-    await reference.evaluate(async () => {
-      await document.fonts.ready
-      document.querySelector('video').pause()
-    })
-    await reference.waitForTimeout(400)
-    await record(reference, width + '-reference', width)
-    await reference.close()
-    const { page, responses } = await pageFor(width, height, 'deny')
-    const lab = await page.evaluate(() => window.lab)
-    const initial = responses.filter((r) => !r[0].endsWith('.mp4'))
-    const entry = {
-      width,
-      height,
-      lab,
-      initialBytes: initial.reduce((t, r) => t + r[2], 0),
-      requests: initial.length,
-    }
-    console.log(entry)
-    metrics.push(entry)
-    writeFileSync(
-      dest + '/' + width + '-initial.json',
-      JSON.stringify(initial, null, 2),
-    )
-    assert.equal(await page.locator('.cards .card').count(), 12)
-    assert.equal(await page.locator('.posterOnly').count(), 1)
-    assert.equal(
-      await page.locator('#play').getAttribute('aria-label'),
-      'Play opening film',
-    )
-    assert.equal(
-      await page.evaluate(() => document.documentElement.scrollWidth),
-      width,
-    )
-    await record(page, width + '-actual', width)
-    if (width === 390 || width === 1440) {
-      await page.locator('#diamond .crochet').scrollIntoViewIfNeeded()
-      await page.locator('[data-crochet="204"]').click()
-      await page.locator('.crochet').click()
-      await page.locator('dialog[open] .info').waitFor()
-      await page.locator('[data-shade="Ivory"]').click()
-      await page.locator('[data-option="Ivory"][data-size="S"]').click()
-      await page.locator('[aria-label="Measurement chart"]').click()
-      await page.locator('#chartPlate').waitFor()
-      await page.locator('#chartPlate').scrollIntoViewIfNeeded()
-      await page
-        .locator('#drawer img:visible')
-        .evaluateAll((images) => Promise.all(images.map((img) => img.decode())))
-      await shot(page, width + '-chart')
-      await page.keyboard.press('ArrowLeft')
-      await page.locator('#chartPlate').waitFor({ state: 'hidden' })
-      await page.goBack()
-      await page.locator('dialog').waitFor({ state: 'hidden' })
-      await page.waitForTimeout(100)
-      assert.ok(
-        await page
-          .locator('.crochet')
-          .evaluate((el) => el === document.activeElement),
-      )
-      await page.locator('[data-whole="0"]').click()
-      assert.equal(await page.locator('.material.whole').count(), 0)
-      await page.locator('button[data-look="79"]').click()
-      assert.match(
-        await page.locator('#sopen').getAttribute('href'),
-        /frame=79/,
-      )
-      await page.locator('#nextStreet').click()
-      assert.match(
-        await page.locator('#sopen').getAttribute('href'),
-        /frame=117/,
-      )
-    }
+  if (process.argv.includes('--record')) {
+    const { page } = await pageFor(390, 844, 'film')
+    await recordCompany(page, dest)
     await page.close()
   }
-  for (const mode of ['save', 'reduce', 'nojs', 'normal']) {
-    const { page, responses } = await pageFor(390, 844, mode)
-    if (mode === 'normal') {
-      await page.waitForFunction(
-        () =>
-          !document.querySelector('video').paused &&
-          document.querySelector('video').currentTime > 1.7,
+  if (!process.argv.includes('--record')) {
+    for (const [width, height] of sizes) {
+      const reference = await browser.newPage({
+        hasTouch: width < 900,
+        viewport: { width, height },
+        reducedMotion: 'no-preference',
+      })
+      await reference.addInitScript(() => {
+        HTMLMediaElement.prototype.play = () =>
+          Promise.reject(new DOMException('Blocked', 'NotAllowedError'))
+      })
+      await reference.goto(
+        pathToFileURL(
+          resolve(
+            'local-only/reference/Inverno-' +
+              (width === 1440
+                ? 'Line-of-Sight-Edition-II'
+                : 'Edition-II-Mobile') +
+              '.html',
+          ),
+        ).href,
       )
-      await shot(page, 'motion')
-      await page.locator('#play').click()
-      assert.equal(await page.locator('video').evaluate((v) => v.paused), true)
-      await page.locator('#play').click()
-      await page.locator('#pieces').scrollIntoViewIfNeeded()
-      await page.waitForTimeout(300)
-      assert.equal(await page.locator('video').evaluate((v) => v.paused), true)
-    } else {
-      assert.equal(responses.filter((r) => r[0].endsWith('.mp4')).length, 0)
-      assert.ok(
-        await page.locator('.motion img').evaluate((el) => el.naturalWidth > 0),
-      )
-      if (mode === 'nojs') {
-        await page.locator('.card').first().click()
-        assert.ok((await page.locator('table').count()) >= 1)
+      await reference.evaluate(async () => {
+        await document.fonts.ready
+        document.querySelector('video').pause()
+      })
+      await reference.waitForTimeout(400)
+      await record(reference, width + '-reference', width)
+      await reference.close()
+      const { page, responses } = await pageFor(width, height, 'deny')
+      const lab = await page.evaluate(() => window.lab)
+      const initial = responses.filter((r) => !r[0].endsWith('.mp4'))
+      const entry = {
+        width,
+        height,
+        lab,
+        initialBytes: initial.reduce((t, r) => t + r[2], 0),
+        requests: initial.length,
       }
+      console.log(entry)
+      metrics.push(entry)
+      writeFileSync(
+        dest + '/' + width + '-initial.json',
+        JSON.stringify(initial, null, 2),
+      )
+      assert.equal(await page.locator('.cards .card').count(), 12)
+      assert.equal(await page.locator('.posterOnly').count(), 1)
+      assert.equal(
+        await page.locator('#play').getAttribute('aria-label'),
+        'Play opening film',
+      )
+      assert.equal(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+        width,
+      )
+      await record(page, width + '-actual', width)
+      await companyCheck(page, dest, width)
+      if (width === 390 || width === 1440) {
+        await page.locator('#diamond .crochet').scrollIntoViewIfNeeded()
+        await page.locator('[data-crochet="204"]').click()
+        await page.locator('.crochet').click()
+        await page.locator('dialog[open] .info').waitFor()
+        await page.locator('[data-shade="Ivory"]').click()
+        await page.locator('[data-option="Ivory"][data-size="S"]').click()
+        await page.locator('[aria-label="Measurement chart"]').click()
+        await page.locator('#chartPlate').waitFor()
+        await page.locator('#chartPlate').scrollIntoViewIfNeeded()
+        await page
+          .locator('#drawer img:visible')
+          .evaluateAll((images) =>
+            Promise.all(images.map((img) => img.decode())),
+          )
+        await shot(page, width + '-chart')
+        await page.keyboard.press('ArrowLeft')
+        await page.locator('#chartPlate').waitFor({ state: 'hidden' })
+        await page.goBack()
+        await page.locator('dialog').waitFor({ state: 'hidden' })
+        await page.waitForTimeout(100)
+        assert.ok(
+          await page
+            .locator('.crochet')
+            .evaluate((el) => el === document.activeElement),
+        )
+        await page.locator('[data-whole="0"]').click()
+        assert.equal(await page.locator('.material.whole').count(), 0)
+        await page.locator('button[data-look="79"]').click()
+        assert.match(
+          await page.locator('#sopen').getAttribute('href'),
+          /frame=79/,
+        )
+        await page.locator('#nextStreet').click()
+        assert.match(
+          await page.locator('#sopen').getAttribute('href'),
+          /frame=117/,
+        )
+      }
+      await page.close()
     }
-    console.log(mode, 'passed')
-    await page.close()
+    for (const mode of ['save', 'reduce', 'nojs', 'normal']) {
+      const { page, responses } = await pageFor(390, 844, mode)
+      if (mode === 'normal') {
+        await page.waitForFunction(
+          () =>
+            !document.querySelector('video').paused &&
+            document.querySelector('video').currentTime > 1.7,
+        )
+        await shot(page, 'motion')
+        await page.locator('#play').click()
+        assert.equal(
+          await page.locator('video').evaluate((v) => v.paused),
+          true,
+        )
+        await page.locator('#play').click()
+        await page.locator('#pieces').scrollIntoViewIfNeeded()
+        await page.waitForTimeout(300)
+        assert.equal(
+          await page.locator('video').evaluate((v) => v.paused),
+          true,
+        )
+      } else {
+        assert.equal(responses.filter((r) => r[0].endsWith('.mp4')).length, 0)
+        assert.ok(
+          await page
+            .locator('.motion img')
+            .evaluate((el) => el.naturalWidth > 0),
+        )
+        await companyCheck(page, dest, 390, mode)
+        if (mode === 'nojs') {
+          await page.locator('.card').first().click()
+          assert.ok((await page.locator('table').count()) >= 1)
+        }
+      }
+      console.log(mode, 'passed')
+      await page.close()
+    }
   }
   assert.deepEqual(faults, [])
 } finally {
   writeFileSync(
-    dest + '/results.json',
+    dest +
+      (process.argv.includes('--record') ? '/recording.json' : '/results.json'),
     JSON.stringify({ metrics, faults }, null, 2),
   )
   console.log(faults.slice(0, 6))

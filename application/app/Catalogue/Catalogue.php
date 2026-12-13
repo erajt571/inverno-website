@@ -62,6 +62,12 @@ final class Catalogue
             return ['id' => $this->save(Piece::validate($input['data']), $op, $old)];
         }
         abort_unless($old !== null, 404);
+        if ($action === 'clear') {
+            $data = PhotoRights::clear($old, $input, $op);
+            $this->record($id, $revision + 1, $op, $action, ['edited' => true, 'draft' => json_encode($data, JSON_THROW_ON_ERROR)]);
+
+            return ['id' => $id];
+        }
         if ($action === 'restore') {
             abort_unless(is_int($input['edition'] ?? null), 422);
             $content = DB::table('editions')->where('product_id', $id)->where('id', $input['edition'])->value('content');
@@ -74,7 +80,7 @@ final class Catalogue
         $edition = null;
         if ($action === 'publish') {
             $data = json_decode($old->draft, true, flags: JSON_THROW_ON_ERROR);
-            abort_if(Piece::needs($data, true) !== [], 422);
+            abort_if(Piece::needs($data, true) !== [] || ! MediaStore::complete(array_column($data['gallery'], 'asset')), 422);
             $edition = DB::table('editions')->insertGetId(['product_id' => $id, 'revision' => $revision, 'content' => $old->draft, 'price' => $data['price']]);
             foreach ($data['gallery'] as $photo) {
                 DB::table('edition_media')->insert(['edition_id' => $edition, 'media_id' => $photo['asset']]);
@@ -92,6 +98,18 @@ final class Catalogue
     {
         $data = json_decode($row->draft, true, flags: JSON_THROW_ON_ERROR);
         $needs = Piece::needs($data);
+        $assets = array_column($data['gallery'], 'asset');
+        $photos = DB::table('media')->whereIn('id', $assets)->get(['id', 'rights', 'provenance']);
+        $permissions = $photos->pluck('rights', 'id');
+        $library = EditionLibrary::frames($row->source);
+        foreach ($photos as $photo) {
+            if (preg_match('/^edition-ii:(\d+) /', $photo->provenance, $match)) {
+                $library = array_diff($library, [(int) $match[1]]);
+            }
+        }
+        if (! MediaStore::complete($assets)) {
+            $needs[] = 'A photograph is missing or damaged. Replace it or ask for the original to be recovered.';
+        }
         $counts = DB::table('skus')->where('product_id', $row->id)->pluck('proposed', 'id');
         foreach ($data['variants'] as $i => $sku) {
             $data['variants'][$i]['count'] = $counts->get($sku['id']);
@@ -101,7 +119,7 @@ final class Catalogue
         }
 
         return ['id' => $row->id, 'revision' => $row->revision, 'data' => $data, 'needs' => $needs, 'published' => $row->published, 'archived' => (bool) $row->archived,
-            'library' => EditionLibrary::frames($row->source),
+            'library' => array_values($library), 'permissions' => $permissions,
             'source' => $row->worksheet ? json_decode($row->worksheet, true, flags: JSON_THROW_ON_ERROR) : null,
             'history' => DB::table('editions')->where('product_id', $row->id)->latest('id')->get(['id', 'revision', 'created_at'])];
     }

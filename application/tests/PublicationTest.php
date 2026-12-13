@@ -2,9 +2,13 @@
 
 namespace Tests;
 
+use App\Catalogue\MediaStore;
+use App\Catalogue\Photograph;
 use App\Identity\OwnerAccess;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Testing\TestResponse;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\Response;
 
 final class PublicationTest extends OwnerTestCase
@@ -30,9 +34,12 @@ final class PublicationTest extends OwnerTestCase
         $tag = 'private location'.random_bytes(8);
         $file = substr($bytes, 0, 2)."\xff\xfe".pack('n', strlen($tag) + 2).$tag.substr($bytes, 2);
         $asset = $this->send('/photos', $file, 'image/jpeg')->assertOk()->json('asset');
-        self::assertSame($file, DB::table('media_files')->where(['media_id' => $asset, 'file' => 'original'])->value('body'));
+        $digest = DB::table('media_files')->where(['media_id' => $asset, 'file' => 'original'])->value('digest');
+        self::assertSame(hash('sha256', $file), $digest);
+        self::assertSame($file, file_get_contents(MediaStore::path($digest)));
         $response = $this->visit('/photos/'.$asset.'/320.webp')->assertOk()->assertHeader('Content-Type', 'image/webp');
-        self::assertStringNotContainsString($tag, (string) $response->getContent());
+        self::assertInstanceOf(BinaryFileResponse::class, $response->baseResponse);
+        self::assertStringNotContainsString($tag, (string) file_get_contents($response->baseResponse->getFile()->getPathname()));
         $this->visit('/photos/'.$asset.'/original')->assertNotFound();
         $this->get(self::SHOP.'/photos/'.$asset.'/320.webp')->assertNotFound();
 
@@ -61,6 +68,19 @@ final class PublicationTest extends OwnerTestCase
         }
 
         return compact('id', 'publish', 'data', 'asset', 'skus');
+    }
+
+    public function test_company_chapter_needs_all_three_published_studio_frames(): void
+    {
+        $slots = [];
+        foreach ([73, 323, 125, 320] as $n) {
+            $slots[$n] = ['ref' => $n, 'url' => '/products/example', 'name' => 'Sample', 'src' => '/sample.jpg', 'set' => '/sample.webp 480w'];
+        }
+        $assets = ['poster' => 'poster.webp', '480' => '480.mp4', '720' => '720.mp4', '1080' => '1080.mp4'];
+        $this->view('chapters', compact('slots', 'assets'))->assertSee('id="company"', false);
+        foreach ([73, 323, 125] as $missing) {
+            $this->view('chapters', ['slots' => array_diff_key($slots, [$missing => true]), 'assets' => $assets])->assertDontSee('id="company"', false);
+        }
     }
 
     public function test_only_stateless_shop_pages_are_public(): void
@@ -102,6 +122,90 @@ final class PublicationTest extends OwnerTestCase
         self::assertSame(403, $worker->result()['status']);
         self::assertSame($count, DB::table('operations')->count());
         self::assertNull(DB::table('products')->find($d['id'])->published);
+    }
+
+    public function test_permission_is_explicit_versioned_and_limited_to_the_saved_draft(): void
+    {
+        $d = $this->draft();
+        $id = $d['id'];
+        $pending = $d['asset'];
+        DB::table('media')->where('id', $pending)->update(['rights' => 'pending']);
+        $this->send('/website', $d['publish'])->assertUnprocessable();
+        $body = ['id' => $id, 'revision' => 1, 'action' => 'clear', 'photos' => [$pending]];
+        $this->send('/website', json_encode($body, JSON_THROW_ON_ERROR))->assertUnprocessable();
+        $body['confirmed'] = true;
+        $invalid = $body;
+        $invalid['photos'][] = str_repeat('a', 64);
+        $this->send('/website', json_encode($invalid, JSON_THROW_ON_ERROR))->assertUnprocessable();
+        $json = json_encode($body, JSON_THROW_ON_ERROR);
+        $key = bin2hex(random_bytes(32));
+        $this->send('/website', $json, key: $key)->assertOk();
+        $this->send('/website', $json, key: $key)->assertOk();
+        $this->send('/website', $json)->assertConflict();
+        $row = DB::table('products')->find($id);
+        $data = json_decode($row->draft, true, flags: JSON_THROW_ON_ERROR);
+        $approved = $data['gallery'][0]['asset'];
+        self::assertNotSame($pending, $approved);
+        self::assertFalse($data['verified']);
+        self::assertSame('pending', DB::table('media')->where('id', $pending)->value('rights'));
+        self::assertSame('approved', DB::table('media')->where('id', $approved)->value('rights'));
+        self::assertSame(1, DB::table('photo_clearances')->where('pending', $pending)->where('approved', $approved)->count());
+        self::assertTrue(MediaStore::complete([$pending, $approved]));
+        self::assertSame(0, DB::table('media')->where('id', $approved)->value('bytes'));
+        $this->get(self::SHOP.'/photos/'.$approved.'/320.webp')->assertNotFound();
+        $save = ['id' => $id, 'revision' => 2, 'action' => 'save', 'data' => $d['data']];
+        $save['data']['gallery'][0]['asset'] = $approved;
+        $this->send('/website', json_encode($save, JSON_THROW_ON_ERROR))->assertOk();
+        $this->send('/website', json_encode(['id' => $id, 'revision' => 3, 'action' => 'publish'], JSON_THROW_ON_ERROR))->assertOk();
+        $replacement = $this->photo();
+        $save['data']['gallery'][0]['asset'] = $replacement;
+        $save['revision'] = 4;
+        $this->send('/website', json_encode($save, JSON_THROW_ON_ERROR))->assertOk();
+        $this->get(self::SHOP.'/photos/'.$approved.'/320.webp')->assertOk();
+        $this->get(self::SHOP.'/photos/'.$pending.'/320.webp')->assertNotFound();
+        $this->get(self::SHOP.'/photos/'.$replacement.'/320.webp')->assertNotFound();
+    }
+
+    public function test_missing_and_damaged_media_prevent_publication_and_recovery_uses_the_same_hash(): void
+    {
+        $d = $this->draft();
+        $asset = $d['asset'];
+        $digest = DB::table('media_files')->where('media_id', $asset)->where('file', 'original')->value('digest');
+        $path = MediaStore::path($digest);
+        $bytes = (string) file_get_contents($path);
+        self::assertFalse(Schema::hasColumn('media_files', 'body'));
+        try {
+            unlink($path);
+            $this->send('/website', $d['publish'])->assertUnprocessable();
+            file_put_contents($path, str_repeat('X', strlen($bytes)));
+            $this->send('/website', $d['publish'])->assertUnprocessable();
+            self::assertNull(DB::table('products')->find($d['id'])->published);
+        } finally {
+            file_put_contents($path, $bytes);
+        }
+        $this->send('/website', $d['publish'])->assertOk();
+    }
+
+    public function test_rolled_back_photo_leaves_no_unreferenced_private_original(): void
+    {
+        $image = imagecreatetruecolor(320, 400);
+        ob_start();
+        imagejpeg($image);
+        $raw = (string) ob_get_clean();
+        $raw = substr($raw, 0, 2)."\xff\xfe".pack('n', 10).random_bytes(8).substr($raw, 2);
+        $photo = Photograph::prepare($raw, 'image/jpeg');
+        $path = MediaStore::path(hash('sha256', $raw));
+        try {
+            $photo->staged(fn () => DB::transaction(function () use ($photo, $path) {
+                self::assertFileExists($path);
+                $photo->persist();
+                throw new \RuntimeException('Rollback fixture');
+            }));
+            self::fail();
+        } catch (\RuntimeException $exception) {
+            self::assertSame('Rollback fixture', $exception->getMessage());
+        }
+        self::assertFileDoesNotExist($path);
     }
 
     public function test_atomic_publication_and_content_only_restore(): void

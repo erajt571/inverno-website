@@ -37,12 +37,7 @@ foreach ($pieces as $n => [$name,$refs]) {
             exit(3);
         }
         $photo = Photograph::prepare($bytes, $ref === 202 ? 'image/webp' : 'image/jpeg');
-        $asset = DB::transaction(function () use ($photo, $ref) {
-            $id = $photo->persist();
-            DB::table('media')->where('id', $id)->update(['provenance' => 'edition-ii:'.$ref.' · isolated visual fixture only']);
-
-            return $id;
-        });
+        $asset = $photo->staged(fn () => DB::transaction(fn () => $photo->persist('edition-ii:'.$ref.' · isolated visual fixture only')));
         $colour = match ($n) {
             1 => $i < 2 ? 'Black' : 'White',2 => $i < 4 ? 'Ivory' : 'Black',5 => ['Green', 'Green', 'Beige', 'Beige', 'Red', 'Red'][$i],
             7 => ['Black', 'Black', 'Wine', 'Wine', 'Wine', 'Beige', 'Beige', 'Green'][$i],default => null

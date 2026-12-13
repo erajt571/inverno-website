@@ -60,12 +60,12 @@ final class CatalogueController
         abort_unless(is_int($id) && is_int($revision) && is_int($ref), 422);
         [$photo,$source,$rights] = EditionLibrary::prepare($ref);
 
-        return $owner->run($request, 'library', $request->getContent().$source.$rights, function () use ($catalogue, $id, $revision, $ref, $photo, $source, $rights) {
+        return $photo->staged(fn () => $owner->run($request, 'library', $request->getContent().$source.$rights, function () use ($catalogue, $id, $revision, $ref, $photo, $source, $rights) {
             $row = $catalogue->lock($id, $revision);
             abort_unless(in_array($ref, EditionLibrary::frames($row->source), true), 422);
 
-            return ['asset' => $photo->persist($source, $rights)];
-        });
+            return ['asset' => $photo->persist($source, $rights), 'rights' => $rights];
+        }));
     }
 
     public function upload(Request $request, OwnerWrite $owner): JsonResponse
@@ -75,6 +75,6 @@ final class CatalogueController
         $type = (string) $request->header('Content-Type');
         $photo = Photograph::prepare($bytes, $type);
 
-        return $owner->run($request, 'photo', $type.hash('sha256', $bytes), fn () => ['asset' => $photo->persist()]);
+        return $photo->staged(fn () => $owner->run($request, 'photo', $type.hash('sha256', $bytes), fn () => ['asset' => $photo->persist(), 'rights' => 'approved']));
     }
 }

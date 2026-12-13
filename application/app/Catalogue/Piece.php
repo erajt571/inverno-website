@@ -93,7 +93,7 @@ final class Piece
         }
         $photos = $data['gallery'];
         if (! $photos || DB::table('media')->whereIn('id', array_column($photos, 'asset'))->where('rights', 'approved')->count() !== count($photos)) {
-            $needs[] = 'Choose cleared photographs.';
+            $needs[] = 'Add photos and confirm permission for each one in Photos.';
         }
         $colours = array_map(fn ($v) => $v['colour'] ?? null, $data['variants']);
 

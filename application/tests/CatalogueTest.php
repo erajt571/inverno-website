@@ -15,7 +15,7 @@ final class CatalogueTest extends AppTestCase
     {
         parent::setUp();
         DB::table('products')->update(['published' => null]);
-        foreach (['catalogue_events', 'edition_media', 'editions', 'verified_stock', 'skus', 'products'] as $table) {
+        foreach (['photo_clearances', 'catalogue_events', 'edition_media', 'editions', 'verified_stock', 'skus', 'products'] as $table) {
             DB::table($table)->delete();
         }
     }
@@ -88,6 +88,69 @@ final class CatalogueTest extends AppTestCase
         self::assertSame('Edited', $edited['name']);
         self::assertSame($original, $edited['variants'][2]['id']);
         self::assertSame(3, DB::table('skus')->count());
+    }
+
+    public function test_multiline_prefill_keeps_unclear_charts_and_counts_separate(): void
+    {
+        $rows = explode("\n", $this->sample());
+        foreach ([5, 26, 68, 110, 194] as $n) {
+            $rows[$n + 1] .= $n === 26 ? 'Set' : 'Single';
+            $rows[$n + 6] .= 'S, M';
+            $rows[$n + 7] .= "\"S: Waist 23–26; Front length 21.50\nM: Waist 24 - 28; Length unknown\"";
+            $rows[$n + 8] .= 'body (inches)';
+        }
+        $rows[13] = "Measurement basis\tDisplay garment size only, size measurement given in garment size";
+        $rows[16] = "Material / fabric composition\tSample yarn";
+        $rows[17] = "Care instructions\tLight wash";
+        $rows[18] = "Fit / product details\tCheck this?";
+        $rows[33] = "Size chart measurements\t\"Outer wear (Top)\nS: Chest 30–35; Back length 20.5\n\nInner wear (Cami)\nS: Chest 26; Waist 22–24\"";
+        $rows[97] = "Measurement basis\tM=3";
+        $rows[132] .= 'Ambiguous';
+        $text = implode("\n", $rows);
+        $sheet = new Worksheet;
+        $preview = $sheet->preview($text);
+        $one = $preview[0]['data'];
+        self::assertSame('single', $one['kind']);
+        self::assertSame('garment', $one['basis']);
+        self::assertSame("Material — Sample yarn\nCare — Light wash", $one['description']);
+        self::assertSame(['23–26', '21.50', '24–28'], array_column($one['chart'], 'value'));
+        self::assertStringContainsString('B13', implode(' ', $preview[0]['worksheet']['issues']));
+        self::assertStringContainsString('unknown', $preview[0]['worksheet']['fields']['B13']['value']);
+        $set = $preview[1]['data'];
+        self::assertSame('set', $set['kind']);
+        self::assertSame('body', $set['basis']);
+        self::assertSame(['Outer wear (Top)', 'Outer wear (Top)', 'Inner wear (Cami)', 'Inner wear (Cami)'], array_column($set['chart'], 'part'));
+        self::assertSame([], $set['variants']);
+        self::assertFalse($set['verified']);
+        foreach ([3, 5, 9] as $i) {
+            self::assertSame([], $preview[$i]['data']['chart']);
+            self::assertCount(3, $preview[$i]['worksheet']['suggested']);
+        }
+        self::assertNull($preview[4]['data']['basis']);
+        self::assertNull($preview[6]['data']['kind']);
+        self::assertSame(12, $this->transfer($text, Worksheet::digest($preview)));
+        self::assertSame(0, $this->transfer($text, Worksheet::digest($sheet->preview($text))));
+        $stored = (new Catalogue)->editor(DB::table('products')->where('source', 'P02')->firstOrFail());
+        self::assertSame($set['chart'], $stored['data']['chart']);
+        self::assertSame(0, DB::table('verified_stock')->count());
+    }
+
+    public function test_only_unambiguous_registered_pending_photos_prefill_the_corresponding_folder(): void
+    {
+        DB::beginTransaction();
+        try {
+            $photo = ['id' => hash('sha256', 'fixture 201'), 'provenance' => 'edition-ii:201 example', 'rights' => 'pending', 'bytes' => 1, 'source_hash' => hash('sha256', 'example'), 'formats' => '[]'];
+            DB::table('media')->insert($photo);
+            $sheet = new Worksheet;
+            $preview = $sheet->preview('');
+            self::assertSame([['asset' => $photo['id'], 'colour' => null, 'alt' => null]], $preview[0]['data']['gallery']);
+            self::assertSame([], $preview[1]['data']['gallery']);
+            self::assertFalse($preview[0]['data']['verified']);
+            DB::table('media')->insert(['id' => hash('sha256', 'ambiguous 201')] + $photo);
+            self::assertSame([], $sheet->preview('')[0]['data']['gallery']);
+        } finally {
+            DB::rollBack();
+        }
     }
 
     public function test_single_set_and_duplicate_combinations(): void

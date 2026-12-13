@@ -83,19 +83,56 @@ final class Photograph
         return new self($raw, $files);
     }
 
+    /** @template T
+     * @param \Closure():T $commit
+     * @return T */
+    public function staged(\Closure $commit): mixed
+    {
+        return MediaStore::exclusive(function () use ($commit) {
+            $created = [];
+            try {
+                foreach (['original' => $this->original] + $this->files as $name => $body) {
+                    $digest = hash('sha256', $body);
+                    if (! file_exists(MediaStore::path($digest))) {
+                        $created[$digest] = true;
+                    }
+                    $this->objects[$name] = ['digest' => MediaStore::put($body), 'length' => strlen($body)];
+                }
+
+                return $commit();
+            } finally {
+                $this->objects = [];
+                // If commit status is ambiguous, leave objects in place for the offline audit.
+                foreach (array_keys($created) as $digest) {
+                    if (! DB::table('media_files')->where('digest', $digest)->exists() && is_file(MediaStore::path($digest))) {
+                        unlink(MediaStore::path($digest));
+                    }
+                }
+            }
+        });
+    }
+
+    /** @var array<string,array{digest:string,length:int}> */
+    private array $objects = [];
+
     public function persist(string $provenance = 'Owner upload · permission confirmed', string $rights = 'approved'): string
     {
-        $hash = hash('sha256', $this->original);
+        if (! $this->objects || ! DB::transactionLevel()) {
+            throw new \LogicException('Persist the staged media in one transaction.');
+        }
+        $hash = $this->objects['original']['digest'];
         $id = hash('sha256', $provenance.$rights.$hash.json_encode(array_map(fn ($file) => hash('sha256', $file), $this->files), JSON_THROW_ON_ERROR));
         if (DB::table('media')->where('id', $id)->exists()) {
             return $id;
         }
         $bytes = strlen($this->original) + array_sum(array_map('strlen', $this->files));
-        abort_if(DB::table('media')->count() >= 1000 || DB::table('media')->sum('bytes') + $bytes > 2147483648, 413);
+        abort_if(DB::table('media')->where('bytes', '>', 0)->count() >= 1000 || DB::table('media')->sum('bytes') + $bytes > 2147483648, 413);
         DB::table('media')->insert(['id' => $id, 'source_hash' => $hash, 'rights' => $rights, 'provenance' => $provenance, 'bytes' => $bytes, 'formats' => json_encode(array_keys($this->files), JSON_THROW_ON_ERROR)]);
-        foreach (['original' => $this->original] + $this->files as $file => $body) {
-            DB::table('media_files')->insert(['media_id' => $id, 'file' => $file, 'body' => $body]);
+        $records = [];
+        foreach ($this->objects as $file => $metadata) {
+            $records[] = ['media_id' => $id, 'file' => $file] + $metadata;
         }
+        DB::table('media_files')->insert($records);
 
         return $id;
     }

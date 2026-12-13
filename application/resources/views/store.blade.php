@@ -50,7 +50,7 @@
 @else<p>Ask us about a piece, its measurements or an existing order.</p>@endif
 <a class="link" href="https://www.instagram.com/invernoapparels/" rel="noreferrer">Contact us on Instagram ↗</a></section>
 @else
-@if($home && isset($slots[320],$slots[323],$assets['poster'],$assets['720']))
+@if($home && $slots && $assets)
 @include('chapters')
 @endif
 @include('listing')

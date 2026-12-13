@@ -1,5 +1,6 @@
 import './edition.css'
 import './shop.css'
+import './company.css'
 
 type Frame = {
   alt: string
@@ -173,6 +174,59 @@ function film() {
   else window.addEventListener('load', observe, { once: true })
 }
 if (byId('film')) film()
+const company = byId('company')
+if (company) {
+  const phone = matchMedia('(max-width:720px)')
+  const frames = elements(company, '.companyFrames a')
+  let frame = 0
+  function updateStudio() {
+    frame = 0
+    const height = window.innerHeight
+    const positions = frames.map((el) => el.getBoundingClientRect().top)
+    frames.forEach((el, i) => {
+      const value = Math.min(
+        1,
+        Math.max(0, (positions[i] / height - 0.11) / 0.89),
+      )
+      el.style.setProperty(
+        '--enter',
+        (value * value * (3 - 2 * value)).toFixed(4),
+      )
+    })
+  }
+  function scheduleStudio() {
+    if (!frame) frame = requestAnimationFrame(updateStudio)
+  }
+  let visible = false
+  function monitor() {
+    const enabled =
+      visible &&
+      phone.matches &&
+      !motion.matches &&
+      !connection?.saveData &&
+      !matchMedia('(prefers-reduced-data:reduce)').matches
+    if (enabled) {
+      addEventListener('scroll', scheduleStudio, { passive: true })
+      addEventListener('resize', scheduleStudio)
+      scheduleStudio()
+    } else {
+      removeEventListener('scroll', scheduleStudio)
+      removeEventListener('resize', scheduleStudio)
+      cancelAnimationFrame(frame)
+      frame = 0
+      frames.forEach((el) => el.style.removeProperty('--enter'))
+    }
+  }
+  new IntersectionObserver(
+    ([entry]) => {
+      visible = entry.isIntersecting
+      monitor()
+    },
+    { rootMargin: '160px' },
+  ).observe(company)
+  for (const query of [phone, motion, connection])
+    query?.addEventListener('change', monitor)
+}
 const diamond = byId('diamond')
 if (diamond) {
   let scheduled = false

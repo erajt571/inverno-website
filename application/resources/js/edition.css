@@ -197,6 +197,15 @@ i {
   left: var(--edge);
   right: var(--edge);
 }
+/* The fallback serif otherwise wraps before the display font arrives on short phones. */
+@font-face {
+  font-family: OpeningFallback;
+  src: local('Georgia'), local('Times New Roman');
+  size-adjust: 80%;
+}
+@media (max-width:720px) and (orientation:portrait) {
+  .hero .heroText h1 { font-family:C,OpeningFallback,Georgia,serif; white-space:nowrap; }
+}
 .hero h1 {
   font-size: clamp(82px, 11.5vw, 197px);
   margin: 12px 0 20px;
@@ -916,22 +925,6 @@ select {
   );
 }
 @media (max-width: 720px) {
-  .companyFrames {
-    grid-template-columns: 1fr 1fr;
-    gap: 12px;
-  }
-  .companyFrames a:first-child {
-    grid-column: 1/-1;
-  }
-  .companyFrames a:first-child img {
-    height: 52svh;
-  }
-  .companyFrames a:nth-child(2) img {
-    height: 32svh;
-  }
-  .companyFrames a:last-child img {
-    height: 26svh;
-  }
   .match {
     height: 115svh;
     min-height: 690px;

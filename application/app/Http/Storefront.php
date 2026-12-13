@@ -2,10 +2,12 @@
 
 namespace App\Http;
 
+use App\Catalogue\EditionLibrary;
 use App\Catalogue\Shop;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 final class Storefront
@@ -30,11 +32,16 @@ final class Storefront
     public function asset(string $file): BinaryFileResponse
     {
         abort_unless(preg_match('/\A[a-f0-9]{64}\.(woff|mp4|png|webp|txt)\z/', $file, $m) && in_array($file, $this->assets(), true), 404);
+        if ($file === EditionLibrary::SILHOUETTE.'.webp') {
+            abort_unless(DB::table('media as m')->join('edition_media as em', 'em.media_id', '=', 'm.id')->join('products as p', 'p.published', '=', 'em.edition_id')->where('m.source_hash', EditionLibrary::SILHOUETTE)->where('m.rights', 'approved')->exists(), 404);
+        }
+        $path = storage_path('app/edition/'.$file);
+        abort_unless(is_file($path) && hash_file('sha256', $path) === substr($file, 0, 64), 404);
         $type = match ($m[1]) {
             'woff' => 'font/woff','mp4' => 'video/mp4','txt' => 'text/plain',default => 'image/'.$m[1]
         };
 
-        return response()->file(storage_path('app/edition/'.$file), ['Content-Type' => $type]);
+        return response()->file($path, ['Content-Type' => $type]);
     }
 
     /** @param array<string,mixed> $data */

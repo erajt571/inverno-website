@@ -1,0 +1,270 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  --ink: #242820;
+  --line: #e3e5dd;
+  --olive: #414b36;
+  --soft: #edf0e7;
+  margin: 0;
+  background: #f5f4f0;
+  color: var(--ink);
+  font:
+    14px/1.5 system-ui,
+    sans-serif;
+}
+.shell {
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+}
+nav {
+  background: #262e25;
+  color: #e7ebe2;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  padding: 22px 13px;
+}
+.brand {
+  font:
+    24px Georgia,
+    serif;
+  letter-spacing: 3px;
+  margin: 4px 13px 28px;
+}
+small {
+  display: block;
+  font: 600 11px/1.6 system-ui;
+  letter-spacing: 1.5px;
+  color: #596252;
+  text-transform: uppercase;
+}
+.brand small {
+  color: #adb6a7;
+}
+a {
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+nav a {
+  display: flex;
+  text-decoration: none;
+  padding: 10px 14px;
+  border-radius: 9px;
+}
+[aria-current] {
+  background: #46543e;
+}
+header,
+.heading,
+.piece,
+.save {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+header {
+  background: #fafaf7;
+  padding: 10px 24px;
+  border-bottom: 1px solid var(--line);
+}
+.content {
+  margin: auto;
+  padding: 28px 30px 90px;
+  max-width: 840px;
+  overflow-wrap: anywhere;
+}
+h1,
+h2 {
+  font:
+    normal 35px/1.12 Georgia,
+    serif;
+  letter-spacing: -0.7px;
+  margin: 5px 0 14px;
+}
+h2 {
+  font-size: 24px;
+}
+p {
+  margin: 6px 0 14px;
+  color: #555f50;
+}
+.card {
+  padding: 20px;
+  margin: 15px 0;
+  border-radius: 14px;
+  background: white;
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 8px #1a25100a;
+}
+summary {
+  cursor: pointer;
+  line-height: 1.4;
+  min-height: 44px;
+  padding: 11px 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+button,
+input,
+textarea,
+select {
+  padding: 9px 11px;
+  font: inherit;
+  min-height: 44px;
+  border: 1px solid #bbc3b7;
+  background: white;
+  color: inherit;
+  border-radius: 9px;
+  max-width: 100%;
+}
+button {
+  cursor: pointer;
+  min-width: 44px;
+  font-weight: 600;
+  margin: 3px;
+}
+button.primary {
+  background: var(--olive);
+  color: white;
+  border-color: var(--olive);
+}
+:disabled {
+  opacity: 0.58;
+}
+fieldset,
+main,
+label,
+.photo > div {
+  min-width: 0;
+}
+fieldset {
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+label {
+  display: block;
+  font-weight: 500;
+  margin: 10px 0;
+}
+input,
+textarea,
+select {
+  display: block;
+  font: 16px system-ui;
+  width: 100%;
+  margin: 4px 0;
+}
+textarea {
+  resize: vertical;
+  min-height: 96px;
+}
+input[type='checkbox'] {
+  width: 20px;
+  min-height: 20px;
+  display: inline;
+  vertical-align: middle;
+  accent-color: var(--olive);
+}
+.pair,
+.row,
+.photo {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  align-items: center;
+}
+.row {
+  grid-template-columns: 1.3fr 0.8fr 1fr auto;
+  align-items: end;
+  gap: 5px;
+}
+.row button {
+  margin: 0 0 14px;
+}
+.photo {
+  grid-template-columns: 30% 1fr;
+  border-bottom: 1px solid var(--line);
+  padding: 14px 0;
+}
+img {
+  width: 100%;
+  aspect-ratio: 3/4;
+  object-fit: cover;
+  border-radius: 6px;
+}
+.piece {
+  padding: 12px 0;
+  text-decoration: none;
+  border-bottom: 1px solid var(--line);
+  font-size: 16px;
+}
+.piece img {
+  width: 55px;
+}
+.piece span {
+  flex: 1;
+}
+.save {
+  position: sticky;
+  bottom: 0;
+  background: #f5f4f0ef;
+  padding: 8px 0;
+}
+.save button {
+  flex: 1;
+}
+[role='alert'] {
+  position: sticky;
+  top: 4px;
+  background: #fae9de;
+  color: #792e27;
+  z-index: 2;
+  padding: 14px;
+}
+@media (max-width: 650px) {
+  .shell,
+  .heading {
+    display: block;
+  }
+  nav {
+    position: fixed;
+    top: auto;
+    bottom: 0;
+    z-index: 3;
+    height: auto;
+    width: 100%;
+    display: flex;
+    justify-content: space-around;
+    padding: 6px 0 calc(6px + env(safe-area-inset-bottom));
+  }
+  .brand {
+    display: none;
+  }
+  header {
+    padding: 6px 14px;
+  }
+  .content {
+    padding: 16px 12px 96px;
+  }
+  .card {
+    padding: 13px;
+    border-radius: 12px;
+  }
+  h1 {
+    font-size: 30px;
+  }
+  .save {
+    bottom: calc(56px + env(safe-area-inset-bottom));
+  }
+  .row {
+    font-size: 12px;
+  }
+  .row input {
+    padding: 6px;
+  }
+}

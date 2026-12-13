@@ -41,7 +41,7 @@ final class Piece
             'gallery.*.colour' => 'nullable|string|max:40', 'gallery.*.alt' => 'nullable|string|max:160',
             'chart' => 'present|array|list|max:140', 'chart.*' => 'array:part,size,label,value',
             'chart.*.part' => 'nullable|string|max:40', 'chart.*.size' => 'nullable|string|max:24',
-            'chart.*.label' => 'nullable|string|max:60', 'chart.*.value' => ['nullable', 'string', 'regex:/\A\d{1,3}(\.\d{1,3})?(?:[-–]\d{1,3}(\.\d{1,3})?)?\z/u/'],
+            'chart.*.label' => 'nullable|string|max:60', 'chart.*.value' => ['nullable', 'string', 'regex:/\A\d{1,3}(\.\d{1,3})?(?:[-–]\d{1,3}(\.\d{1,3})?)?\z/u'],
         ]);
         abort_if($v->fails(), 422);
         $data = $v->validated();

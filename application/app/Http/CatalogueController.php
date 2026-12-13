@@ -1,0 +1,63 @@
+<?php
+
+namespace App\Http;
+
+use App\Catalogue\Catalogue;
+use App\Catalogue\OwnerWrite;
+use App\Catalogue\Photograph;
+use App\Catalogue\Piece;
+use App\Catalogue\Worksheet;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Inertia\Inertia;
+use Inertia\Response;
+
+final class CatalogueController
+{
+    public function index(Catalogue $catalogue, ?int $id = null): Response
+    {
+        $selected = $id ? DB::table('products')->find($id) : null;
+        abort_if($id !== null && ! $selected, 404);
+        $products = DB::table('products')->orderByDesc('id')->get()->map(function ($row) {
+            $draft = json_decode($row->draft, true, flags: JSON_THROW_ON_ERROR);
+            $available = DB::table('verified_stock')->whereIn('sku_id', array_column($draft['variants'], 'id'))->where('independent', true)->pluck('available');
+            $ready = Piece::needs($draft) === [];
+
+            return ['id' => $row->id, 'name' => $draft['name'], 'image' => $draft['gallery'][0]['asset'] ?? null, 'ready' => $ready,
+                'status' => $row->archived ? 'Archived' : ($row->published ? 'Published' : ($ready ? 'Ready' : 'Draft')),
+                'soldOut' => $available->isNotEmpty() && $available->count() === count($draft['variants']) && $available->sum() === 0];
+        });
+
+        return Inertia::render('Catalogue', ['products' => $products, 'selected' => $selected ? $catalogue->editor($selected) : null]);
+    }
+
+    public function change(Request $request, Catalogue $catalogue, OwnerWrite $owner): JsonResponse
+    {
+        return $owner->run($request, 'piece', $request->getContent(), fn ($id) => $catalogue->change($request->json()->all(), $id));
+    }
+
+    public function worksheet(Request $request, Worksheet $sheet, OwnerWrite $owner): JsonResponse
+    {
+        $text = $request->json('text');
+        abort_unless(is_string($text), 422);
+        if (! $request->json('digest')) {
+            $preview = $sheet->preview($text);
+
+            return response()->json(['preview' => $preview, 'digest' => Worksheet::digest($preview)]);
+        }
+        abort_unless(is_string($request->json('digest')), 422);
+
+        return $owner->run($request, 'import', $request->getContent(), fn ($id) => $sheet->apply($text, $request->json('digest'), $id));
+    }
+
+    public function upload(Request $request, OwnerWrite $owner): JsonResponse
+    {
+        abort_unless($request->header('X-Rights') === 'confirmed', 422);
+        $bytes = $request->getContent();
+        $type = (string) $request->header('Content-Type');
+        $photo = Photograph::prepare($bytes, $type);
+
+        return $owner->run($request, 'photo', $type.hash('sha256',$bytes), fn () => ['asset' => $photo->persist()]);
+    }
+}

@@ -52,6 +52,13 @@ $input = json_decode((string) fgets(STDIN), true, flags: JSON_THROW_ON_ERROR);
 if (! $input['blocking']) {
     config(['session.block' => false]);
 }
+if ($input['barrier'] === 'publishing') {
+    DB::listen(function (QueryExecuted $event): void {
+        if (str_contains($event->sql, 'insert into `operations`')) {
+            pauseRequest('operation');
+        }
+    });
+}
 if ($input['barrier'] === 'loaded') {
     Route::pushMiddlewareToGroup('web', SessionLoaded::class);
 } elseif ($input['barrier'] === 'contender') {
@@ -79,7 +86,7 @@ $name = '__Host-inverno-studio';
 $origin = 'https://studio.inverno.test';
 $request = Request::create($origin.$input['path'], $input['body'] === null ? 'GET' : 'POST', [],
     $input['cookie'] === '' ? [] : [$name => $input['cookie']], [], [
-        'HTTP_ORIGIN' => $origin, 'HTTP_X_CSRF_TOKEN' => $input['csrf'],
+        'HTTP_X_OPERATION' => bin2hex(random_bytes(32)), 'HTTP_ORIGIN' => $origin, 'HTTP_X_CSRF_TOKEN' => $input['csrf'],
         'CONTENT_TYPE' => 'application/json', 'HTTP_ACCEPT' => 'application/json',
     ], $input['body']);
 

@@ -4,7 +4,7 @@ param(
     [switch]$Publish,
 
     [Parameter(Mandatory, ParameterSetName = 'Publish')]
-    [ValidatePattern('^[0-9a-f]{40}$')]
+    [ValidatePattern('\A[0-9a-fA-F]{40}\z')]
     [string]$Revision,
 
     [Parameter(Mandatory, ParameterSetName = 'Publish')]
@@ -12,43 +12,85 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Handle Git exit codes here, including expected nonzero results during races.
+$PSNativeCommandUseErrorActionPreference = $false
 $repository = Split-Path -Parent $PSScriptRoot
 $remoteRef = 'refs/heads/context/live'
 $trackingRef = 'refs/remotes/origin/context/live'
 # The reviewed seed defines which files may differ on the live branch.
 $liveBaseline = 'd69002295c27bfcb55d4b413e414e6af75b5fcb1'
-$protocol = 'docs/context/protocol.md'
-$planning = 'docs/context/planning.md'
 $development = 'docs/context/development.md'
-$documents = @($protocol, $planning, $development)
+$documents = @(
+    'docs/context/protocol.md'
+    'docs/context/planning.md'
+    $development
+    'docs/context/studio-specification.md'
+    'docs/context/technical-architecture.md'
+    'docs/context/integrated-preproduction-audit.md'
+    'docs/context/build-baseline.md'
+)
+$normative = $documents | Where-Object { $_ -cne $development }
 $hooks = 'core.hooksPath=' + (Join-Path $repository '.githooks')
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 
 function Invoke-GitChecked([string[]]$GitArguments) {
-    & git @GitArguments
+    & git --no-replace-objects @GitArguments
     if ($LASTEXITCODE -ne 0) {
         throw "git $($GitArguments[2]) failed (exit $LASTEXITCODE)."
     }
 }
 
-function Get-LiveRevision {
-    Invoke-GitChecked @('-C', $repository, 'fetch', '--no-tags', 'origin', "$($remoteRef):$trackingRef")
-    $tip = Invoke-GitChecked @('-C', $repository, 'rev-parse', '--verify', "$trackingRef^{commit}")
-    Invoke-GitChecked @('-C', $repository, 'merge-base', '--is-ancestor', $liveBaseline, $tip)
-    $changed = Invoke-GitChecked @('-C', $repository, 'diff', '--no-renames', '--name-only', $liveBaseline, $tip)
+function Get-CommitId([string]$Directory, [string]$Ref) {
+    $id = @(Invoke-GitChecked @('-C', $Directory, 'rev-parse', '--verify', "$Ref^{commit}"))
+    if ($id.Count -ne 1 -or $id[0] -cnotmatch '\A[0-9a-f]{40}\z') { throw "Invalid commit: $Ref" }
+    return $id[0]
+}
+
+function Get-ContextBlobs([string]$Commit) {
+    if ((Get-CommitId $repository $Commit) -cne $Commit) { throw 'Expected an exact commit ID.' }
+    Invoke-GitChecked @('-C', $repository, 'merge-base', '--is-ancestor', $liveBaseline, $Commit)
+    $changed = Invoke-GitChecked @('-C', $repository, '-c', 'core.quotePath=true', 'diff-tree',
+        '-r', '--no-renames', '--name-only', $liveBaseline, $Commit)
     foreach ($path in $changed) {
         if ($path -cnotin $documents) { throw "Unexpected live branch path: $path" }
     }
-    foreach ($path in $documents) {
-        $item = Invoke-GitChecked @('-C', $repository, 'ls-tree', $tip, '--', $path)
-        if ($item -cnotmatch '^100644 blob ') { throw "Missing or non-regular live document: $path" }
+    $blobs = @{}
+    # A numeric object size also rules out missing blobs in an incomplete object store.
+    $items = Invoke-GitChecked @('-C', $repository, 'ls-tree', '-rl', $Commit, '--', 'docs/context')
+    foreach ($item in $items) {
+        if ($item -cnotmatch '\A100644 blob ([0-9a-f]{40}) +[0-9]+\t(.+)\z' -or
+            $Matches[2] -cnotin $documents -or $blobs.ContainsKey($Matches[2])) {
+            throw "Unexpected or non-regular live document: $item"
+        }
+        $blobs[$Matches[2]] = $Matches[1]
     }
-    return $tip
+    if ($blobs.Count -ne $documents.Count) { throw 'Incomplete live document set.' }
+    return $blobs
+}
+
+function Get-LiveSnapshot {
+    # Fetch without overwriting the last known tip. Pin this fetch's result, never a shared FETCH_HEAD.
+    $previous = @(Invoke-GitChecked @('-C', $repository, 'for-each-ref', '--format=%(objectname)', $trackingRef))
+    $old = '0' * 40
+    if ($previous.Count) {
+        if ($previous.Count -ne 1 -or $previous[0] -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Invalid tracking ref.' }
+        $old = $previous[0]
+    }
+    $fetch = @(Invoke-GitChecked @('-C', $repository, 'fetch', '--porcelain', '--no-tags',
+        '--no-recurse-submodules', '--refmap=', 'origin', $remoteRef))
+    if ($fetch.Count -ne 1 -or $fetch[0] -cnotmatch '\A\* 0{40} ([0-9a-f]{40}) FETCH_HEAD\z') {
+        throw 'Unable to pin fetched context.'
+    }
+    $tip = $Matches[1]
+    if ($previous.Count -and -not (Test-Ancestor $old $tip)) { throw 'Live history was rewritten.' }
+    $blobs = Get-ContextBlobs $tip
+    Invoke-GitChecked @('-C', $repository, 'update-ref', $trackingRef, $tip, $old)
+    return @{ Tip = $tip; Blobs = $blobs }
 }
 
 function Test-Ancestor([string]$Ancestor, [string]$Tip) {
-    & git -C $repository merge-base --is-ancestor $Ancestor $Tip
-    if ($LASTEXITCODE -gt 1) { throw 'Unable to verify live branch ancestry.' }
+    & git --no-replace-objects -C $repository merge-base --is-ancestor $Ancestor $Tip
+    if ($LASTEXITCODE -notin 0, 1) { throw 'Unable to verify live branch ancestry.' }
     return $LASTEXITCODE -eq 0
 }
 
@@ -56,12 +98,13 @@ if (-not $Publish) {
     $originalEncoding = [Console]::OutputEncoding
     try {
         [Console]::OutputEncoding = $utf8
-        $tip = Get-LiveRevision
+        $snapshot = Get-LiveSnapshot
+        $tip = $snapshot.Tip
         Write-Output "Context revision: $tip"
         foreach ($path in $documents) {
-            $blob = Invoke-GitChecked @('-C', $repository, 'rev-parse', "$($tip):$path")
+            $blob = $snapshot.Blobs[$path]
             Write-Output "=== $path ($blob) ==="
-            Invoke-GitChecked @('-C', $repository, 'show', "$($tip):$path")
+            Invoke-GitChecked @('-C', $repository, 'cat-file', 'blob', $blob)
         }
     }
     finally {
@@ -72,14 +115,17 @@ if (-not $Publish) {
 
 $entry = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $EntryFile).ProviderPath, $utf8).Trim()
 if ([string]::IsNullOrWhiteSpace($entry)) { throw 'Provide a reviewed development entry.' }
-$tip = Get-LiveRevision
+$Revision = $Revision.ToLowerInvariant()
+$tip = (Get-LiveSnapshot).Tip
+$null = Get-ContextBlobs $Revision
 for ($attempt = 1; $attempt -le 3; $attempt++) {
     if (-not (Test-Ancestor $Revision $tip)) { throw 'Read live context again. The consumed revision is outside current live history.' }
-    & git -C $repository diff --quiet $Revision $tip -- $protocol $planning
-    if ($LASTEXITCODE -ne 0) { throw 'Planning or protocol changed or could not be verified. Read live context and revise the entry.' }
+    # Include intervening changes even if a later commit reverted them.
+    $changes = Invoke-GitChecked (@('-C', $repository, 'rev-list', '--full-history', '-1', "$Revision..$tip", '--') + $normative)
+    if ($changes) { throw 'Context changed. Read live context and revise the entry.' }
 
     $worktree = Join-Path ([IO.Path]::GetTempPath()) ('inverno-context-' + [guid]::NewGuid().ToString('N'))
-    Invoke-GitChecked @('-C', $repository, '-c', $hooks, 'worktree', 'add', '--detach', $worktree, $tip)
+    Invoke-GitChecked @('-C', $repository, '-c', $hooks, '-c', 'core.autocrlf=false', 'worktree', 'add', '--detach', $worktree, $tip)
     try {
         $statusPath = Join-Path $worktree $development
         $existing = [IO.File]::ReadAllText($statusPath, $utf8)
@@ -88,21 +134,23 @@ for ($attempt = 1; $attempt -le 3; $attempt++) {
         $normalizedEntry = $entry -replace '\r?\n', $eol
         [IO.File]::AppendAllText($statusPath, $separator + $normalizedEntry + $eol + $eol + "Planning snapshot: $Revision" + $eol, $utf8)
 
-        Invoke-GitChecked @('-C', $worktree, 'add', '--', $development)
-        $staged = @(Invoke-GitChecked @('-C', $worktree, 'diff', '--cached', '--name-only'))
+        Invoke-GitChecked @('-C', $worktree, '-c', 'core.autocrlf=false', 'add', '--', $development)
+        $staged = @(Invoke-GitChecked @('-C', $worktree, 'diff', '--cached', '--no-renames', '--name-only'))
         if ($staged.Count -ne 1 -or $staged[0] -cne $development) { throw 'Expected only development.md to be staged.' }
         Invoke-GitChecked @('-C', $worktree, 'diff', '--cached', '--check')
-        & git -C $worktree -c $hooks commit -m 'Update Inverno development context'
+        # Git silently skips a missing/non-executable pre-commit hook. Require it explicitly.
+        Invoke-GitChecked @('-C', $worktree, '-c', $hooks, 'hook', 'run', 'pre-commit')
+        & git --no-replace-objects -C $worktree -c $hooks commit -m 'Update Inverno development context'
         if ($LASTEXITCODE -ne 0) { throw 'Context commit failed. Verify the repository hook and Gitleaks.' }
-        $published = Invoke-GitChecked @('-C', $worktree, 'rev-parse', 'HEAD')
-        & git -C $worktree push origin "HEAD:$remoteRef"
+        $published = Get-CommitId $worktree 'HEAD'
+        & git --no-replace-objects -C $worktree push origin "$($published):$remoteRef"
         $pushSucceeded = $LASTEXITCODE -eq 0
     }
     finally {
         Invoke-GitChecked @('-C', $repository, 'worktree', 'remove', '--force', $worktree)
     }
 
-    $remoteTip = Get-LiveRevision
+    $remoteTip = (Get-LiveSnapshot).Tip
     if (Test-Ancestor $published $remoteTip) {
         Write-Output "Published development entry: $published"
         return

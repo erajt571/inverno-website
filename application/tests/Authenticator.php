@@ -18,26 +18,26 @@ final class Authenticator
 
     private int $counter = 0;
 
-    public function __construct()
+    public function __construct(private bool $zeroCounter = false)
     {
         $this->key = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']);
         $this->id = random_bytes(32);
     }
 
     /** @param array<string,mixed> $options */
-    public function register(array $options): string
+    public function register(array $options, string $origin = 'https://studio.inverno.test', int $flags = 0x45, ?string $rp = null): string
     {
         $this->handle = $options['user']['id'];
         $ec = openssl_pkey_get_details($this->key)['ec'];
         // CBOR COSE EC2 key, none attestation, UP + UV + AT.
         $cose = hex2bin('a5010203262001215820').str_pad($ec['x'], 32, "\0", STR_PAD_LEFT)
             .hex2bin('225820').str_pad($ec['y'], 32, "\0", STR_PAD_LEFT);
-        $data = hash('sha256', $options['rp']['id'], true)."\x45".str_repeat("\0", 20)
+        $data = hash('sha256', $rp ?? $options['rp']['id'], true).chr($flags).str_repeat("\0", 20)
             .pack('n', strlen($this->id)).$this->id.$cose;
         $attestation = "\xa3\x63fmt\x64none\x67attStmt\xa0\x68authData\x58".chr(strlen($data)).$data;
 
         return $this->json([
-            'clientDataJSON' => $this->client('create', $options['challenge']),
+            'clientDataJSON' => $this->client('create', $options['challenge'], $origin),
             'attestationObject' => self::encode($attestation),
         ]);
     }
@@ -45,7 +45,7 @@ final class Authenticator
     public function sign(string $challenge, string $origin = 'https://studio.inverno.test', int $flags = 5, string $rp = 'studio.inverno.test'): string
     {
         $client = $this->client('get', $challenge, $origin);
-        $data = hash('sha256', $rp, true).chr($flags).pack('N', ++$this->counter);
+        $data = hash('sha256', $rp, true).chr($flags).pack('N', $this->zeroCounter ? 0 : ++$this->counter);
         openssl_sign($data.hash('sha256', Base64UrlSafe::decodeNoPadding($client), true), $signature, $this->key, OPENSSL_ALGO_SHA256);
 
         return $this->json([

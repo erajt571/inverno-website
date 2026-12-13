@@ -3,74 +3,11 @@
 namespace Tests;
 
 use App\Identity\OwnerAccess;
-use App\Models\User;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Testing\TestResponse;
-use Laravel\Passkeys\Actions\GenerateRegistrationOptions;
-use Laravel\Passkeys\Support\WebAuthn;
-use Symfony\Component\HttpFoundation\Cookie;
-use Symfony\Component\HttpFoundation\Response;
-use Webauthn\PublicKeyCredential;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
-final class AccessTest extends AppTestCase
+final class AccessTest extends OwnerTestCase
 {
-    private const ORIGIN = 'https://studio.inverno.test';
-
-    private Authenticator $device;
-
-    private string $cookie = '';
-
-    private string $csrf = '';
-
-    protected function setUp(): void
-    {
-        parent::setUp();
-        foreach (['sessions', 'cache', 'passkeys', 'users'] as $table) {
-            DB::table($table)->delete();
-        }
-        $this->device = new Authenticator;
-        $owner = new User;
-        $owner->setAttribute('id', 1);
-        $options = (new GenerateRegistrationOptions)($owner);
-        $credential = $this->device->register(WebAuthn::toBrowserArray($options));
-        (new OwnerAccess)->bootstrap($owner, WebAuthn::fromJson($credential, PublicKeyCredential::class), $options);
-    }
-
-    /** @return TestResponse<Response> */
-    private function visit(string $path, ?string $body = null, string $origin = self::ORIGIN): TestResponse
-    {
-        // Rebuild the application and send only browser-visible state between requests.
-        $this->refreshApplication();
-        $response = $this->call($body === null ? 'GET' : 'POST', self::ORIGIN.$path, [],
-            ['__Host-inverno-studio' => $this->cookie], [], [
-                'HTTP_ORIGIN' => $origin, 'HTTP_X_CSRF_TOKEN' => $this->csrf,
-                'CONTENT_TYPE' => 'application/json', 'HTTP_ACCEPT' => 'application/json',
-            ], $body);
-        $response->assertHeader('Referrer-Policy', 'no-referrer');
-        self::assertTrue($response->headers->hasCacheControlDirective('no-store'));
-        foreach ($response->headers->getCookies() as $cookie) {
-            if ($cookie->getName() === '__Host-inverno-studio') {
-                self::assertTrue($cookie->isSecure() && $cookie->isHttpOnly());
-                self::assertNull($cookie->getDomain());
-                self::assertSame(Cookie::SAMESITE_LAX, $cookie->getSameSite());
-                $this->cookie = (string) $cookie->getValue();
-            }
-        }
-        if (preg_match('/name="csrf-token" content="([^"]+)"/', (string) $response->getContent(), $matches)) {
-            $this->csrf = $matches[1];
-        }
-
-        return $response;
-    }
-
-    private function challenge(): string
-    {
-        $response = $this->visit('/assertion/options', '{}')->assertOk();
-        $response->assertJsonPath('rpId', 'studio.inverno.test')->assertJsonPath('userVerification', 'required');
-
-        return $response->json('challenge');
-    }
-
     public function test_only_verified_owner_can_sign_in_and_log_out(): void
     {
         $this->visit('/session')->assertUnauthorized();
@@ -80,7 +17,10 @@ final class AccessTest extends AppTestCase
         $this->visit('/assertion', $signature)->assertNoContent();
         $this->visit('/session')->assertOk();
         $this->visit('/assertion', $signature)->assertForbidden();
+        $authenticated = $this->cookie;
         $this->visit('/logout', '{}')->assertNoContent();
+        $this->visit('/session')->assertUnauthorized();
+        $this->cookie = $authenticated;
         $this->visit('/session')->assertUnauthorized();
         $this->cookie = $old;
         $this->visit('/session')->assertUnauthorized();
@@ -108,14 +48,6 @@ final class AccessTest extends AppTestCase
         $this->visit('/backup/options', '{}')->assertUnauthorized();
         $this->csrf = 'incorrect';
         $this->visit('/assertion/options', '{}')->assertStatus(419);
-    }
-
-    private function loginWith(Authenticator $key): void
-    {
-        $this->visit('/sign-in')->assertOk();
-        $signature = $key->sign($this->challenge());
-        $this->visit('/assertion', $signature)->assertNoContent();
-        $this->visit('/session')->assertOk();
     }
 
     public function test_backup_recovery_revokes_lost_key_and_sessions(): void
@@ -169,6 +101,70 @@ final class AccessTest extends AppTestCase
         for ($i = 0; $i < 10; $i++) {
             $this->visit('/assertion/options', '{}')->assertOk();
         }
-        $this->visit('/assertion/options', '{}')->assertStatus(429);
+        $response = $this->visit('/assertion/options', '{}')->assertStatus(429)
+            ->assertHeader('X-RateLimit-Limit', '10')->assertHeader('X-RateLimit-Remaining', '0')
+            ->assertHeader('X-RateLimit-Reset')->assertExactJson(['message' => 'Request declined.']);
+        self::assertGreaterThan(0, (int) $response->headers->get('Retry-After'));
+    }
+
+    public function test_copied_authenticated_cookie_dies_on_rotation(): void
+    {
+        $this->loginWith($this->device);
+        $options = $this->visit('/backup/options', '{}')->assertOk()->json();
+        $copy = $this->cookie;
+        $this->visit('/backup', (new Authenticator)->register($options))->assertNoContent();
+        $this->visit('/session')->assertOk();
+        $this->cookie = $copy;
+        $this->visit('/session')->assertUnauthorized();
+    }
+
+    public function test_owner_only_rejects_stale_epoch_with_session_still_present(): void
+    {
+        $this->loginWith($this->device);
+        DB::table('users')->increment('epoch');
+        self::assertSame(1, DB::table('sessions')->where('user_id', 1)->count());
+        $this->visit('/session')->assertUnauthorized();
+    }
+
+    public function test_transaction_rejects_stale_epoch_without_middleware(): void
+    {
+        $this->loginWith($this->device);
+        $options = $this->visit('/backup/options', '{}')->assertOk()->json();
+        $this->visit('/backup', (new Authenticator)->register($options))->assertNoContent();
+        DB::table('users')->increment('epoch');
+        try {
+            (new OwnerAccess)->revokeOthers(1, DB::table('passkeys')->min('id'));
+            self::fail('Stale write committed');
+        } catch (HttpException $e) {
+            self::assertSame(403, $e->getStatusCode());
+        }
+        self::assertSame(2, DB::table('passkeys')->count());
+        self::assertSame(2, DB::table('users')->value('epoch'));
+    }
+
+    public function test_revocation_advances_epoch_independently(): void
+    {
+        (new OwnerAccess)->revokeOthers(1, DB::table('passkeys')->value('id'));
+        self::assertSame(2, DB::table('users')->value('epoch'));
+    }
+
+    public function test_revocation_purges_sessions_before_another_request(): void
+    {
+        $this->loginWith($this->device);
+        self::assertSame(1, DB::table('sessions')->where('user_id', 1)->count());
+        (new OwnerAccess)->revokeOthers(1, DB::table('passkeys')->value('id'));
+        self::assertSame(0, DB::table('sessions')->where('user_id', 1)->count());
+        $this->visit('/session')->assertUnauthorized();
+    }
+
+    public function test_duplicate_registration_and_wrong_ceremony_leave_one_key(): void
+    {
+        $this->loginWith($this->device);
+        $options = $this->visit('/backup/options', '{}')->assertOk()->json();
+        $this->visit('/backup', $this->device->register($options))->assertForbidden();
+        $options['challenge'] = $this->challenge();
+        $this->visit('/backup', (new Authenticator)->register($options))->assertForbidden();
+        self::assertSame(1, DB::table('passkeys')->count());
+        self::assertFalse(DB::table('security_events')->where('event', 'backup-added')->exists());
     }
 }

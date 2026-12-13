@@ -1,11 +1,13 @@
 <?php
 
+use App\Http\StudioEntry;
 use App\Http\Surface;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Support\Facades\Route;
 use Laravel\Passkeys\Passkeys;
+use Symfony\Component\HttpFoundation\Response;
 
 Passkeys::ignoreRoutes();
 
@@ -16,10 +18,20 @@ return Application::configure(basePath: dirname(__DIR__))
     })
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->prepend(Surface::class);
+        $middleware->prependToGroup('web', StudioEntry::class);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
-        $exceptions->respond(fn ($response) => Surface::protect(response()->json(
-            ['message' => $response->getStatusCode() >= 500 ? 'Service unavailable.' : 'Request declined.'],
-            $response->getStatusCode()
-        )));
+        $exceptions->respond(function (Response $response): Response {
+            $status = $response->getStatusCode();
+            $safe = response()->json([
+                'message' => $status >= 500 ? 'Service unavailable.' : 'Request declined.',
+            ], $status);
+            foreach (['Retry-After', 'Allow', 'X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset'] as $name) {
+                if ($response->headers->has($name)) {
+                    $safe->headers->set($name, $response->headers->all($name));
+                }
+            }
+
+            return Surface::protect($safe);
+        });
     })->create();

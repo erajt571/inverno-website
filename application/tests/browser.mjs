@@ -38,19 +38,23 @@ try {
         protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true,
         isUserVerified: true, automaticPresenceSimulation: true,
     }})
-    const options = invoke({fixture: 'options'})
-    await page.goto(origin + '/sign-in')
-    const credential = await page.evaluate(async options => {
-        const key = await navigator.credentials.create({publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options)})
-        return key.toJSON()
-    }, options)
-    assert.equal(invoke({fixture: 'enrol', credential, options}), true)
-    page.setDefaultTimeout(10000)
+    assert.equal(invoke({fixture: 'reset'}), true)
+    const command = spawnSync('docker', ['exec', '-i', '-e', 'APP_KEY', 'inverno-p1-dev',
+        'php', 'artisan', 'studio:enrol', '--no-ansi'], { input: 'yes\n', env, encoding: 'utf8', timeout: 15000 })
+    assert.equal(command.status, 0)
+    const grant = command.stdout.match(/^[\w-]{43}$/m)?.[0]
+    assert.ok(grant)
+    page.setDefaultTimeout(15000)
+    await page.goto(origin + '/enrol')
+    await page.getByLabel('Setup code').fill(grant)
+    await page.getByRole('button', {name: 'Continue'}).click()
+    await page.getByRole('button', {name: 'Create passkey'}).click()
+    await page.waitForURL(origin + '/sign-in')
     await page.getByRole('button', { name: 'Sign in with a passkey' }).click()
     await page.getByRole('button', { name: 'Sign out', exact: true }).click()
     await page.waitForURL(origin + '/sign-in')
     assert.deepEqual(errors, [])
-    console.log('Desktop virtual passkey login and logout passed at 390x844.')
+    console.log('Desktop virtual passkey enrolment, login and logout passed at 390x844.')
 } finally {
     await browser.close()
 }

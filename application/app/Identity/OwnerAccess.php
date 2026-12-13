@@ -5,7 +5,9 @@ namespace App\Identity;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Laravel\Passkeys\Actions\StorePasskey;
+use Laravel\Passkeys\Exceptions\InvalidPasskeyException;
 use Laravel\Passkeys\Passkey;
+use Webauthn\Exception\WebauthnException;
 use Webauthn\PublicKeyCredential;
 use Webauthn\PublicKeyCredentialCreationOptions;
 
@@ -16,14 +18,15 @@ final class OwnerAccess
         DB::table('security_events')->insert(['event' => $event, 'passkey_id' => $credential]);
     }
 
-    // Called only by the supervised console bootstrap, never from a request.
-    public function bootstrap(User $owner, PublicKeyCredential $credential, PublicKeyCredentialCreationOptions $options): void
+    public function register(User $owner, string $name, PublicKeyCredential $credential, PublicKeyCredentialCreationOptions $options): void
     {
-        DB::transaction(function () use ($owner, $credential, $options): void {
-            $owner->saveOrFail();
-            $key = (new StorePasskey)($owner, 'Primary', $credential, $options);
-            self::record('enrolled', (int) $key->getKey());
-        });
+        try {
+            $key = (new StorePasskey)($owner, $name, $credential, $options);
+        } catch (InvalidPasskeyException|WebauthnException) {
+            abort(403);
+        }
+
+        self::record($name === 'Primary' ? 'enrolled' : 'backup-added', (int) $key->getKey());
     }
 
     public function revokeOthers(int $epoch, int $keep): void

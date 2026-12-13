@@ -1,7 +1,7 @@
 name: Foundation
 on:
   pull_request:
-    branches: [main, 'codex/p1-*']
+    branches: [main, 'codex/**']
 permissions:
   contents: read
 jobs:

@@ -110,3 +110,8 @@ Planning snapshot: 8fbe93d3e8d897893390778c3cce591af87c10fb
 Pushed codex/p2-catalogue-storefront bde9b2dfe35801a1ed557b96b2580862b8ee49ff. Rechecked six unchanged context inputs and development 88597de979c600506c4100f38f12006683e0d7d8. MariaDB migration passed, PHPStan clean after fixes, CatalogueTest 2 tests / 33 assertions passed on pinned PHP. Worksheet preview, safe retry, explicit zero, malformed cells and protected owner edits exercised with synthetic rows. Extended Operation to reauthorize before returning stored results. No stock initialization. First full check reached formatting while new files were being written and failed Pint, formatted those files. Full rerun, HTTP integration, Studio, media, storefront, browser evidence and PR pending.
 
 Planning snapshot: 23d73d89a51cf4296bf0a529df32312cf3fa125a
+
+## P2B Studio and media checkpoint — 2026-12-13
+Pushed codex/p2-catalogue-storefront 8e35ed54724712d9e0da76a9d5252c4298f8a669. Six context inputs unchanged, development 94393d77f47b7a6d9f85597d59d7f0c34827e528. Studio editor, media storage and conditional publication connected. PHPStan, typecheck and build ran. Fixed chart regex caught by actual publication. PublicationTest 3 / 202 passed including a two-process revocation barrier, rollback, private original, CSRF and immutable history. Added bundled PHP EXIF extension to Docker for orientation, no lock changes. Original Bolero four cuts matched to 112 reference frames. Silent fast-start exports 705086 / 1391769 / 3054180 bytes at 480/720/1080. All footage private. Public routes, shared preview, broader checks and draft PR in progress. Physical device support and rights unverified.
+
+Planning snapshot: 61927b7dd32bcbdb688970caf2b2a371d0a8a705

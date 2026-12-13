@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+test "$APP_ENV:$DB_HOST:$DB_DATABASE:$DB_USERNAME" = testing:sql:inverno_testing:fixture
+test ! -f .env
+test ! -f bootstrap/cache/config.php
+export APP_KEY="$(php -r 'echo "base64:".base64_encode(random_bytes(32));')"
+mkdir -p storage/framework/views storage/logs bootstrap/cache
+npm run typecheck
+npm run build
+php artisan migrate --no-interaction
+php artisan migrate:rollback --no-interaction
+php artisan migrate --no-interaction
+vendor/bin/phpunit --fail-on-warning --fail-on-risky --fail-on-skipped --fail-on-empty-test-suite --testdox tests

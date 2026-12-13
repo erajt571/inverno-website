@@ -26,4 +26,4 @@ vendor/bin/phpunit --no-configuration "$fixture/FailureTest.php" > "$fixture/out
 test "$result" -eq 1
 grep -q 'Failures: 1' "$fixture/output"
 echo 'Intentional failing assertion correctly rejected (1).'
-vendor/bin/phpunit --fail-on-warning --fail-on-risky --fail-on-skipped --fail-on-empty-test-suite --testdox tests
+sh /checks/test.sh

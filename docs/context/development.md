@@ -100,3 +100,8 @@ Owner authorized merge commits only for the independently reviewed P1 stack. Ver
 - Local main fast-forwarded to 438a233a8fc0d5875da4e676a28c5739aab8621c, equal to remote main. Tree ca82d82b2e1730a43e5d5f557d76fae59e7288fa identical to reviewed #6 with empty diff. Clean worktree, no outstanding local work. No application edits, P2, deployment, purchase or real enrolment. Existing staging and launch gates remain. Stopped at P1 closure.
 
 Planning snapshot: ee72fbddff233fbf0ac9c638ad96e57c91171efb
+
+## P2 authorized preflight — 2026-12-13
+Clean main and origin/main 438a233a8fc0d5875da4e676a28c5739aab8621c. Started codex/p2-catalogue-storefront. Read live protocol d3b8b9249baca4f45ea0c0a0ae2968b3ed6efc57, planning 9d9890ad16b75c366e5d6d0e5fb2a221c9db37ad, development 5457612281c73be1b93cfd71ae68a0041923d972, Studio f400979ad796b54c13e8ec0f8e1c8287a94880ae, architecture bc8774c5666a9941868aa41fe2aff02681874557, integrated audit 4bbd80c440ee56e067ceb629852cd9e9e5b86050, baseline v1.2.1 be3df407cce095b0d6de55522619feda55305eaa. Preserve 58 S13 decisions, B01–12 and IA/F dispositions with latest handoff. Verified three private reference sizes and SHA-256 against manifest, all 62 decoded hashes in each storefront, 138-file source inventory and original Bolero checksum. Inspected existing auth, transaction, HTTP and SQL tests and worksheet layout read-only. No public activation, business data imported or implementation commit yet. P2 only. AUD-01, actual stock, rights and physical devices remain gated.
+
+Planning snapshot: 8fbe93d3e8d897893390778c3cce591af87c10fb

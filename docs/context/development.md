@@ -129,3 +129,11 @@ Draft [#7](https://github.com/erajt571/inverno-website/pull/7) remains open, unm
 - Real product data, stock verification and cutover, AUD-01, C06–08, private media permissions, legal and font review, real devices and WebView, HEIC/HEVC, qualified hosting/TLS, recovery and BDT 5,000 cost proof remain gated. No owner export in Git, public activation, commerce, real enrolment, deployment, purchase or merge. No P3–P6 work authorized.
 
 Planning snapshot: c9cb23176a7588ec7c566a0eee4adb4850e1751e
+
+## 2026-12-13 — P2-R01–R05 corrective checkpoint · in verification
+
+Owner authorized the focused correction on draft #7, codex/p2-catalogue-storefront at 4eb02ba46d737edc01d678159ccd88640b37a192, main 438a233a8fc0d5875da4e676a28c5739aab8621c. Read the seven documents at 2a7ba9768f5b884396a75aad14026739330b2112. Protocol d3b8b9249baca4f45ea0c0a0ae2968b3ed6efc57, planning 477e1ab61687bd0f6adde93d071839f05aa1d0fe, development 1fd141029684bb6da1c5305091ba42c3330d2e58, Studio f400979ad796b54c13e8ec0f8e1c8287a94880ae, architecture bc8774c5666a9941868aa41fe2aff02681874557, integrated audit 4bbd80c440ee56e067ceb629852cd9e9e5b86050, baseline be3df407cce095b0d6de55522619feda55305eaa. Rechecked unchanged. Only the mobile studio edit supersedes prior visual preservation.
+
+Local unpushed corrections include conservative chart and fact prefill, rights attestation and replacement, private filesystem storage with metadata and verification, three-slot guard and a mobile sequence selected after three in-app composition studies. Tested conversion of 54 synthetic-fixture assets, 698 file records. First attempt reached the PHP memory ceiling while re-reading legacy blobs during verification, leaving source data intact. Changed the check to metadata only. Re-ran successfully on the same DB, audit passed. Captured an 18-second private browser scroll. Full suite, multi-size comparisons, final push and hosted CI pending. No real publication, P3, merge, deployment or procurement.
+
+Planning snapshot: 2a7ba9768f5b884396a75aad14026739330b2112

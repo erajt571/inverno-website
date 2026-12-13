@@ -151,3 +151,15 @@ Resumed after the usage interruption. Reconciled all seven documents at 65ed4000
 Stop at independent creative and engineering review. Preserve the 58 decisions and all prior gates including AUD-01, C06–08, rights, facts, legal and font approvals, verified stock, physical iPhone/Safari/Instagram WebView, HEIC/HEVC, hosting and TLS, backup recovery rehearsal, load, field evidence and BDT 5,000 annual feasibility. No merge, deployment, service purchase, live activation or P3.
 
 Planning snapshot: 65ed40002566a2831d29249e043213624cdf3898
+
+## 2026-12-14 — P2 closed · approved merge of #7
+
+Read and reconciled context/live at 5ea306c28968d2a0d1a73c1773119ad8357f3b1e. Protocol d3b8b9249baca4f45ea0c0a0ae2968b3ed6efc57, planning 70b7e1a82ecc532dfa324505fa4f67e0ae8e1002, development f5bc505505283dec2bfebdfc3e976460ce70241e, Studio f400979ad796b54c13e8ec0f8e1c8287a94880ae, architecture bc8774c5666a9941868aa41fe2aff02681874557, integrated audit 4bbd80c440ee56e067ceb629852cd9e9e5b86050, baseline be3df407cce095b0d6de55522619feda55305eaa. Latest planning records independent creative and focused engineering review and explicit user approval for P2 closure. Rechecked unchanged immediately before merge.
+
+Verified [PR #7](https://github.com/erajt571/inverno-website/pull/7) at reviewed head 25630d6381b65ed786e9ac814c837ebf56c455b3 against main 438a233a8fc0d5875da4e676a28c5739aab8621c. Confirmed [hosted run 49137288389 / job 151153894117](https://github.com/erajt571/inverno-website/actions/runs/49137288389/job/151153894117) succeeded, including exact checkout pair, 62 tests, 2,646 assertions and Chrome Studio verification. Reused passing evidence. Marked ready and merged with GitHub expected_head_sha set to the full reviewed head.
+
+Fetched origin/main at [merge 4cb11eb17aa24df7056a7d983e3963946a3e3870](https://github.com/erajt571/inverno-website/commit/4cb11eb17aa24df7056a7d983e3963946a3e3870). Parents are the exact base and reviewed head in that order. Both main and reviewed head have tree c0c4f9e6464d637a1cb3f3ed788678cd8d0ec65b. Git diff exited 0 with no changes. GitHub reports merged and closed. Preserved codex/p2-catalogue-storefront at the reviewed head.
+
+P2 complete. No application edits, deployment, procurement, live activation or P3 work. All staging and launch gates, 58 decisions and deferred refinements remain in force. Further work requires separate authorization.
+
+Planning snapshot: 5ea306c28968d2a0d1a73c1773119ad8357f3b1e

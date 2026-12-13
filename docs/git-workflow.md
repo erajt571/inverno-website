@@ -31,13 +31,15 @@ Prepare a short, dated Markdown entry under the ignored local-only directory. In
 
 Publishing validates the consumed commit against the same seed and complete file set. Each attempt checks its ancestry and the intervening history of all six files other than development.md. If any changed, read the new snapshot and reconcile the entry before retrying. Never substitute a newer revision without reading it.
 
-The helper appends only to the latest development.md in a temporary detached worktree. It checks the staged diff, requires the Gitleaks pre-commit hook, uses a normal push and fetches again to verify the published commit is reachable. Concurrent development-only updates permit up to three attempts in total. If publication fails, keep the entry and report the failure. After an ambiguous push, check the remote history for the entry before resubmitting. If GitHub is unavailable, report the freshness limitation and pause scope-sensitive work.
+The helper appends only to the latest development.md in a temporary detached worktree. It checks the staged diff, requires the Gitleaks pre-commit hook and verifies that the commit has the validated tip as its sole parent and changes only development.md. A temporary pre-push hook checks the advertised branch and old commit against that tip before passing the update to any existing pre-push hook. The ordinary push leaves a rewound or deleted branch untouched. Concurrent development-only updates permit up to three attempts in total.
+
+A fresh fetch confirms publication by commit ancestry. If the helper confirms publication and warns that another context document changed, reread the live snapshot before continuing. Do not submit that entry again. If publication fails, keep the entry and report the failure. After an ambiguous push, check the remote history for the entry before resubmitting. If GitHub is unavailable, report the freshness limitation and pause scope-sensitive work.
 
 The helper is on demand. GitHub connector writes bypass local hooks, so review content before writing from the connector. GitHub branch rules and connector permissions are separate from this workflow.
 
 ### Checking helper changes
 
-Run `pwsh -NoProfile -File .\scripts\Test-InvernoContext.ps1` with PowerShell 7, Git supporting `fetch --porcelain` and `hook run`, and Gitleaks on PATH. The suite creates a disposable client and local bare remote, substituting a synthetic seed in a temporary helper copy. Use the normal read command for the live smoke test. Keep synthetic entries off the live branch.
+Run `pwsh -NoProfile -File .\scripts\Test-InvernoContext.ps1` with PowerShell 7, Git supporting `fetch --porcelain` and `hook run --to-stdin`, and Gitleaks on PATH. The suite creates a disposable client and local bare remote, substituting a synthetic seed in a temporary helper copy. Use the normal read command for the live smoke test. Keep synthetic entries off the live branch.
 
 ### Proposed shared protocol amendment for coordinated review
 

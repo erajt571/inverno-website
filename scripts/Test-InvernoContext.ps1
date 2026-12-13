@@ -48,26 +48,32 @@ function Get-ClientState {
     ) -join "`n"
 }
 
-function Test-Sync($Label, $Tip, $Revision = '', $Failure = '', $ExpectedTip = $Tip) {
+function Test-Sync($Label, $Tip, $Revision = '', $Failure = '', $ExpectedTip = $Tip, [switch]$AdvanceAfterPush) {
     Invoke-TestGit $bare update-ref $ref $Tip
     $params = @{}
     if ($Revision) { $params = @{ Publish = $true; Revision = $Revision; EntryFile = $entry } }
     $output = [Collections.Generic.List[string]]::new()
     $reason = ''
-    try { & $helper @params 2>&1 | ForEach-Object { $output.Add($_.ToString()) } }
+    try { & $helper @params 2>&1 3>&1 | ForEach-Object { $output.Add($_.ToString()) } }
     catch { $reason = $_.Exception.Message }
     $log = $output -join "`n"
     if (($Failure -and (!$reason -or "$reason`n$log" -notmatch $Failure)) -or (!$Failure -and $reason)) {
         throw "$Label expected '$Failure', got '$reason'`n$log"
     }
-    $remote = Invoke-TestGit $bare rev-parse $ref
+    $remote = (Invoke-TestGit $bare for-each-ref '--format=%(objectname)' $ref) -join ','
     if (!$Failure -and $Revision) {
-        Assert-Result ($log.Contains("Published development entry: $remote")) 'confirmed commit'
-        Assert-Result ((Invoke-TestGit $bare rev-parse "$remote^") -ceq $ExpectedTip) 'correct parent'
-        Assert-Result (((Invoke-TestGit $bare diff --name-only $ExpectedTip $remote) -join ',') -ceq $dev) 'only development'
+        $published = $remote
+        if ($AdvanceAfterPush) {
+            $published = Invoke-TestGit $bare rev-parse "$remote^"
+            Assert-Result (((Invoke-TestGit $bare diff --name-only $published $remote) -join ',') -ceq $baseline) 'baseline advanced after push'
+        }
+        Assert-Result ($log.Contains("Published development entry: $published")) 'confirmed commit'
+        Assert-Result ($log.Contains('Reread live context before continuing. Do not resubmit') -eq $AdvanceAfterPush.IsPresent) 'separate freshness warning'
+        Assert-Result ((Invoke-TestGit $bare rev-list --parents -1 $published) -ceq "$published $ExpectedTip") 'sole parent'
+        Assert-Result (((Invoke-TestGit $bare diff --name-only $ExpectedTip $published) -join ',') -ceq $dev) 'only development'
         $body = (Invoke-TestGit $bare show "$($remote):$dev") -join "`n"
         $prior = (Invoke-TestGit $bare show "$($ExpectedTip):$dev") -join "`n"
-        Assert-Result ($prior.EndsWith('concurrent') -and $body -ceq "$prior`n`nour entry`n`nPlanning snapshot: $Revision") 'both entries exactly once'
+        Assert-Result ($body -ceq "$prior`n`nour entry`n`nPlanning snapshot: $Revision") 'prior entries preserved and one append'
     } else {
         Assert-Result ($remote -ceq $ExpectedTip) 'remote unchanged except simulated writers'
         Assert-Result (!$log.Contains('Published development entry:')) 'no false confirmation'
@@ -75,6 +81,11 @@ function Test-Sync($Label, $Tip, $Revision = '', $Failure = '', $ExpectedTip = $
     Assert-Result ((Get-ClientState) -ceq $initial) 'branch, HEAD, index, staged/unstaged edits and worktrees preserved'
     Write-Host "PASS $Label"
     return $log
+}
+
+function Set-FixtureHook($Path, $Script) {
+    [IO.File]::WriteAllText($Path, $Script.Replace("`r", '') + "`n")
+    if (!$IsWindows) { chmod +x $Path }
 }
 
 # At pre-push the receiving Git has already advertised the old tip. Advance it from a queue
@@ -90,8 +101,7 @@ next=$(head -n 1 "$queue" | tr -d '\r')
 sed -i '1d' "$queue" || exit 1
 git --git-dir="$2" update-ref refs/heads/context/live "$next"
 '@
-    [IO.File]::WriteAllText("$hooks/pre-push", $script.Replace("`r", ''))
-    if (!$IsWindows) { chmod +x "$hooks/pre-push" }
+    Set-FixtureHook "$hooks/pre-push" $script
 }
 
 $originalPath = $env:PATH
@@ -174,6 +184,41 @@ try {
         $tip = $next
     }
     $null = Test-Sync 'rewritten live ref' $base '' 'history was rewritten'
+
+    # post-commit runs after the helper's fetch, before the push opens its connection.
+    $beforePush = @'
+#!/bin/sh
+set -eu
+url=$(git remote get-url origin)
+unset $(git rev-parse --local-env-vars)
+git --git-dir="$url" update-ref
+'@
+    Set-FixtureHook "$hooks/post-commit" ($beforePush + " $ref $base")
+    $null = Test-Sync 'rewind before advertisement stays rewound' $tip $tip 'Refusing push: advertised update' $base
+    Set-FixtureHook "$hooks/post-commit" ($beforePush + " -d $ref")
+    $null = Test-Sync 'deletion before advertisement stays deleted' $tip $tip 'Refusing push: advertised update' ''
+
+    Set-FixtureHook "$hooks/post-commit" "#!/bin/sh`ngit update-ref HEAD HEAD^"
+    $null = Test-Sync 'unexpected publication parent' $tip $tip 'Unexpected publication parent'
+    Set-FixtureHook "$hooks/post-commit" @'
+#!/bin/sh
+set -eu
+git update-index --add --cacheinfo "100644,$(git rev-parse HEAD:docs/context/development.md),extra"
+git update-ref HEAD "$(git commit-tree "$(git write-tree)" -p HEAD^ -m extra)"
+'@
+    $null = Test-Sync 'extra committed path' $tip $tip 'only development.md in the publication commit'
+    Remove-Item -LiteralPath "$hooks/post-commit"
+    Set-FixtureHook "$hooks/pre-push" @'
+#!/bin/sh
+set -eu
+read -r src new ref old
+test "$1" = origin && test "$2" = "$(git remote get-url --push origin)" || exit 1
+test "$src" = "$new" && test "$ref" = refs/heads/context/live && test "$old" = "$(git rev-parse HEAD^)" || exit 1
+echo 'Existing hook vetoed the update' >&2
+exit 1
+'@
+    $null = Test-Sync 'existing pre-push receives arguments and stdin and can veto' $tip $tip 'Existing hook vetoed'
+
     $next = New-FixtureCommit $tip $baseline updated
     Set-PushRace $next
     $null = Test-Sync 'baseline change during push' $tip $tip 'Context changed' $next
@@ -191,6 +236,20 @@ try {
     $next = New-FixtureCommit $tip $dev ($entries + "concurrent`n")
     Set-PushRace $next
     $null = Test-Sync 'concurrent append and verified remote publication' $tip $tip '' $next
+
+    # Advance a normative file after acceptance but before the helper's verification fetch.
+    $tip = Invoke-TestGit $bare rev-parse $ref
+    Set-FixtureHook "$bare/hooks/post-receive" @'
+#!/bin/sh
+set -eu
+read -r old new ref
+git read-tree "$new"
+blob=$(echo changed-after-publication | git hash-object -w --stdin)
+git update-index --cacheinfo "100644,$blob,docs/context/build-baseline.md"
+advance=$(git commit-tree "$(git write-tree)" -p "$new" -m advance)
+git update-ref "$ref" "$advance" "$new"
+'@
+    $null = Test-Sync 'publication confirmed once with mandatory reread' $tip $tip -AdvanceAfterPush
     Write-Host 'PASS client preservation and worktree cleanup after every case'
 }
 finally {

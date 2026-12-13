@@ -94,6 +94,44 @@ function Test-Ancestor([string]$Ancestor, [string]$Tip) {
     return $LASTEXITCODE -eq 0
 }
 
+function Test-NormativeChange([string]$From, [string]$To) {
+    # Include intervening changes even if a later commit reverted them.
+    $changes = Invoke-GitChecked (@('-C', $repository, 'rev-list', '--full-history', '-1', "$From..$To", '--') + $normative)
+    return [bool]$changes
+}
+
+function New-PushGuard([string]$Directory) {
+    # Keep this hook private to one detached worktree. Git supplies the advertised
+    # old ID on stdin and the server checks that same ID when it updates the ref.
+    $gitDir = Invoke-GitChecked @('-C', $Directory, 'rev-parse', '--absolute-git-dir')
+    $guard = Join-Path $gitDir 'publication-hooks'
+    $null = New-Item -ItemType Directory -Path $guard
+    $path = Join-Path $guard 'pre-push'
+    $script = @'
+#!/bin/sh
+set -eu
+if [ "$1" = "--check" ]; then exit 0; fi
+expected=$(git config --get inverno.expectedUpdate)
+if ! IFS= read -r update || [ "$update" != "$expected" ] || IFS= read -r extra; then
+    echo 'Refusing push: advertised update does not match the validated context tip.' >&2
+    exit 1
+fi
+hooks=$(git config --get inverno.previousHooks)
+if [ -x "$hooks/pre-push" ]; then
+    printf '%s\n' "$update" > "$0.input"
+    exec git -c core.hooksPath="$hooks" hook run --to-stdin="$0.input" pre-push -- "$@"
+fi
+'@
+    [IO.File]::WriteAllText($path, $script.Replace("`r", '') + "`n", $utf8)
+    if ([IO.Path]::DirectorySeparatorChar -eq '/') {
+        & chmod +x $path
+        if ($LASTEXITCODE) { throw 'Cannot enable the publication hook.' }
+    }
+    # A normal push silently skips missing or non-executable hooks.
+    Invoke-GitChecked @('-C', $Directory, '-c', "core.hooksPath=$guard", 'hook', 'run', 'pre-push', '--', '--check')
+    return $guard
+}
+
 if (-not $Publish) {
     $originalEncoding = [Console]::OutputEncoding
     try {
@@ -120,9 +158,7 @@ $tip = (Get-LiveSnapshot).Tip
 $null = Get-ContextBlobs $Revision
 for ($attempt = 1; $attempt -le 3; $attempt++) {
     if (-not (Test-Ancestor $Revision $tip)) { throw 'Read live context again. The consumed revision is outside current live history.' }
-    # Include intervening changes even if a later commit reverted them.
-    $changes = Invoke-GitChecked (@('-C', $repository, 'rev-list', '--full-history', '-1', "$Revision..$tip", '--') + $normative)
-    if ($changes) { throw 'Context changed. Read live context and revise the entry.' }
+    if (Test-NormativeChange $Revision $tip) { throw 'Context changed. Read live context and revise the entry.' }
 
     $worktree = Join-Path ([IO.Path]::GetTempPath()) ('inverno-context-' + [guid]::NewGuid().ToString('N'))
     Invoke-GitChecked @('-C', $repository, '-c', $hooks, '-c', 'core.autocrlf=false', 'worktree', 'add', '--detach', $worktree, $tip)
@@ -143,7 +179,16 @@ for ($attempt = 1; $attempt -le 3; $attempt++) {
         & git --no-replace-objects -C $worktree -c $hooks commit -m 'Update Inverno development context'
         if ($LASTEXITCODE -ne 0) { throw 'Context commit failed. Verify the repository hook and Gitleaks.' }
         $published = Get-CommitId $worktree 'HEAD'
-        & git --no-replace-objects -C $worktree push origin "$($published):$remoteRef"
+        $parents = Invoke-GitChecked @('-C', $worktree, 'rev-list', '--parents', '-1', $published)
+        if ($parents -cne "$published $tip") { throw 'Unexpected publication parent.' }
+        $paths = @(Invoke-GitChecked @('-C', $worktree, 'diff-tree', '-r', '--no-renames',
+            '--ignore-submodules=none', '--name-only', $tip, $published))
+        if ($paths.Count -ne 1 -or $paths[0] -cne $development) { throw 'Expected only development.md in the publication commit.' }
+
+        $previousHooks = Invoke-GitChecked @('-C', $worktree, 'rev-parse', '--path-format=absolute', '--git-path', 'hooks')
+        $guard = New-PushGuard $worktree
+        & git --no-replace-objects -C $worktree -c "core.hooksPath=$guard" -c "inverno.previousHooks=$previousHooks" `
+            -c "inverno.expectedUpdate=$published $published $remoteRef $tip" push --no-follow-tags origin "$($published):$remoteRef"
         $pushSucceeded = $LASTEXITCODE -eq 0
     }
     finally {
@@ -153,6 +198,9 @@ for ($attempt = 1; $attempt -le 3; $attempt++) {
     $remoteTip = (Get-LiveSnapshot).Tip
     if (Test-Ancestor $published $remoteTip) {
         Write-Output "Published development entry: $published"
+        if (Test-NormativeChange $published $remoteTip) {
+            Write-Warning 'Context changed after publication. Reread live context before continuing. Do not resubmit the entry.'
+        }
         return
     }
     if ($pushSucceeded) { throw 'Git accepted the push but the entry is absent from the live branch.' }

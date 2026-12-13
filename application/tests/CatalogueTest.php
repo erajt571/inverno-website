@@ -6,6 +6,7 @@ use App\Catalogue\Catalogue;
 use App\Catalogue\Piece;
 use App\Catalogue\Worksheet;
 use App\Integrity\Operation;
+use App\Inventory\Inventory;
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
@@ -14,6 +15,7 @@ final class CatalogueTest extends AppTestCase
     protected function setUp(): void
     {
         parent::setUp();
+        DB::table('stock_events')->truncate();
         DB::table('products')->update(['published' => null]);
         foreach (['photo_clearances', 'catalogue_events', 'edition_media', 'editions', 'verified_stock', 'skus', 'products'] as $table) {
             DB::table($table)->delete();
@@ -37,6 +39,23 @@ final class CatalogueTest extends AppTestCase
         $rows[71] .= '12.123';
 
         return implode("\n", $rows);
+    }
+
+    public function test_reimport_updates_only_the_proposal_for_a_counted_set(): void
+    {
+        $rows = explode("\n", $this->sample());
+        $rows[6] .= 'Set';
+        $text = implode("\n", $rows);
+        $sheet = new Worksheet;
+        $this->transfer($text, Worksheet::digest($sheet->preview($text)));
+        DB::table('users')->insertOrIgnore(['id' => 1]);
+        $sku = DB::table('skus')->where('proposed', 7)->firstOrFail();
+        StockFixture::initialize($sku->product_id, $sku->id, 2);
+        $changed = str_replace('Rose S=7', 'Rose S=88', $text);
+        self::assertSame(1, $this->transfer($changed, Worksheet::digest($sheet->preview($changed))));
+        self::assertSame(88, DB::table('skus')->find($sku->id)->proposed);
+        self::assertSame(2, Inventory::balances([$sku->id])[$sku->id]->physical);
+        self::assertSame(1, DB::table('stock_events')->count());
     }
 
     private function transfer(string $text, string $hash): int

@@ -5,6 +5,8 @@ namespace Tests;
 use App\Catalogue\MediaStore;
 use App\Catalogue\Photograph;
 use App\Identity\OwnerAccess;
+use App\Inventory\Inventory;
+use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Testing\TestResponse;
@@ -64,7 +66,7 @@ final class PublicationTest extends OwnerTestCase
         $this->visit('/website/'.$id)->assertOk();
         $skus = DB::table('skus')->where('product_id', $id)->orderBy('id')->pluck('id');
         foreach ($skus as $i => $sku) {
-            DB::table('verified_stock')->insert(['sku_id' => $sku, 'available' => $i, 'independent' => true]);
+            StockFixture::initialize($id, $sku, $i);
         }
 
         return compact('id', 'publish', 'data', 'asset', 'skus');
@@ -212,7 +214,7 @@ final class PublicationTest extends OwnerTestCase
     {
         $d = $this->draft();
         $id = $d['id'];
-        $stock = fn () => DB::table('verified_stock')->whereIn('sku_id', $d['skus'])->orderBy('sku_id')->pluck('available')->all();
+        $stock = fn () => array_column(Inventory::balances($d['skus']->all()), 'available');
         $this->send('/website', $d['publish'])->assertOk();
         $this->send('/website', $d['publish'])->assertConflict();
         $product = DB::table('products')->find($id);
@@ -221,15 +223,22 @@ final class PublicationTest extends OwnerTestCase
         $this->get($url.'?colour=Green')->assertOk()->assertSee('Sample knit')->assertSee('100.09')->assertSee('Garment', false)->assertSee('data-colour="Green"', false)->assertSee('application/ld+json')->assertSee($url, false);
         $this->get(self::SHOP.'/shop?colour=Berry&size=M')->assertOk()->assertDontSee('Sample knit');
         $this->get(self::SHOP.'/shop?colour=Berry&size=S&available=1')->assertOk()->assertDontSee('Sample knit');
-        $this->get(self::SHOP.'/shop?q=sample&size=M&available=1&sort=low')->assertOk()->assertSee('Sample knit');
+        $this->get(self::SHOP.'/shop?q=sample&size=M&available=1&sort=low')->assertOk()->assertSee('/products/'.$product->slug);
         $this->get(self::SHOP.'/collections/summer')->assertOk()->assertSee('Sample knit');
         $this->get(self::SHOP.'/sitemap.xml')->assertOk()->assertSee($url, false)->assertDontSee('preview');
         $this->get(self::SHOP.'/photos/'.$d['asset'].'/320.webp')->assertOk()->assertHeader('Content-Type', 'image/webp')->assertHeader('Cache-Control', 'immutable, max-age=31536000, public');
         $this->get(self::SHOP.'/photos/'.$d['asset'].'/original')->assertNotFound();
+        (new Inventory)->record(User::query()->findOrFail(1), 1, random_bytes(32), [
+            'product' => $id, 'product_revision' => 2, 'sku' => $d['skus'][1], 'revision' => 1, 'action' => 'correct', 'quantity' => 0,
+        ]);
+        $this->get($url)->assertOk()->assertSee('OutOfStock')->assertDontSee('sample-'.$d['skus'][1]);
+        $this->get(self::SHOP.'/shop?q=sample&size=M&available=1')->assertOk()->assertDontSee('/products/'.$product->slug);
         $d['data']['name'] = 'Private revision';
         $d['data']['variants'][0]['count'] = 12;
+        $d['data']['variants'][1]['size'] = 'XL';
         $this->send('/website', json_encode(['action' => 'save', 'id' => $id, 'revision' => 2, 'data' => $d['data']], JSON_THROW_ON_ERROR))->assertOk();
-        $this->visit('/preview/'.$id)->assertOk()->assertSee('Private revision')->assertHeader('X-Robots-Tag', 'noindex, nofollow');
+        $this->visit('/website/'.$id)->assertOk()->assertViewHas('page.props.products.0.soldOut', true);
+        $this->visit('/preview/'.$id)->assertOk()->assertSee('Private revision')->assertSee('Unconfirmed')->assertHeader('X-Robots-Tag', 'noindex, nofollow');
         $this->get($url)->assertOk()->assertDontSee('Private revision')->assertSee('Sample knit');
         $this->get(self::SHOP.'/preview/'.$id)->assertNotFound();
         self::assertStringNotContainsString('Private revision', DB::table('editions')->find($edition)->content);
@@ -240,6 +249,7 @@ final class PublicationTest extends OwnerTestCase
         self::assertNull(DB::table('products')->find($id)->published);
         $this->get($url)->assertNotFound();
         $this->get(self::SHOP.'/photos/'.$d['asset'].'/320.webp')->assertNotFound();
-        self::assertSame([0, 1], $stock());
+        self::assertSame([0, 0], $stock());
+        self::assertSame(3, DB::table('stock_events')->whereIn('sku_id', $d['skus'])->count());
     }
 }

@@ -8,6 +8,7 @@ use App\Catalogue\OwnerWrite;
 use App\Catalogue\Photograph;
 use App\Catalogue\Piece;
 use App\Catalogue\Worksheet;
+use App\Inventory\Inventory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -20,15 +21,18 @@ final class CatalogueController
     {
         $selected = $id ? DB::table('products')->find($id) : null;
         abort_if($id !== null && ! $selected, 404);
-        $products = DB::table('products')->orderByDesc('id')->get()->map(function ($row) {
-            $draft = json_decode($row->draft, true, flags: JSON_THROW_ON_ERROR);
-            $available = DB::table('verified_stock')->whereIn('sku_id', array_column($draft['variants'], 'id'))->where('independent', true)->pluck('available');
-            $ready = Piece::needs($draft) === [];
+        $products = DB::table('products as p')->leftJoin('editions as e', 'e.id', '=', 'p.published')
+            ->orderByDesc('p.id')->get(['p.*', 'e.content'])->map(function ($row) {
+                $draft = json_decode($row->draft, true, flags: JSON_THROW_ON_ERROR);
+                $shown = $row->content ? json_decode($row->content, true, flags: JSON_THROW_ON_ERROR) : $draft;
+                $ids = array_column($shown['variants'], 'id');
+                $balances = Inventory::balances(array_merge($ids, array_column($draft['variants'], 'id')));
+                $ready = Piece::needs($draft, $balances) === [];
 
-            return ['id' => $row->id, 'name' => $draft['name'], 'image' => $draft['gallery'][0]['asset'] ?? null, 'ready' => $ready,
-                'status' => $row->archived ? 'Archived' : ($row->published ? 'Published' : ($ready ? 'Ready' : 'Draft')),
-                'soldOut' => $available->isNotEmpty() && $available->count() === count($draft['variants']) && $available->sum() === 0];
-        });
+                return ['id' => $row->id, 'name' => $draft['name'], 'image' => $draft['gallery'][0]['asset'] ?? null, 'ready' => $ready,
+                    'status' => $row->archived ? 'Archived' : ($row->published ? 'Published' : ($ready ? 'Ready' : 'Draft')),
+                    'soldOut' => $ids !== [] && array_all($ids, fn ($sku) => ($balances[$sku]->available ?? null) === 0)];
+            });
 
         return Inertia::render('Catalogue', ['products' => $products, 'selected' => $selected ? $catalogue->editor($selected) : null]);
     }

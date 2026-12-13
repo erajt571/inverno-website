@@ -1,0 +1,22 @@
+{
+  "name": "inverno",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.24.0",
+    "npm": "11.21.3"
+  },
+  "packageManager": "npm@11.21.3",
+  "dependencies": {
+    "@inertiajs/vue3": "3.11.0",
+    "vue": "3.5.47"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "@vitejs/plugin-vue": "6.1.1",
+    "laravel-vite-plugin": "3.2.1",
+    "typescript": "6.0.3",
+    "vite": "8.4.2",
+    "vue-tsc": "3.4.1"
+  }
+}

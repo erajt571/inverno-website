@@ -31,3 +31,12 @@ Planning snapshot: d69002295c27bfcb55d4b413e414e6af75b5fcb1
 - Next: continue discovery. Once implementation is approved, pin one runtime and package manager, commit its lockfile, and add minimal PR checks. Evaluate Playwright, accessibility checks, visual baselines, Lighthouse, image processing and optional motion against a real page. Choose data, migration, backup and deployment tooling after architecture approval. No unpushed implementation work.
 
 Planning snapshot: e5e7172380e4b8e7b48b92040127be070f575848
+
+## P0 context synchronization repair merged (2026-12-13 12:45 +06:00, Asia/Dhaka)
+
+- After independent review and explicit owner approval, merged [PR #2](https://github.com/erajt571/inverno-website/pull/2) at 53df1ce39dec742351bcc2ad60cfdb2099b8c069. GitHub checked the approved head 3f1d730e284716b9000f6421b2ee25c3664e2a0d on codex/context-helper-repair. Local main fast-forwarded cleanly and the merged tree matched that head exactly.
+- The merged helper verified the seven-file snapshot below. All seven recomputed blob IDs and all 1,053 output lines matched Git. The latest planning entry (blob ee1208b1926436b2a79048c31b7e6cbb14ac7e8f) recommended this merge and one genuine status update. Build baseline v1.2 remains unchanged.
+- Before merge, the full disposable regression suite passed on PowerShell 7.6.9, Git 2.51.2.windows.1 and Gitleaks 8.30.1. P0-R1 tests confirmed that a rewind stayed rewound and a deleted ref stayed absent. Concurrent development entries survived retry. A later baseline change triggered a reread warning without a duplicate append. Secret checks and worktree isolation passed.
+- No uncommitted or unpushed repair work. The shared protocol amendment remains a proposal. No website implementation, deployment, procurement or requirement changes. Next step is independent verification of the merged code and this live entry. Website work requires separate authorization.
+
+Planning snapshot: a42f588e856c2d90068b6a392dead06de950d676

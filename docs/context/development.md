@@ -83,3 +83,20 @@ Planning snapshot: ff1282e5812c8998537099de450fed88164a9cba
 - C06 bounded anonymous cleanup and production abuse verification remain pre-staging. Preserve C07–10 logging, alerts, emergency revocation and restore, public header separation and transactional write/outbox gates. No production TLS, physical iPhone, real owner enrolment, recovery rehearsal, hosting qualification, P2, merge, spend or deployment. Synthetic Compose environment removed. No uncommitted or unpushed changes. Next is independent ChatGPT review of the exact stack before any separate promotion decision.
 
 Planning snapshot: 90d41a92e0aa88155a3e6b8df4e6b7d0c1a4ce2a
+
+## P1 closed — 2026-12-13 17:41 +06:00, Asia/Dhaka
+
+Owner authorized merge commits only for the independently reviewed P1 stack. Verified all seven files at the snapshot below. Planning f3e222f9c724e5f55b60bd733e7bfb8f510bcd73 contains the focused verification recommendation. The other six blobs match the previous snapshot after corrective publication, including development 24dec142790f8301f4c272235a434206cd13d74b. Rechecked before each merge and at closure.
+
+| PR | Reviewed second parent | Merge into main | Hosted verify · tests / assertions |
+|---|---|---|---|
+| [#3](https://github.com/erajt571/inverno-website/pull/3) | cf85352fa717477ea8c5692def15919f6e1c87ba | 0da13ee296bd7145720ef6c26b7ee06bbd02a29e | [Passed](https://github.com/erajt571/inverno-website/actions/runs/49082271888/job/150979733819) · 1 / 2 |
+| [#4](https://github.com/erajt571/inverno-website/pull/4) | d32191c2f9b010e73f9caa3db9053dda7fff7e58 | 5f47b3d9760ccff2a52f0261dc6ce1df1dffa696 | [Passed](https://github.com/erajt571/inverno-website/actions/runs/49103793317/job/151047666246) · 6 / 61 |
+| [#5](https://github.com/erajt571/inverno-website/pull/5) | f3a90c2780317da77d80ef7c6ac3e94eca0ca940 | f63d3eb7045b592a92a66edd96d5bd8047967fb4 | [Passed](https://github.com/erajt571/inverno-website/actions/runs/49104357792/job/151049445272) · 15 / 628 |
+| [#6](https://github.com/erajt571/inverno-website/pull/6) | c5174ab683d300dc11af7d5e9426695593cee7e0 | 438a233a8fc0d5875da4e676a28c5739aab8621c | [Passed](https://github.com/erajt571/inverno-website/actions/runs/49104869677/job/151051063329) · 50 / 2,088 |
+
+- Verified #3 against initial main 53df1ce39dec742351bcc2ad60cfdb2099b8c069. Retargeted #4, #5 and #6 sequentially. Their diffs matched the reviewed increments of 35, 27 and 31 files. Each first parent was the preceding main tip. Each resulting tree matched its reviewed second parent. All merges used expected-head guards. All source branches retained.
+- Retargeting alone did not start checks. Closed and reopened each dependent draft to trigger CI. Initial successful runs 49103513420, 49104105090 and 49104611883 still checked out previous test merges and were excluded. Reopened again after GitHub refreshed each merge ref. Confirmed the exact reviewed head and updated main in each accepted checkout log. All verify steps passed, including both negative controls and the #6 Chrome virtual enrolment, sign-in and logout.
+- Local main fast-forwarded to 438a233a8fc0d5875da4e676a28c5739aab8621c, equal to remote main. Tree ca82d82b2e1730a43e5d5f557d76fae59e7288fa identical to reviewed #6 with empty diff. Clean worktree, no outstanding local work. No application edits, P2, deployment, purchase or real enrolment. Existing staging and launch gates remain. Stopped at P1 closure.
+
+Planning snapshot: ee72fbddff233fbf0ac9c638ad96e57c91171efb

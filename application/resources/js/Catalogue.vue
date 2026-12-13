@@ -28,6 +28,7 @@ type Entry = {
   published: number | null
   archived: boolean
   source: Source | null
+  library: number[]
   history: { id: number; revision: number; created_at: string }[]
 }
 type Candidate = {
@@ -152,12 +153,35 @@ async function submit(action: string, edition?: number) {
     )
   )
     return
+  if (action === 'save') {
+    const variants = form.value.variants.map((v) =>
+      JSON.stringify([v.size || '', v.colour || '']).toLowerCase(),
+    )
+    if (new Set(variants).size !== variants.length) {
+      message.value = 'Each size and colour combination needs just one row.'
+      return
+    }
+    if (
+      form.value.chart.some(
+        (r) =>
+          r.value &&
+          !/^\d{1,3}(\.\d{1,3})?([-–]\d{1,3}(\.\d{1,3})?)?$/.test(r.value),
+      )
+    ) {
+      message.value = 'Use inches such as 34, 34.5 or 34–36.'
+      return
+    }
+  }
   busy.value = true
   message.value = ''
   const worksheet = ['review', 'import'].includes(action)
   const body = JSON.stringify(
     worksheet
-      ? { text: sheet.value, digest: digest.value || undefined }
+      ? {
+          text: sheet.value,
+          folders: !sheet.value,
+          digest: action === 'import' ? digest.value : undefined,
+        }
       : {
           id: current.value?.id || 0,
           revision: current.value?.revision || 0,
@@ -236,6 +260,38 @@ function upload(file?: File) {
   }
   xhr.send(file)
 }
+const transferred = ref(0)
+async function restorePhotos() {
+  const record = current.value
+  if (!record || busy.value) return
+  busy.value = true
+  message.value = ''
+  try {
+    for (const ref of record.library.slice(transferred.value)) {
+      const response = await fetch('/library', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-TOKEN': csrf,
+          'X-Operation': key(),
+        },
+        body: JSON.stringify({ id: record.id, revision: record.revision, ref }),
+      })
+      if (!response.ok) {
+        message.value = error(response.status)
+        return
+      }
+      const { asset } = await response.json()
+      if (!form.value.gallery.some((p) => p.asset === asset))
+        form.value.gallery.push({ asset, colour: '', alt: '' })
+      transferred.value++
+    }
+  } catch {
+    message.value = error(0)
+  } finally {
+    busy.value = false
+  }
+}
 function move(i: number, offset: number) {
   const items = form.value.gallery
   items.splice(i + offset, 0, ...items.splice(i, 1))
@@ -286,8 +342,10 @@ function addRow() {
               >Paste Product Catalogue columns A–C from row 1 through
               214<textarea v-model="sheet" :disabled="busy" />
             </label>
-            <button :disabled="busy || !sheet" @click="submit('review')">
-              Review worksheet
+            <button :disabled="busy" @click="submit('review')">
+              {{
+                sheet ? 'Review worksheet' : 'Start with Crochet and Crewneck'
+              }}
             </button>
             <details v-for="item in preview" :key="item.source">
               <summary>{{ item.worksheet.name }} · {{ item.status }}</summary>
@@ -449,6 +507,20 @@ function addRow() {
             </details>
             <details class="card" open>
               <summary>Photos · {{ form.gallery.length }}</summary>
+              <template v-if="current?.library.length">
+                <p>
+                  Review the supplied photographs, describe each one and match
+                  its colour. Permission checks apply before publication.
+                </p>
+                <button
+                  type="button"
+                  @click="restorePhotos"
+                  :disabled="transferred === current.library.length"
+                >
+                  Bring in supplied photos · {{ transferred }} /
+                  {{ current.library.length }}
+                </button>
+              </template>
               <div
                 v-for="(photo, i) in form.gallery"
                 :key="photo.asset"

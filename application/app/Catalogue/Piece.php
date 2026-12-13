@@ -102,6 +102,9 @@ final class Piece
                 $needs[] = 'Describe each photo and check its colour.';
             }
         }
+        if (count(array_unique(array_map(fn ($v) => $v['colour'] ?? null, $data['variants']))) > 1 && in_array(null, $colours, true)) {
+            $needs[] = 'Check combinations with an unspecified colour.';
+        }
         if (empty($data['basis']) || ! $data['chart']) {
             $needs[] = 'Add measurements and select what was measured.';
         }

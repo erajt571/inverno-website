@@ -19,7 +19,19 @@ final class Surface
             abort_unless($request->headers->get('Origin') === $origin, 403);
         }
 
-        return self::protect($next($request));
+        $response = self::protect($next($request));
+        // Only explicitly named, successful, stateless responses may leave the private default.
+        if ($origin === 'https://'.$shop && $request->routeIs('shop.*') && in_array($request->method(), ['GET', 'HEAD'], true)
+            && $response->isSuccessful() && ! $response->headers->getCookies()) {
+            $asset = $request->routeIs('shop.asset.*');
+            $response->headers->set('Cache-Control', $asset ? 'public, max-age=31536000, immutable' : 'public, max-age=0, must-revalidate');
+            if (! $asset && config('app.index_shop') && ! $request->getQueryString()
+                && ! $request->routeIs('shop.sale', 'shop.care')) {
+                $response->headers->set('X-Robots-Tag', 'index, follow');
+            }
+        }
+
+        return $response;
     }
 
     public static function protect(Response $response): Response

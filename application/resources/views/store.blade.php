@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>{{ $preview ? 'Preview · ' : '' }}{{ $title }}</title>
+@if(!$preview)
+<link rel="canonical" href="{{ $canonical }}">
+<meta property="og:title" content="{{ $title }}">
+<meta property="og:url" content="{{ $canonical }}">
+@if(isset($item))
+<meta name="description" content="{{ $item['description'] }}">
+<meta property="og:image" content="{{ config('app.url').$first['src'] }}">
+@php
+    $schema = ['@context'=>'https://schema.org','@type'=>'Product','name'=>$item['name'],'url'=>$canonical,
+        'description'=>$item['description'],'image'=>array_map(fn($p)=>config('app.url').$p['src'],$item['gallery']),
+        'brand'=>['@type'=>'Brand','name'=>'Inverno Apparels']];
+    if (!$item['unknown']) {
+        $schema['offers']=['@type'=>'Offer','priceCurrency'=>'BDT','price'=>$item['amount'],'url'=>$canonical,
+            'availability'=>'https://schema.org/'.($item['available']?'InStock':'OutOfStock')];
+    }
+@endphp
+<script type="application/ld+json">{!! Illuminate\Support\Js::encode($schema) !!}</script>
+@elseif(isset($slots[320]))
+<meta property="og:image" content="{{ config('app.url').$slots[320]['src'] }}">
+@endif
+@endif
+@vite('resources/js/public.ts')
+</head>
+<body id="top">
+<a class="skip" href="#main">Skip to content</a>
+<header class="header"><div class="navleft"><a class="navb" href="#explore" id="menu">Menu</a><a class="navb direct" href="/shop">Shop all</a></div>
+<a href="/" class="brand">@isset($assets['logo'])<img src="/edition/{{ $assets['logo'] }}" alt="Inverno Apparels">@else INVERNO @endisset</a>
+<a class="right navb" href="/shop#search">{{ $preview?'Preview':'Search' }}</a></header>
+<nav class="explore" id="explore" aria-label="Browse">
+<a href="#top" id="hideMenu">Close ×</a>
+<a href="/shop">Shop all</a><a href="/shop?kind=set">Sets</a><a href="/shop?kind=single">Singles</a><a href="/collections">Collections</a><a href="/sale">Sale</a><a href="/care/help">Help & FAQs</a>
+</nav>
+<main id="main">
+@if(isset($item))
+<div class="detail">@if($preview)<p class="micro">Private draft · Only you can see this version</p>@endif
+@include('piece')
+</div>
+@elseif(isset($topic))
+<section class="detail serviceCopy"><h1>{{ $label }}</h1>
+@if($topic==='about')<p>Inverno Apparels · We Build Comfort</p>
+@elseif($topic==='delivery')<p>Delivery within Dhaka is ৳80 and outside Dhaka ৳120. Please confirm your area with Inverno. Online ordering is closed.</p>
+@elseif($topic==='track')<p>For an existing order, message Inverno privately on Instagram.</p>
+@elseif(in_array($topic,['terms','privacy','exchange']))<p>Contact Inverno for the current policy. Online ordering is closed.</p>
+@else<p>Ask us about a piece, its measurements or an existing order.</p>@endif
+<a class="link" href="https://www.instagram.com/invernoapparels/" rel="noreferrer">Contact us on Instagram ↗</a></section>
+@else
+@if($home && isset($slots[320],$slots[323],$assets['poster'],$assets['720']))
+@include('chapters')
+@endif
+@include('listing')
+@endif
+</main>
+<footer class="ending">
+<div class="signoff">
+@isset($assets['signature'])<img class="signature" loading="lazy" src="/edition/{{ $assets['signature'] }}" alt="Inverno Apparels — We Build Comfort">@else <h2 class="signature">Inverno Apparels</h2>@endisset
+<nav class="house" aria-label="Explore Inverno"><h2>Explore</h2>
+<a href="/care/about">About Inverno</a><a href="/shop">Shop all</a><a href="/collections">Collections</a>
+<a href="https://www.instagram.com/invernoapparels/" target="_blank" rel="noreferrer">Instagram <span aria-hidden="true">↗</span></a></nav>
+<nav class="careLinks" aria-label="Client care"><h2>Client care</h2>
+<a href="/care/contact">Contact us</a><a href="/care/track">Track an order</a>
+<a href="/care/delivery">Delivery & payment</a><a href="/care/exchange">Returns & exchanges</a></nav>
+</div>
+<div class="colophon"><span>Inverno Apparels @isset($assets['licences']) · <a href="/edition/{{ $assets['licences'] }}">Type credits</a>@endisset</span>
+<nav aria-label="Policies"><a href="/care/privacy">Privacy</a><a href="/care/terms">Terms</a></nav>
+<a href="#top">Back to {{ $home?'the film':'top' }} <span aria-hidden="true">↑</span></a></div>
+</footer>
+<dialog id="drawer" aria-label="Piece details"><div class="dhead flex"><span class="micro">Inverno Apparels</span><button class="close" type="button">Close ×</button></div><div class="content"></div></dialog>
+</body></html>

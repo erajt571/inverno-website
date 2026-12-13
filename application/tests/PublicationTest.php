@@ -63,6 +63,19 @@ final class PublicationTest extends OwnerTestCase
         return compact('id', 'publish', 'data', 'asset', 'skus');
     }
 
+    public function test_only_stateless_shop_pages_are_public(): void
+    {
+        foreach (['/', '/shop', '/collections', '/sale', '/care/help'] as $path) {
+            $page = $this->get(self::SHOP.$path)->assertOk()->assertHeader('Cache-Control', 'max-age=0, must-revalidate, public')->assertDontSee('csrf-token');
+            self::assertEmpty($page->headers->getCookies());
+        }
+        $this->get(self::SHOP.'/health')->assertHeader('X-Robots-Tag', 'noindex, nofollow');
+        $this->get(self::SHOP.'/shop?q[]=a')->assertStatus(400)->assertHeader('Cache-Control', 'no-store, private');
+        $this->get(self::ORIGIN.'/shop')->assertNotFound();
+        $this->visit('/preview/1')->assertUnauthorized();
+        $this->get(self::SHOP.'/checkout')->assertNotFound();
+    }
+
     public function test_unauthorized_csrf_and_unsafe_photos(): void
     {
         $this->visit('/website')->assertUnauthorized();
@@ -100,15 +113,29 @@ final class PublicationTest extends OwnerTestCase
         $this->send('/website', $d['publish'])->assertConflict();
         $product = DB::table('products')->find($id);
         $edition = $product->published;
+        $url = self::SHOP.'/products/'.$product->slug;
+        $this->get($url.'?colour=Green')->assertOk()->assertSee('Sample knit')->assertSee('100.09')->assertSee('Garment', false)->assertSee('data-colour="Green"', false)->assertSee('application/ld+json')->assertSee($url, false);
+        $this->get(self::SHOP.'/shop?colour=Berry&size=M')->assertOk()->assertDontSee('Sample knit');
+        $this->get(self::SHOP.'/shop?colour=Berry&size=S&available=1')->assertOk()->assertDontSee('Sample knit');
+        $this->get(self::SHOP.'/shop?q=sample&size=M&available=1&sort=low')->assertOk()->assertSee('Sample knit');
+        $this->get(self::SHOP.'/collections/summer')->assertOk()->assertSee('Sample knit');
+        $this->get(self::SHOP.'/sitemap.xml')->assertOk()->assertSee($url, false)->assertDontSee('preview');
+        $this->get(self::SHOP.'/photos/'.$d['asset'].'/320.webp')->assertOk()->assertHeader('Content-Type', 'image/webp')->assertHeader('Cache-Control', 'immutable, max-age=31536000, public');
+        $this->get(self::SHOP.'/photos/'.$d['asset'].'/original')->assertNotFound();
         $d['data']['name'] = 'Private revision';
         $d['data']['variants'][0]['count'] = 12;
         $this->send('/website', json_encode(['action' => 'save', 'id' => $id, 'revision' => 2, 'data' => $d['data']], JSON_THROW_ON_ERROR))->assertOk();
+        $this->visit('/preview/'.$id)->assertOk()->assertSee('Private revision')->assertHeader('X-Robots-Tag', 'noindex, nofollow');
+        $this->get($url)->assertOk()->assertDontSee('Private revision')->assertSee('Sample knit');
+        $this->get(self::SHOP.'/preview/'.$id)->assertNotFound();
         self::assertStringNotContainsString('Private revision', DB::table('editions')->find($edition)->content);
         $this->send('/website', json_encode(['action' => 'restore', 'id' => $id, 'revision' => 3, 'edition' => $edition], JSON_THROW_ON_ERROR))->assertOk();
         self::assertStringContainsString('Sample knit', DB::table('products')->find($id)->draft);
         self::assertSame(12, DB::table('skus')->find($d['skus'][0])->proposed);
-        $this->send('/website', json_encode(['action' => 'archive', 'id' => $id, 'revision' => 4],JSON_THROW_ON_ERROR))->assertOk();
+        $this->send('/website', json_encode(['action' => 'archive', 'id' => $id, 'revision' => 4], JSON_THROW_ON_ERROR))->assertOk();
         self::assertNull(DB::table('products')->find($id)->published);
-        self::assertSame([0, 1],$stock());
+        $this->get($url)->assertNotFound();
+        $this->get(self::SHOP.'/photos/'.$d['asset'].'/320.webp')->assertNotFound();
+        self::assertSame([0, 1], $stock());
     }
 }

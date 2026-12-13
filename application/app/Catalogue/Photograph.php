@@ -83,16 +83,16 @@ final class Photograph
         return new self($raw, $files);
     }
 
-    public function persist(): string
+    public function persist(string $provenance = 'Owner upload · permission confirmed', string $rights = 'approved'): string
     {
         $hash = hash('sha256', $this->original);
-        $id = hash('sha256', $hash.json_encode(array_map(fn ($file) => hash('sha256', $file), $this->files), JSON_THROW_ON_ERROR));
+        $id = hash('sha256', $provenance.$rights.$hash.json_encode(array_map(fn ($file) => hash('sha256', $file), $this->files), JSON_THROW_ON_ERROR));
         if (DB::table('media')->where('id', $id)->exists()) {
             return $id;
         }
         $bytes = strlen($this->original) + array_sum(array_map('strlen', $this->files));
         abort_if(DB::table('media')->count() >= 1000 || DB::table('media')->sum('bytes') + $bytes > 2147483648, 413);
-        DB::table('media')->insert(['id' => $id, 'source_hash' => $hash, 'rights' => 'approved', 'provenance' => 'Owner upload · permission confirmed', 'bytes' => $bytes, 'formats' => json_encode(array_keys($this->files), JSON_THROW_ON_ERROR)]);
+        DB::table('media')->insert(['id' => $id, 'source_hash' => $hash, 'rights' => $rights, 'provenance' => $provenance, 'bytes' => $bytes, 'formats' => json_encode(array_keys($this->files), JSON_THROW_ON_ERROR)]);
         foreach (['original' => $this->original] + $this->files as $file => $body) {
             DB::table('media_files')->insert(['media_id' => $id, 'file' => $file, 'body' => $body]);
         }

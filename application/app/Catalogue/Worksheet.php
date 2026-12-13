@@ -36,7 +36,7 @@ final class Worksheet
         }
         fclose($file);
         $result = [];
-        foreach (range(1, 10) as $index) {
+        foreach ($text === '' ? [] : range(1, 10) as $index) {
             $start = 5 + 21 * ($index - 1);
             $code = sprintf('P%02d', $index);
             abort_unless(preg_match('/^'.$code.'\s+[—-]\s+(.+)$/u', trim($rows[$start - 1][0] ?? ''), $match), 422);

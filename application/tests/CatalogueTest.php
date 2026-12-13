@@ -48,6 +48,10 @@ final class CatalogueTest extends AppTestCase
     {
         $text = $this->sample();
         $sheet = new Worksheet;
+        $folders = $sheet->preview('');
+        self::assertCount(2, $folders);
+        self::assertSame([], $folders[0]['data']['variants']);
+        self::assertNull($folders[1]['data']['price']);
         $preview = $sheet->preview($text);
         self::assertCount(12, $preview);
         self::assertSame(0, DB::table('products')->count());

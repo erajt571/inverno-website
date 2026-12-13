@@ -101,6 +101,7 @@ final class Catalogue
         }
 
         return ['id' => $row->id, 'revision' => $row->revision, 'data' => $data, 'needs' => $needs, 'published' => $row->published, 'archived' => (bool) $row->archived,
+            'library' => EditionLibrary::frames($row->source),
             'source' => $row->worksheet ? json_decode($row->worksheet, true, flags: JSON_THROW_ON_ERROR) : null,
             'history' => DB::table('editions')->where('product_id', $row->id)->latest('id')->get(['id', 'revision', 'created_at'])];
     }

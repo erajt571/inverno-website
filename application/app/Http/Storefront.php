@@ -1,0 +1,160 @@
+<?php
+
+namespace App\Http;
+
+use App\Catalogue\Shop;
+use Illuminate\Contracts\View\View;
+use Illuminate\Http\Request;
+use Illuminate\Http\Response;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
+
+final class Storefront
+{
+    public function __construct(private Shop $shop) {}
+
+    /** @return array<string,string> */
+    private function assets(): array
+    {
+        $path = storage_path('app/edition/manifest.json');
+        if (! is_file($path)) {
+            return [];
+        }
+        $manifest = json_decode((string) file_get_contents($path), true, flags: JSON_THROW_ON_ERROR);
+        if (! app()->environment('testing') && ($manifest['rights'] ?? '') !== 'approved') {
+            return [];
+        }
+
+        return $manifest['assets'];
+    }
+
+    public function asset(string $file): BinaryFileResponse
+    {
+        abort_unless(preg_match('/\A[a-f0-9]{64}\.(woff|mp4|png|webp|txt)\z/', $file, $m) && in_array($file, $this->assets(), true), 404);
+        $type = match ($m[1]) {
+            'woff' => 'font/woff','mp4' => 'video/mp4','txt' => 'text/plain',default => 'image/'.$m[1]
+        };
+
+        return response()->file(storage_path('app/edition/'.$file), ['Content-Type' => $type]);
+    }
+
+    /** @param array<string,mixed> $data */
+    private function page(string $title, string $path, array $data = []): View
+    {
+        return view('store', $data + ['title' => $title.' · Inverno Apparels', 'canonical' => config('app.url').$path,
+            'assets' => $this->assets(), 'preview' => false, 'home' => false, 'items' => [], 'slots' => [], 'filters' => [], 'options' => []]);
+    }
+
+    public function listing(Request $request, ?string $collection = null): View
+    {
+        $all = $this->shop->pieces();
+        $filters = array_filter($request->only(['q', 'kind', 'category', 'colour', 'size', 'available', 'sort']), fn ($v) => $v !== null && $v !== '');
+        foreach ($filters as $v) {
+            abort_unless(is_string($v) && mb_strlen($v) <= 100, 400);
+        }
+        $options = [];
+        $slots = [];
+        $collections = [];
+        foreach ($all as $i => $piece) {
+            if ($piece['collectionSlug'] !== '') {
+                $collections[$piece['collectionSlug']] = $piece['collection'];
+            }
+            $options['category'][$piece['category']] = true;
+            foreach ($piece['variants'] as $v) {
+                foreach (['size', 'colour'] as $key) {
+                    if (! empty($v[$key])) {
+                        $options[$key][$v[$key]] = true;
+                    }
+                }
+            }
+            foreach ($piece['gallery'] as $photo) {
+                if ($photo['ref']) {
+                    $slots[$photo['ref']] = $photo + ['url' => $piece['url'], 'name' => $piece['name'], 'index' => $i];
+                }
+            }
+        }
+        if ($collection !== null) {
+            abort_unless(isset($collections[$collection]), 404);
+            $filters['collectionSlug'] = $collection;
+        }
+        $home = $request->routeIs('shop.home');
+        $items = array_filter($all, fn ($p) => $this->shop->matches($p, $filters));
+        if ($request->routeIs('shop.sale')) {
+            $items = [];
+        }
+        if (in_array($filters['sort'] ?? '', ['low', 'high'], true)) {
+            $dir = $filters['sort'] === 'low' ? 1 : -1;
+            uasort($items, fn ($a, $b) => $dir * ($a['price'] <=> $b['price']));
+        } elseif ($home) {
+            $rank = array_flip([148, 58, 201, 321, 310, 117, 87, 73, 154, 160, 129, 121]);
+            $position = fn ($p) => min([999, ...array_map(fn ($photo) => $rank[$photo['ref']] ?? 999, $p['gallery'])]);
+            uasort($items, fn ($a, $b) => $position($a) <=> $position($b));
+        }
+        $title = $collections[$collection] ?? match ($request->route()->getName()) {
+            'shop.home' => 'Line of sight','shop.sale' => 'Sale','shop.collections' => 'Collections',default => 'Shop all'
+        };
+
+        return $this->page($title, $request->getPathInfo(), compact('home', 'items', 'options', 'filters', 'slots', 'collections') + ['heading' => $title]);
+    }
+
+    public function product(Request $request, string $slug): View
+    {
+        $item = $this->shop->pieces($slug)[0] ?? abort(404);
+
+        return $this->detail($request, $item, false);
+    }
+
+    public function preview(Request $request, int $id): View
+    {
+        return $this->detail($request, $this->shop->pieces(preview: $id)[0] ?? abort(404), true);
+    }
+
+    /** @param array<string,mixed> $item */
+    private function detail(Request $request, array $item, bool $preview): View
+    {
+        $colour = $request->query('colour');
+        $frame = $request->query('frame');
+        abort_if(is_array($colour) || is_array($frame), 400);
+        $first = $item['gallery'][0] ?? null;
+        foreach ($item['gallery'] as $photo) {
+            if ($frame !== null && (string) $photo['ref'] === $frame) {
+                $first = $photo;
+                $colour = $photo['colour'] ?? $colour;
+                break;
+            }
+        }
+        $colours = array_values(array_unique(array_filter(array_column($item['variants'], 'colour'))));
+        if (! in_array($colour, $colours, true)) {
+            $colour = $first['colour'] ?? $colours[0] ?? null;
+        }
+        if (! empty($first['colour']) && $first['colour'] !== $colour) {
+            foreach ($item['gallery'] as $photo) {
+                if (empty($photo['colour']) || $photo['colour'] === $colour) {
+                    $first = $photo;
+                    break;
+                }
+            }
+        }
+
+        return $this->page($item['name'], $item['url'], compact('item', 'preview', 'colour', 'colours', 'first'));
+    }
+
+    public function service(string $topic): View
+    {
+        $label = ['about' => 'About Inverno', 'contact' => 'Contact us', 'delivery' => 'Delivery & payment', 'exchange' => 'Returns & exchanges', 'privacy' => 'Privacy', 'terms' => 'Terms', 'track' => 'Track an order', 'help' => 'Help & FAQs'][$topic] ?? abort(404);
+
+        return $this->page($label, '/care/'.$topic, compact('label', 'topic'));
+    }
+
+    public function sitemap(): Response
+    {
+        $urls = ['/', '/shop', '/collections', '/care/about', '/care/contact'];
+        foreach ($this->shop->pieces() as $p) {
+            $urls[] = $p['url'];
+            if ($p['collectionSlug']) {
+                $urls[] = '/collections/'.$p['collectionSlug'];
+            }
+        }
+
+        return response()->view('sitemap', ['paths' => array_unique($urls)], 200, ['Content-Type' => 'application/xml']);
+    }
+}

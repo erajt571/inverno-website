@@ -5,6 +5,7 @@ use App\Http\CatalogueController;
 use App\Http\EnrolController;
 use App\Http\OwnerOnly;
 use App\Http\PhotoController;
+use App\Http\Storefront;
 use App\Http\StudioRequest;
 use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
@@ -21,9 +22,12 @@ Route::middleware([StudioRequest::class, Middleware::class])->group(function ():
     });
     Route::middleware(OwnerOnly::class)->group(function (): void {
         Route::get('/session', fn () => Inertia::render('Session', ['authenticated' => true]));
+        Route::get('/preview/{id}', [Storefront::class, 'preview'])->whereNumber('id');
+        Route::get('/edition/{file}', [Storefront::class, 'asset']);
         Route::get('/website/{id?}', [CatalogueController::class, 'index'])->whereNumber('id');
         Route::post('/website', [CatalogueController::class, 'change']);
         Route::post('/worksheet', [CatalogueController::class, 'worksheet']);
+        Route::post('/library', [CatalogueController::class, 'library'])->middleware('throttle:20,1');
         Route::post('/photos', [CatalogueController::class, 'upload'])->name('studio.upload')->middleware('throttle:20,1');
         Route::get('/photos/{asset}/{file}', PhotoController::class)->name('studio.photo');
         Route::post('/logout', [AccessController::class, 'logout']);

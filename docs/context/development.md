@@ -57,3 +57,11 @@ Planning snapshot: 15c6d9ca5901bfe42329c9a27b094544deaff162
 - Hosted CI verification pending. Next is stacked portable application foundation, using Laravel's first-party passkeys package directly for a restricted route surface. No merge or deployment.
 
 Planning snapshot: 73a45bc3a123f40d2e0655aa81c50ade6042fe6b
+
+## P1 runtime and integrity — 2026-12-13 13:36 +06:00
+
+- [PR #3](https://github.com/erajt571/inverno-website/pull/3) passed hosted verify. [Draft PR #4](https://github.com/erajt571/inverno-website/pull/4) codex/p1-foundation d32191c2f9b010e73f9caa3db9053dda7fff7e58 stacked on #3. A01–02/A04, B03–05/B08. Only development changed since prior read (cfb7010e2a116eaeb0feba1d28e7827a7e40bfde).
+- Local MariaDB up/down/up passed. PHPStan level 6 clean. Pint corrected formatting. Fixed a Vue component resolver type error and removed default storage routes. Strict vue-tsc and Vite passed. PHPUnit 6 tests / 61 assertions. IntegrityTest observed rollback on SQL CHECK failure, independent process waiting for duplicate operation and returning the stored result, conflicting payload rejection, exact signed poisha and overflow rejection. BoundaryTest verified stateless Blade, host separation, errors and safe log processor. No real orders, customer data or inventory. Gitleaks staged clean.
+- No outstanding local edits. Hosted #4 verification pending. Next is owner identity and session hardening, guest credential primitives and audit handoff. No P2 or promotion.
+
+Planning snapshot: 6b23352eb3aa73d1a2e312df30859a71e2e39c3f

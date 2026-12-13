@@ -5,6 +5,8 @@ namespace App\Identity;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Laravel\Passkeys\Support\WebAuthn;
+use Symfony\Component\Serializer\Exception\NotEncodableValueException;
+use Webauthn\Exception\WebauthnException;
 use Webauthn\PublicKeyCredential;
 use Webauthn\PublicKeyCredentialCreationOptions;
 use Webauthn\PublicKeyCredentialRequestOptions;
@@ -38,9 +40,14 @@ final class Ceremony
         // Claim once before verification, including if the session write fails.
         abort_unless(Cache::add('spent:'.hash('sha256', $state['options']), true, 120), 403);
 
-        return [
-            WebAuthn::fromJson($this->request->getContent(), PublicKeyCredential::class),
-            WebAuthn::fromJson($state['options'], $class),
-        ];
+        // Only decode client bytes here. The pinned CBOR decoder can reject arguments
+        // and nested client fields can violate the serializer's PHP parameter types.
+        try {
+            $credential = WebAuthn::fromJson($this->request->getContent(), PublicKeyCredential::class);
+        } catch (WebauthnException|NotEncodableValueException|\JsonException|\RangeException|\InvalidArgumentException|\TypeError) {
+            abort(400);
+        }
+
+        return [$credential, WebAuthn::fromJson($state['options'], $class)];
     }
 }

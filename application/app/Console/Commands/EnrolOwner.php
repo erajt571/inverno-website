@@ -2,12 +2,9 @@
 
 namespace App\Console\Commands;
 
-use App\Identity\OwnerAccess;
+use App\Identity\FirstOwner;
 use App\Models\User;
 use Illuminate\Console\Command;
-use Laravel\Passkeys\Actions\GenerateRegistrationOptions;
-use Laravel\Passkeys\Support\WebAuthn;
-use Webauthn\PublicKeyCredential;
 
 final class EnrolOwner extends Command
 {
@@ -15,30 +12,20 @@ final class EnrolOwner extends Command
 
     protected $description = 'Supervised first passkey enrolment for a verified owner';
 
-    public function handle(OwnerAccess $access): int
+    public function handle(FirstOwner $first): int
     {
         if (User::query()->exists() || ! $this->confirm('Owner identity independently verified and first enrolment authorized?')) {
             return self::FAILURE;
         }
-        $user = new User;
-        $user->setAttribute('id', 1);
-        $options = (new GenerateRegistrationOptions)($user);
-        $expires = now()->timestamp + 60;
-        $this->line(json_encode(WebAuthn::toBrowserArray($options), JSON_THROW_ON_ERROR));
-        $response = $this->secret('Passkey registration response from the verified Studio origin', false);
 
-        if (! is_string($response) || strlen($response) > 65536 || now()->timestamp >= $expires) {
+        $grant = $first->issue();
+        if ($grant === null) {
             return self::FAILURE;
         }
 
-        try {
-            $access->bootstrap($user, WebAuthn::fromJson($response, PublicKeyCredential::class), $options);
-        } catch (\Throwable $error) {
-            report($error);
-            $this->error('Enrolment failed.');
-
-            return self::FAILURE;
-        }
+        $this->line('Open https://'.config('app.studio').'/enrol on the verified owner’s device.');
+        $this->line('Transfer privately. One use within 10 minutes. Reissue cancels previous setup.');
+        $this->line($grant);
 
         return self::SUCCESS;
     }

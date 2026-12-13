@@ -1,16 +1,10 @@
 <?php
 
 // CLI-only bridge for an isolated browser test. No listener or bypass in the application.
-use App\Identity\OwnerAccess;
-use App\Models\User;
 use Illuminate\Contracts\Console\Kernel as ConsoleKernel;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Laravel\Passkeys\Actions\GenerateRegistrationOptions;
-use Laravel\Passkeys\Support\WebAuthn;
-use Webauthn\PublicKeyCredential;
-use Webauthn\PublicKeyCredentialCreationOptions;
 
 if (PHP_SAPI !== 'cli' || getenv('APP_ENV') !== 'testing') {
     exit(2);
@@ -23,20 +17,10 @@ if (isset($input['fixture'])) {
     if (DB::connection()->getDatabaseName() !== 'inverno_testing' || config('database.connections.mariadb.host') !== 'sql') {
         exit(2);
     }
-    $owner = new User;
-    $owner->setAttribute('id', 1);
-    if ($input['fixture'] === 'options') {
-        foreach (['passkeys', 'sessions', 'users', 'cache'] as $table) {
-            DB::table($table)->delete();
-        }
-        $options = (new GenerateRegistrationOptions)($owner);
-        echo json_encode(WebAuthn::toBrowserArray($options), JSON_THROW_ON_ERROR);
-    } else {
-        (new OwnerAccess)->bootstrap($owner,
-            WebAuthn::fromJson(json_encode($input['credential'], JSON_THROW_ON_ERROR), PublicKeyCredential::class),
-            WebAuthn::fromJson(json_encode($input['options'], JSON_THROW_ON_ERROR), PublicKeyCredentialCreationOptions::class));
-        echo 'true';
+    foreach (['passkeys', 'sessions', 'users', 'cache'] as $table) {
+        DB::table($table)->delete();
     }
+    echo 'true';
     exit;
 }
 $request = Request::create($input['url'], $input['method'], [], $input['cookies'], [], [], $input['body']);

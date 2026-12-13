@@ -1,22 +1,10 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { post } from './studioRequest'
 
 defineProps<{ authenticated: boolean }>()
 const busy = ref(false)
 const message = ref('')
-const csrf = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content
-
-async function post(path: string, payload: unknown = {}) {
-    if (!csrf) throw new Error()
-    const result = await fetch(path, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf, 'Accept': 'application/json' },
-        body: JSON.stringify(payload),
-        redirect: 'error',
-    })
-    if (!result.ok) throw new Error()
-    return result
-}
 
 async function perform(action: 'assertion' | 'backup' | 'logout' | 'revoke-others') {
     if (busy.value) return

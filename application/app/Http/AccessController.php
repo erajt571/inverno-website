@@ -11,8 +11,8 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Laravel\Passkeys\Actions\GenerateRegistrationOptions;
 use Laravel\Passkeys\Actions\GenerateVerificationOptions;
-use Laravel\Passkeys\Actions\StorePasskey;
 use Laravel\Passkeys\Actions\VerifyPasskey;
+use Laravel\Passkeys\Exceptions\InvalidPasskeyException;
 use Symfony\Component\HttpFoundation\Response;
 use Webauthn\PublicKeyCredentialCreationOptions;
 use Webauthn\PublicKeyCredentialRequestOptions;
@@ -26,21 +26,21 @@ final class AccessController
 
     public function login(Request $request, Ceremony $ceremony): Response
     {
-        try {
-            [$credential, $options] = $ceremony->consume(PublicKeyCredentialRequestOptions::class);
-            [$user, $keyId] = DB::transaction(function () use ($credential, $options): array {
-                $query = User::query();
-                $query->lockForUpdate();
-                $user = $query->findOrFail(1);
+        [$credential, $options] = $ceremony->consume(PublicKeyCredentialRequestOptions::class);
+        [$user, $keyId] = DB::transaction(function () use ($credential, $options): array {
+            $query = User::query();
+            $query->lockForUpdate();
+            $user = $query->find(1);
+            abort_unless($user instanceof User, 403);
+            try {
                 $key = (new VerifyPasskey)($credential, $options, $user);
-                OwnerAccess::record('assertion-verified', (int) $key->getKey());
+            } catch (InvalidPasskeyException) {
+                abort(403);
+            }
+            OwnerAccess::record('assertion-verified', (int) $key->getKey());
 
-                return [$user, $key->getKey()];
-            });
-        } catch (\Throwable $error) {
-            report($error);
-            abort(403);
-        }
+            return [$user, $key->getKey()];
+        });
 
         $session = $request->session();
         $session->invalidate();
@@ -62,17 +62,11 @@ final class AccessController
 
     public function backup(Request $request, Ceremony $ceremony, OwnerAccess $access): Response
     {
-        try {
-            [$credential, $options] = $ceremony->consume(PublicKeyCredentialCreationOptions::class);
-            DB::transaction(function () use ($request, $access, $credential, $options): void {
-                $owner = $access->lockOwner($request->session()->get('epoch'));
-                $key = (new StorePasskey)($owner, 'Backup', $credential, $options);
-                OwnerAccess::record('backup-added', (int) $key->getKey());
-            });
-        } catch (\Throwable $error) {
-            report($error);
-            abort(403);
-        }
+        [$credential, $options] = $ceremony->consume(PublicKeyCredentialCreationOptions::class);
+        DB::transaction(function () use ($request, $access, $credential, $options): void {
+            $owner = $access->lockOwner($request->session()->get('epoch'));
+            $access->register($owner, 'Backup', $credential, $options);
+        });
         $request->session()->regenerate(true);
 
         return response()->noContent();

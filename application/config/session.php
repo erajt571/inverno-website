@@ -11,4 +11,5 @@ return [
     'same_site' => 'lax',
     'path' => '/',
     'block' => true,
+    'block_store' => 'database',
 ];

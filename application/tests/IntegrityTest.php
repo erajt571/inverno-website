@@ -21,6 +21,18 @@ final class IntegrityTest extends AppTestCase
         (new Poisha(PHP_INT_MAX))->times(2);
     }
 
+    public function test_addition_overflow(): void
+    {
+        $this->expectException(\OverflowException::class);
+        (new Poisha(PHP_INT_MAX))->plus(new Poisha(1));
+    }
+
+    public function test_subtraction_overflow(): void
+    {
+        $this->expectException(\OverflowException::class);
+        (new Poisha(PHP_INT_MIN))->minus(new Poisha(1));
+    }
+
     public function test_failed_write_and_outbox_roll_back_together(): void
     {
         $count = DB::table('operations')->count();

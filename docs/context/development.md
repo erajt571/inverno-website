@@ -293,3 +293,19 @@ Seven blobs at efabf3169995bab87e432af1c5f86939cdb95e16 in protocol, planning, d
     be3df407cce095b0d6de55522619feda55305eaa
 
 Planning snapshot: efabf3169995bab87e432af1c5f86939cdb95e16
+
+## 2026-12-14 — P3 closed · approved merge of #8
+
+Read all seven at d86c51c00221fd5ef124965701348f5d13f9f106 and rechecked unchanged immediately before merge. Protocol, planning, development, Studio, architecture, audit and baseline blobs respectively
+
+    d3b8b9249baca4f45ea0c0a0ae2968b3ed6efc57
+    7f7758fdae5d7702b73b81c71690b88172539f2f
+    e71c302d79ed0f43257877504c318145b74b9550
+    f400979ad796b54c13e8ec0f8e1c8287a94880ae
+    bc8774c5666a9941868aa41fe2aff02681874557
+    4bbd80c440ee56e067ceb629852cd9e9e5b86050
+    be3df407cce095b0d6de55522619feda55305eaa
+
+Owner approved closure. Verified [PR #8](https://github.com/erajt571/inverno-website/pull/8) and unchanged successful [CI 49303740726](https://github.com/erajt571/inverno-website/actions/runs/49303740726/job/151702555014), attempt 1, 117 tests / 4,528 assertions. Marked ready and merged with the exact expected head. GitHub confirmed merged and closed. [Main merge](https://github.com/erajt571/inverno-website/commit/9cac7cdb529b033b77dfae83b3826c97b6d901c9) 9cac7cdb529b033b77dfae83b3826c97b6d901c9 has parents 4cb11eb17aa24df7056a7d983e3963946a3e3870 and d41ba3e0c69f3601c2fbb5ae924e80f8dc0a5444 in that order. Main and approved head share tree 2127dbedaeba521a3de03867828c27f4d1a60dd3. Local main fast-forwarded cleanly. Foundation runs on pull requests only. No separate main run or merge-commit checks. No suite rerun, implementation, P4 or deployment. All staging and launch gates remain open.
+
+Planning snapshot: d86c51c00221fd5ef124965701348f5d13f9f106

@@ -309,3 +309,26 @@ Read all seven at d86c51c00221fd5ef124965701348f5d13f9f106 and rechecked unchang
 Owner approved closure. Verified [PR #8](https://github.com/erajt571/inverno-website/pull/8) and unchanged successful [CI 49303740726](https://github.com/erajt571/inverno-website/actions/runs/49303740726/job/151702555014), attempt 1, 117 tests / 4,528 assertions. Marked ready and merged with the exact expected head. GitHub confirmed merged and closed. [Main merge](https://github.com/erajt571/inverno-website/commit/9cac7cdb529b033b77dfae83b3826c97b6d901c9) 9cac7cdb529b033b77dfae83b3826c97b6d901c9 has parents 4cb11eb17aa24df7056a7d983e3963946a3e3870 and d41ba3e0c69f3601c2fbb5ae924e80f8dc0a5444 in that order. Main and approved head share tree 2127dbedaeba521a3de03867828c27f4d1a60dd3. Local main fast-forwarded cleanly. Foundation runs on pull requests only. No separate main run or merge-commit checks. No suite rerun, implementation, P4 or deployment. All staging and launch gates remain open.
 
 Planning snapshot: d86c51c00221fd5ef124965701348f5d13f9f106
+
+## 2026-12-14 20:45 +06:00 — P4A financial foundation and payment operations · independent review requested
+
+Read all seven at 3e31375355bdd82a00ba4d04da944af1545acf60. Baseline v1.2.2 and latest P4A-only authorization reconciled with P3 closure, all 58 S13 mappings and D1–D3. Protocol, planning, development, Studio, architecture, audit and baseline blobs in order
+
+    d3b8b9249baca4f45ea0c0a0ae2968b3ed6efc57
+    f3ce1babea91c255dd9cf84e9cce0701b8d96886
+    6d9f96dd004ab1b77e38cf59b8c2af8ebd836e4b
+    f400979ad796b54c13e8ec0f8e1c8287a94880ae
+    bc8774c5666a9941868aa41fe2aff02681874557
+    4bbd80c440ee56e067ceb629852cd9e9e5b86050
+    e934e815e8b5e2c375f1de3d63c57de8159ee419
+
+Verified main 9cac7cdb529b033b77dfae83b3826c97b6d901c9. Pushed [53fa2592e78f97a501efc5406e5a24c3302fb649](https://github.com/erajt571/inverno-website/commit/53fa2592e78f97a501efc5406e5a24c3302fb649) on codex/p4-business-operations. [Draft PR #10](https://github.com/erajt571/inverno-website/pull/10) remains open. [Review guide](https://github.com/erajt571/inverno-website/blob/53fa2592e78f97a501efc5406e5a24c3302fb649/docs/p4a-review.md).
+
+- Immutable revision terms, verified direct receipts, refund and correction history, exact poisha, receipt slices and original parcel COD. Separate payment version, stale preview and handover checks. Agreement is required for fractional collection/refund. Free cancellation opens immediate manual refund work. Studio shows payments, corrections and oldest due refunds. Private status displays only customer amounts alongside existing safe order details.
+- Pinned stack. Tested synthetic P3 upgrade, empty migration cycle and isolated inventory, Studio and finance upgrade groups (1/9, 1/14, 1/16). Missing guards and partial backfill resume, conflicting definitions and destructive downgrade refused. Original revisions, seals, parcels, stock and operations preserved. Final focused SQL/HTTP run passed 15 tests / 527 assertions including competing payment, edit, cancellation and dispatch, allocation bounds, recovery, rollback, guest privacy and existing no-payment paths. Pint, PHPStan, typecheck, build and staged Gitleaks passed.
+- Mobile Chromium loopback 390/320 CSS px passed exact amount validation, lost response plus 429 and identical retry, correction, cancellation, refund queue, partial and complete transfers recorded, estimated order and exact 979.99 COD handover. Masked evidence kept local. Browser harness used installed Windows Node with the pinned container application and MariaDB. No physical device claim.
+- One [hosted Foundation checkpoint](https://github.com/erajt571/inverno-website/actions/runs/49312179310/job/151732398351) passed. Checkout 0eb6fb63e5b5dd1af7c4e5a840fefbcafd815aac has the exact base and head as parents and the head tree 6229b4c3b6392cb2c5dda15323b684e8e3e592d7. 128 tests / 4,870 assertions including all three migration groups. Secret scan, negative controls, dependency audits, static checks, build and Chrome virtual passkey session passed. Rechecked live context unchanged before reporting.
+
+Tradeoffs and next step. Estimate balances await fee agreement or cancellation. Correct direct entries before handover. Later outcomes, courier collections, cases, settlement and promotions remain outside P4A. No automatic transfer, live bKash instructions, REDX integration, real imports, deployment, spending or merge. All staging and launch gates remain, including physical devices, channel precision, restore and keys, host/grants, proxy, C06–08, non-owner concurrency, legal/rights, performance, inventory/AUD-01, zones and cutover. No unpushed or uncommitted implementation. Stop for independent ChatGPT review. No authorization for P4B–G.
+
+Planning snapshot: 3e31375355bdd82a00ba4d04da944af1545acf60

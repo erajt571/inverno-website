@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import './catalogue.css'
+import Nav from './desk/Nav.vue'
 import { ref } from 'vue'
 import { post } from './studioRequest'
 
@@ -19,7 +21,7 @@ async function perform(action: 'assertion' | 'backup' | 'logout' | 'revoke-other
                 : await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options) })
             if (!(key instanceof PublicKeyCredential)) throw new Error()
             await post('/' + action, key.toJSON())
-            location.replace('/session')
+            location.replace(action === 'assertion' && location.pathname === '/sign-in' ? '/home' : '/session')
         } else {
             await post('/' + action)
             location.replace('/sign-in')
@@ -32,7 +34,7 @@ async function perform(action: 'assertion' | 'backup' | 'logout' | 'revoke-other
 </script>
 
 <template>
-    <main>
+    <div :class="{shell:authenticated}"><Nav v-if="authenticated" active="session"/><main class="account">
         <h1>Inverno Studio</h1>
         <button v-if="!authenticated" :disabled="busy" @click="perform('assertion')">Sign in with a passkey</button>
         <template v-else>
@@ -48,10 +50,10 @@ async function perform(action: 'assertion' | 'backup' | 'logout' | 'revoke-other
             </details>
         </template>
         <p role="status">{{ message }}</p>
-    </main>
+    </main></div>
 </template>
 
-<style>
+<style scoped>
 body { background: #f7f5ed; color: #343827; font: 1rem/1.5 system-ui, sans-serif; margin: 0; }
 main { max-width: 28rem; margin: 12vh auto; padding: 1.5rem; }
 h1 { font: 2rem Georgia, serif; }

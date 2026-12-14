@@ -72,7 +72,7 @@ try {
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390)
     await page.setViewportSize({width:1440,height:900})
     if(process.env.STUDIO_SHOTS) await page.screenshot({path:'local-only/visual/studio-1440.png',fullPage:true})
-    await page.getByText('Account',{exact:true}).click()
+    await page.getByText('More',{exact:true}).click()
     await page.getByRole('button', { name: 'Sign out', exact: true }).click()
     await page.waitForURL(origin + '/sign-in')
     assert.deepEqual(errors, [])

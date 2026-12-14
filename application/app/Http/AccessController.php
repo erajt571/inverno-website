@@ -52,7 +52,7 @@ final class AccessController
             'epoch' => $user->getAttribute('epoch'), 'credential' => $keyId,
         ]);
 
-        return response()->noContent();
+        return response()->noContent()->header('X-CSRF-TOKEN', $session->token());
     }
 
     public function backupOptions(Request $request, Ceremony $ceremony): JsonResponse

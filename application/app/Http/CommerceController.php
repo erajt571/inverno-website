@@ -1,0 +1,124 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Http;
+
+use App\Identity\GuestSecret;
+use App\Inventory\Inventory;
+use App\Models\User;
+use App\Orders\Channel;
+use App\Orders\Checkout;
+use App\Orders\GuestAccess;
+use App\Orders\Lifecycle;
+use App\Orders\PendingOrders;
+use App\Orders\Requote;
+use App\Orders\StudioRead;
+use App\Orders\Zone;
+use DomainException;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Symfony\Component\HttpKernel\Exception\HttpException;
+
+final class CommerceController
+{
+    private function key(mixed $value): string
+    {
+        abort_unless(is_string($value) && preg_match('/\A[a-f0-9]{64}\z/', $value), 422);
+
+        return hex2bin($value);
+    }
+
+    public function handle(Request $request, Lifecycle $workflow, string $task): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless($user instanceof User, 403);
+        $owner = Channel::instagram($user, $request->session()->get('epoch'));
+        $input = $request->json('data');
+        abort_unless(is_array($input), 422);
+        try {
+            if ($task === 'read') {
+                return response()->json(DB::transaction(function () use ($owner, $input) {
+                    $owner->authorize();
+
+                    return (new StudioRead)->page($input);
+                }, 3));
+            }
+            if ($task === 'preview') {
+                return response()->json($workflow->preview($owner, $input));
+            }
+            if (in_array($task, ['batch', 'check'], true)) {
+                $rows = $input['rows'] ?? null;
+                $action = $input['action'] ?? null;
+                abort_unless(is_array($rows) && is_string($action) && count($rows) <= 20, 422);
+                foreach ($rows as $i => $row) {
+                    abort_unless(is_array($row), 422);
+                    $rows[$i]['key'] = $this->key($row['key'] ?? null);
+                }
+
+                return response()->json(['rows' => $workflow->batch($owner, $action, $rows, $task === 'check')]);
+            }
+            $key = $this->key($request->json('key'));
+            if ($task === 'change') {
+                if (($input['action'] ?? null) === 'confirm') {
+                    abort_unless(($input['agreed'] ?? null) === true, 422);
+                    unset($input['agreed']);
+                }
+
+                return response()->json($workflow->perform($owner, $key, $input));
+            }
+            if ($task === 'count') {
+                abort_if(array_key_exists('pool', $input), 422);
+                if (($input['action'] ?? null) === 'initialize') {
+                    abort_unless(is_int($input['sku'] ?? null), 422);
+                    // Identity only. The owner must separately attest physical independence.
+                    $input['pool'] = hash_hmac('sha256', 'stock:'.$input['sku'], config('app.key'));
+                }
+
+                return response()->json(['balance' => (new Inventory)->record($user, $owner->ownerEpoch(), $key, $input)]);
+            }
+            $copy = Checkout::key() ?? abort(503);
+            $zone = $request->json('zone');
+            abort_unless(is_string($zone) && Zone::tryFrom($zone), 422);
+            $orders = new PendingOrders($copy);
+            if ($task === 'quote') {
+                abort_unless(is_array($input['items'] ?? null) && is_array($input['contact'] ?? null), 422);
+                PendingOrders::contact($input['contact']);
+
+                return response()->json($orders->quote($owner, $input['items'], Zone::from($zone)));
+            }
+            $bytes = json_encode($input, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+            abort_unless(in_array($task, ['direct', 'pending'], true), 404);
+            $reference = $orders->studio($owner, $key, $bytes, Zone::from($zone), $task === 'direct');
+
+            return response()->json(['id' => DB::table('orders')->where('reference', $reference)->value('id')]);
+        } catch (Requote) {
+            return response()->json(['reason' => 'Review changed terms'], 409);
+        } catch (DomainException) {
+            return response()->json(['reason' => 'Retry key conflict'], 409);
+        } catch (HttpException $e) {
+            if (! in_array($e->getStatusCode(), [409, 422], true)) {
+                throw $e;
+            }
+
+            return response()->json(['reason' => $e->getMessage()], $e->getStatusCode());
+        }
+    }
+
+    public function link(Request $request): JsonResponse
+    {
+        $input = $request->json('data');
+        abort_unless(is_array($input) && is_string($input['action'] ?? null) && is_string($input['reference'] ?? null)
+            && is_int($input['epoch'] ?? null) && is_int($input['revision'] ?? null) && is_bool($input['verified'] ?? null), 422);
+        $service = new GuestAccess(new GuestSecret(Checkout::key() ?? abort(503)));
+        try {
+            $code = $service->manage($request, $this->key($request->json('key')), $input['reference'], $input['epoch'],
+                $input['action'], $input['verified'], $input['revision']);
+        } catch (DomainException) {
+            abort(409);
+        }
+
+        return response()->json(['link' => $code === null ? null : config('app.url').'/order#'.$code]);
+    }
+}

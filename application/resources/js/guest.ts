@@ -46,6 +46,7 @@ type Quote = {
 function checkout(form: HTMLFormElement) {
   const contents = () => bag().map(({ sku, quantity }) => ({ sku, quantity }))
   const items = contents()
+  let submitted: string | undefined
   const field = (key: string) =>
     form.elements.namedItem('contact[' + key + ']') as HTMLInputElement
   const place = find<HTMLButtonElement>('place')
@@ -179,6 +180,14 @@ function checkout(form: HTMLFormElement) {
         return
       }
       if (result.status >= 500) throw new Error()
+      if (result.status === 419) {
+        explain(
+          'This checkout expired or another tab started an order. Check your receipt or contact us before ordering again.',
+          receipt,
+        )
+        retry.textContent = 'Check receipt'
+        return
+      }
       const data = await result.json()
       busy(false)
       if (result.status === 409 && data.quote) {
@@ -246,13 +255,24 @@ function checkout(form: HTMLFormElement) {
       return
     }
     // No proof, address, quote or bearer goes into browser storage.
-    saveBag(
-      items.map(({ sku, quantity }) => ({ sku, quantity, submitted: true })),
+    if (
+      bag().some((row) => 'submitted' in row && row.submitted !== submitted) &&
+      !confirm(
+        'This bag may have been submitted. Check your saved link or contact us first. Submit as a new order?',
+      )
     )
+      return
+    const bagRevision = crypto.randomUUID()
+    if (!saveBag(items, bagRevision)) {
+      explain('Please enable browser storage before submitting your order.')
+      return
+    }
+    submitted = bagRevision
     void send(
       JSON.stringify({
         items,
         contact,
+        bagRevision,
         fingerprint: current.fingerprint,
         agreed: true,
       }),
@@ -263,7 +283,14 @@ const form = find<HTMLFormElement>('checkout')
 if (form && form.hidden) checkout(form)
 if (screen === 'receipt') {
   const rows = bag()
-  if (rows.length && rows.every((row) => 'submitted' in row)) saveBag([])
+  const revision =
+    document.querySelector<HTMLElement>('[data-bag]')?.dataset.bag
+  if (
+    revision &&
+    rows.length &&
+    rows.every((row) => 'submitted' in row && row.submitted === revision)
+  )
+    saveBag([])
   history.replaceState(null, '', '/receipt')
   const copy = find<HTMLButtonElement>('copy')
   const input = find<HTMLInputElement>('privateLink')
@@ -321,5 +348,11 @@ if (redeem) {
     void openOrder(field.value)
     field.value = ''
   }
+  // A saved replacement can open on the existing clean recovery page.
+  window.addEventListener('hashchange', () => {
+    const replacement = location.hash.slice(1)
+    history.replaceState(null, '', '/order')
+    if (replacement) void openOrder(replacement)
+  })
   if (code) void openOrder(code)
 }

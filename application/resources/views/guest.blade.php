@@ -63,8 +63,9 @@
 <span class="eyebrow">Order received &nbsp; / &nbsp; Pending</span>
 <h1>Thank <i>you.</i></h1>
 <p>We’ve received your request. Your order is awaiting confirmation. Stock isn’t reserved yet.</p>
-<p class="reference">Reference &nbsp; {{ $receipt->reference }}</p>
+<p class="reference" data-bag="{{ $receipt->bagRevision }}">Reference &nbsp; {{ $receipt->reference }}</p>
 <div class="sumRow total"><span>{{ $receipt->deliveryAgreed?'Total':'Estimated total' }}</span><span>{{ $range($receipt->totalMin,$receipt->totalMax) }}</span></div>
+<p class="note">Save your private link now. This browser can recover the receipt for up to one day, or until you start another order.</p>
 @if(!$receipt->deliveryAgreed)<p class="note">We’ll agree the delivery fee with you before confirmation.</p>@endif
 <h2>Keep your <i>link.</i></h2>
 <p>Save this private link to check your order on any device. Anyone with it can see the order.</p>

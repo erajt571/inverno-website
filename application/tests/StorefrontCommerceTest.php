@@ -118,6 +118,25 @@ final class StorefrontCommerceTest extends OrderTestCase
         self::assertSame($count + 1, DB::table('orders')->count());
     }
 
+    public function test_stale_tab_and_day_old_proof_never_submit_a_second_order(): void
+    {
+        $this->shop('/checkout');
+        $quote = $this->shop('/checkout/quote', json_encode(['items' => $this->items, 'district' => 'Sample', 'area' => 'Example'], JSON_THROW_ON_ERROR))->assertOk();
+        $id = 'eafcfbd2-f375-4b91-b7ad-207203751680';
+        $bytes = $this->body($this->orders->quote($this->web, $this->items), ['fingerprint' => $quote->json('fingerprint'), 'bagRevision' => $id]);
+        $count = DB::table('orders')->count();
+        $this->shop('/checkout', $bytes)->assertNoContent();
+        $this->shop('/checkout', $bytes)->assertNoContent();
+        $this->shop('/checkout', str_replace($id, 'ebfcfbd2-f375-4b91-b7ad-207203751680', $bytes))->assertConflict();
+        $this->travel(1439)->minutes();
+        $this->shop('/receipt')->assertOk()->assertSee($id);
+        $this->travel(2)->minutes();
+        $this->shop('/checkout', $bytes)->assertStatus(419);
+        $this->shop('/receipt')->assertNotFound()->assertDontSee($id);
+        $this->travelBack();
+        self::assertSame($count + 1, DB::table('orders')->count());
+    }
+
     public function test_verified_recovery_rotation_revoke_and_expiry(): void
     {
         $access = new GuestAccess(new GuestSecret($this->copy));

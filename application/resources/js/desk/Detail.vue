@@ -1,0 +1,259 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import {
+  type Order,
+  parcel,
+  command,
+  save,
+  dirty,
+  money,
+  variant,
+  handover,
+  range,
+  when,
+  short,
+  notice,
+} from './core'
+import Summary from './Summary.vue'
+import Handover from './Handover.vue'
+import Links from './Links.vue'
+const { order: o } = defineProps<{ order: Order }>()
+const emit = defineEmits<{ go: [string, string] }>()
+const editable =
+  ['pending', 'confirmed', 'packed'].includes(o.status) &&
+  o.payment_state === 'none'
+const actions: Record<string, string> = {
+  confirm: 'Confirmed',
+  pack: 'Packed',
+  cancel: 'Cancelled',
+  dispatch: 'Dispatched',
+  edit: 'Agreement updated',
+  correct_tracking: 'Tracking corrected',
+}
+const p = ref(parcel()),
+  checked = ref<boolean[]>([]),
+  agree = ref(false),
+  tracking = ref(''),
+  fallback = ref('')
+const address = [o.contact.address, o.contact.area, o.contact.district].join(
+  ', ',
+)
+const conflicts = computed(() =>
+  o.lines.filter((l, i) => {
+    const balance = o.balances[l.sku_id]
+    return (
+      i === o.lines.findIndex((t) => t.sku_id === l.sku_id) &&
+      (!balance ||
+        balance.shortage > 0 ||
+        (o.status === 'pending' &&
+          balance.available <
+            o.lines
+              .filter((t) => t.sku_id === l.sku_id)
+              .reduce((sum, t) => sum + t.quantity, 0)))
+    )
+  }),
+)
+function apply(action: string, fields: object = {}) {
+  if (
+    action === 'cancel' &&
+    !confirm('Cancel this order free of charge and release any reservation?')
+  )
+    return
+  if (
+    action === 'correct_tracking' &&
+    !confirm('Update tracking on the customer’s status page?')
+  )
+    return
+  save('change', { ...command(o, action), ...fields }, () =>
+    emit('go', '/order/' + o.id, actions[action] + '.'),
+  )
+}
+async function copy(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    notice.value = 'Copied.'
+    fallback.value = ''
+  } catch {
+    fallback.value = text
+  }
+}
+const pieces = o.lines
+  .map((l) => l.name + ' · ' + variant(l) + ' × ' + l.quantity)
+  .join('\n')
+const booking = [
+  o.contact.name,
+  o.contact.phone,
+  address,
+  pieces,
+  'COD ' + money(o.terms.total_max),
+].join('\n')
+</script>
+<template>
+  <div class="heading">
+    <div>
+      <small>{{ o.source }} · {{ when(o.created_at) }}</small>
+      <h1>
+        Order <span class="private">{{ short(o) }}</span>
+      </h1>
+    </div>
+    <strong class="pill">{{ o.status }}</strong>
+  </div>
+  <p v-if="o.possible_duplicate" class="risk">
+    Possible repeat order. Check the mobile and pieces before confirming.
+  </p>
+  <div class="columns">
+    <div>
+      <section class="card">
+        <div class="split">
+          <h2 class="private">{{ o.contact.name }}</h2>
+          <a v-if="editable" :href="'/edit/' + o.id">Edit order ↗</a>
+        </div>
+        <a class="private" :href="'tel:' + o.contact.phone">{{
+          o.contact.phone
+        }}</a>
+        <p class="private">{{ address }}</p>
+        <p class="private" v-if="o.contact.note">{{ o.contact.note }}</p>
+        <Summary :lines="o.lines" :terms="o.terms" />
+        <details>
+          <summary>Reference &amp; sharing</summary>
+          <p class="private">{{ o.reference }}</p>
+          <button
+            @click="
+              copy(
+                o.reference +
+                  '\n' +
+                  pieces +
+                  '\n' +
+                  (o.terms.delivery_agreed ? 'Total ' : 'Estimate ') +
+                  range(o.terms.total_min, o.terms.total_max),
+              )
+            "
+          >
+            Copy order summary
+          </button>
+        </details>
+        <button
+          v-if="['confirmed', 'packed'].includes(o.status) && editable"
+          @click="copy(booking)"
+        >
+          Copy for REDX
+        </button>
+        <p v-if="o.status === 'packed'">
+          Book manually. Booking does not dispatch stock.
+        </p>
+        <textarea
+          v-if="fallback"
+          class="private"
+          aria-label="Select and copy"
+          readonly
+          :value="fallback"
+          @focus="($event.target as HTMLTextAreaElement).select()"
+        />
+      </section>
+    </div>
+    <div>
+      <section class="card next" @input="dirty = true">
+        <template v-if="editable">
+          <div class="risk" v-if="conflicts.length">
+            <strong>Check stock before continuing</strong>
+            <a v-for="l in conflicts" :href="'/item/' + l.sku_id"
+              >{{ l.name }} · {{ variant(l) }} ·
+              {{
+                !o.balances[l.sku_id]
+                  ? 'Unverified'
+                  : o.balances[l.sku_id].shortage
+                    ? o.balances[l.sku_id].shortage + ' short'
+                    : o.balances[l.sku_id].available + ' left'
+              }}
+              ↗</a
+            >
+            <p>Check the count or contact the customer to agree changes.</p>
+          </div>
+          <template v-else-if="o.status === 'pending'">
+            <h2>Confirm order</h2>
+            <template v-if="o.terms.delivery_agreed"
+              ><label
+                ><input type="checkbox" v-model="agree" /> The customer agreed
+                to the items, address and total.</label
+              >
+              <button
+                class="primary full"
+                :disabled="!agree"
+                @click="apply('confirm', { agreed: agree })"
+              >
+                Confirm &amp; reserve
+              </button></template
+            >
+            <template v-else
+              ><p>Agree delivery with the customer first.</p>
+              <a class="cta" :href="'/edit/' + o.id"
+                >Resolve delivery ↗</a
+              ></template
+            >
+          </template>
+          <template v-else-if="o.status === 'confirmed'"
+            ><h2>Pack this order</h2>
+            <label v-for="(l, i) in o.lines"
+              ><input type="checkbox" v-model="checked[i]" /> {{ l.name }} ·
+              {{ variant(l) }} × {{ l.quantity }}</label
+            >
+            <button
+              class="primary full"
+              :disabled="!o.lines.every((_, i) => checked[i])"
+              @click="apply('pack', { checked: true })"
+            >
+              Mark packed
+            </button></template
+          >
+          <form v-else @submit.prevent="apply('dispatch', handover(p))">
+            <h2>Handover</h2>
+            <Handover :parcel="p" />
+            <button class="primary full">Mark dispatched</button>
+          </form>
+        </template>
+        <template v-else-if="o.status === 'dispatched'"
+          ><h2>With REDX</h2>
+          <p>Parcel COD · {{ money(o.cod!) }}</p>
+          <p v-if="o.tracking" class="private">{{ o.tracking }}</p>
+          <p v-else class="private">Tracking exception · {{ o.exception }}</p>
+          <button v-if="o.tracking" @click="copy(o.tracking)">
+            Copy tracking
+          </button>
+          <details>
+            <summary>{{ o.tracking ? 'Correct' : 'Add' }} tracking</summary>
+            <form @submit.prevent="apply('correct_tracking', { tracking })">
+              <label
+                >New tracking ID<input
+                  required
+                  maxlength="80"
+                  v-model.trim="tracking" /></label
+              ><button>Save tracking</button>
+            </form>
+          </details></template
+        >
+        <p v-else>
+          {{
+            o.status === 'cancelled'
+              ? 'Cancelled before dispatch. No stock held.'
+              : 'Payment review required.'
+          }}
+        </p>
+      </section>
+      <Links :order="o" />
+      <details class="card">
+        <summary>Order history</summary>
+        <p v-for="event in o.events">
+          {{ when(event.created_at) }} · {{ actions[event.action] }} · Agreement
+          {{ event.revision }} <span class="private">{{ event.tracking }}</span>
+        </p>
+        <p v-if="o.exception" class="private">
+          Handover exception · {{ o.exception }}
+        </p>
+        <p>{{ when(o.created_at) }} · Order received</p>
+      </details>
+      <button class="cancel" v-if="editable" @click="apply('cancel')">
+        Cancel order
+      </button>
+    </div>
+  </div>
+</template>

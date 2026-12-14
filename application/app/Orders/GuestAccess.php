@@ -62,7 +62,7 @@ final readonly class GuestAccess
             abort_unless(hash_equals($id, $revision->operation_id), 403);
 
             return new Receipt($reference, $revision->total_min, $revision->total_max, (bool) $revision->delivery_agreed,
-                $this->token($row), $confirm ? 'confirmed' : 'pending');
+                $this->token($row), $confirm ? 'confirmed' : 'pending', $revision->bag_revision);
         }, 3);
     }
 
@@ -107,7 +107,7 @@ final readonly class GuestAccess
     // Studio service only. The owner verifies the requester privately against
     // known details and calls the registered number when identity is uncertain.
     public function manage(Request $request, #[SensitiveParameter] string $key, string $reference, int $expected,
-        string $action, bool $contactVerified): ?string
+        string $action, bool $contactVerified, ?int $revision = null): ?string
     {
         abort_unless(in_array($action, ['copy', 'replace', 'revoke'], true) && ($action === 'revoke' || $contactVerified), 403);
         $owner = Channel::instagram($request->user(), $request->session()->get('epoch'));
@@ -117,10 +117,11 @@ final readonly class GuestAccess
             abort_unless($age >= 0 && $age < 300, 403);
         };
         $epoch = (new Operation)->run($owner->actor(), 'guest.manage', $key,
-            json_encode([$reference, $expected, $action], JSON_THROW_ON_ERROR),
-            function () use ($reference, $expected, $action): string {
+            json_encode([$reference, $expected, $action, $contactVerified, $revision], JSON_THROW_ON_ERROR),
+            function (string $op) use ($reference, $expected, $action, $contactVerified, $owner, $revision): string {
                 $row = self::lock($reference, $action === 'copy');
-                abort_unless($row->epoch === $expected, 409);
+                abort_unless($row->epoch === $expected && ($revision === null || $row->revision === $revision), 409);
+                DB::table('link_events')->insert(['operation_id' => $op, 'order_id' => $row->order_id, 'revision' => $row->revision, 'actor' => $owner->actor(), 'owner_epoch' => $owner->ownerEpoch(), 'credential_epoch' => $expected, 'action' => $action, 'contact_verified' => $contactVerified]);
                 if ($action === 'copy') {
                     return (string) $expected;
                 }
@@ -136,10 +137,10 @@ final readonly class GuestAccess
             return null;
         }
 
-        return DB::transaction(function () use ($authorize, $reference, $epoch) {
+        return DB::transaction(function () use ($authorize, $reference, $epoch, $revision) {
             $authorize();
             $row = self::lock($reference);
-            abort_unless((string) $row->epoch === $epoch, 403);
+            abort_unless((string) $row->epoch === $epoch && ($revision === null || $revision === $row->revision), 403);
 
             return $reference.'.'.$this->token($row);
         }, 3);

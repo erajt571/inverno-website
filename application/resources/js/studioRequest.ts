@@ -1,6 +1,7 @@
-const csrf = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content
+const csrfToken = () => document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content
 
 export async function post(path: string, payload: unknown = {}) {
+    const csrf = csrfToken()
     if (!csrf) throw new Error()
     const result = await fetch(path, {
         method: 'POST',

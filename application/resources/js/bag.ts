@@ -41,11 +41,14 @@ export function bag() {
       v.quantity <= 9999,
   )
 }
-export function saveBag(rows: Item[]) {
+export function saveBag(rows: Item[], submitted?: string) {
   return (
     rows.length <= 100 &&
     rows.reduce((n, v) => n + v.quantity, 0) <= 9999 &&
-    store(bagKey, rows)
+    store(
+      bagKey,
+      rows.map(({ sku, quantity }) => ({ sku, quantity, submitted })),
+    )
   )
 }
 export const money = (amount: number) =>

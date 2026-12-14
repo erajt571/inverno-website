@@ -8,6 +8,7 @@ use App\Identity\GuestSecret;
 use App\Integrity\Operation;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use InvalidArgumentException;
 use SensitiveParameter;
 
@@ -62,15 +63,38 @@ final readonly class PendingOrders
 
     private function place(Channel $channel, #[SensitiveParameter] string $key, #[SensitiveParameter] string $request, Zone $zone, bool $confirm, ?\Closure $beforeCreate = null): Receipt
     {
+        $this->commitOrder($channel, $key, $request, $zone, $confirm, $beforeCreate);
+
+        // Only an encrypted reference is replayed by Operation. Never copy the bearer
+        // into its result or let a retry recover a replacement credential.
+        return (new GuestAccess($this->secrets))->receipt($channel, $key, $confirm) ?? abort(403);
+    }
+
+    // Studio never needs a bearer to learn the committed order identity.
+    // Even a subsequent link revocation must not turn a saved order into a failed retry.
+    public function studio(Channel $channel, #[SensitiveParameter] string $key, #[SensitiveParameter] string $request, Zone $zone, bool $confirm): string
+    {
+        $channel->ownerEpoch();
+
+        return $this->commitOrder($channel, $key, $request, $zone, $confirm, null, "studio\0".$zone->value."\0");
+    }
+
+    private function commitOrder(Channel $channel, #[SensitiveParameter] string $key, #[SensitiveParameter] string $request, Zone $zone, bool $confirm, ?\Closure $beforeCreate, string $scope = ''): string
+    {
         abort_if(strlen($request) > 32768, 422);
-        (new Operation)->run($channel->actor(), 'order.pending', $key, $confirm ? "confirm\0".$request : $request,
+
+        return (new Operation)->run($channel->actor(), 'order.pending', $key, $scope.($confirm ? "confirm\0".$request : $request),
             function (string $op) use ($channel, $request, $zone, $confirm, $beforeCreate): string {
                 if ($beforeCreate !== null) {
                     $beforeCreate();
                 }
                 abort_if($confirm && $zone === Zone::Unknown, 409, 'Agree delivery first');
                 $input = json_decode($request, true, 12);
-                abort_unless(is_array($input) && count($input) === 4 && ($input['agreed'] ?? null) === true
+                abort_unless(is_array($input), 422);
+                if (array_key_exists('bagRevision', $input)) {
+                    abort_unless($channel->source === 'website' && is_string($input['bagRevision']) && Str::isUuid($input['bagRevision'], 4), 422);
+                }
+                abort_unless(count($input) === (isset($input['bagRevision']) ? 5 : 4) && ($input['agreed'] ?? null) === true
                     && is_array($input['items'] ?? null) && is_array($input['contact'] ?? null)
                     && is_string($input['fingerprint'] ?? null) && preg_match('/\A[a-f0-9]{64}\z/', $input['fingerprint']), 422);
                 $contact = self::contact($input['contact']);
@@ -79,16 +103,12 @@ final readonly class PendingOrders
                     throw new Requote($quote);
                 }
 
-                return $this->persist($op, $channel, $quote, $contact, $confirm);
+                return $this->persist($op, $channel, $quote, $contact, $confirm, $input['bagRevision'] ?? null);
             }, $channel->authorize(...));
-
-        // Only an encrypted reference is replayed by Operation. Never copy the bearer
-        // into its result or let a retry recover a replacement credential.
-        return (new GuestAccess($this->secrets))->receipt($channel, $key, $confirm) ?? abort(403);
     }
 
     /** @param array<string,string> $contact */
-    private function persist(string $op, Channel $channel, Quote $quote, #[SensitiveParameter] array $contact, bool $confirm): string
+    private function persist(string $op, Channel $channel, Quote $quote, #[SensitiveParameter] array $contact, bool $confirm, ?string $bagRevision): string
     {
         $protected = Snapshot::protect($contact);
         $duplicateKey = Snapshot::duplicateKey($protected['phone_index'], $quote->lines);
@@ -101,7 +121,7 @@ final readonly class PendingOrders
             'reference' => $reference, 'source' => $channel->source, 'revision' => null, 'status' => 'building',
             'duplicate_key' => $duplicateKey, 'possible_duplicate' => $duplicate !== null,
         ]);
-        Snapshot::append($id, 1, $op, $quote->terms + $protected, $quote->lines, $quote->fingerprint);
+        Snapshot::append($id, 1, $op, $quote->terms + $protected + ['bag_revision' => $bagRevision], $quote->lines, $quote->fingerprint);
         DB::table('orders')->where('id', $id)->update(['status' => 'pending', 'revision' => 1]);
         DB::table('guest_credentials')->insert(['order_id' => $id, 'epoch' => 1, 'restore_epoch' => GuestAccess::restoreEpoch()] + $this->secrets->issue('order:'.$reference.':1'));
         if ($confirm) {
@@ -132,10 +152,16 @@ final readonly class PendingOrders
             abort_if($value === '' && $field !== 'note', 422);
             $result[$field] = $value;
         }
-        $digits = str_replace([' ', '-', '(', ')'], '', $result['phone']);
-        abort_unless(preg_match('/\A(?:\+880|0)(1[3-9][0-9]{8})\z/', $digits, $match) === 1, 422);
-        $result['phone'] = '+880'.$match[1];
+        $result['phone'] = self::phone($result['phone']);
 
         return $result;
+    }
+
+    public static function phone(string $phone): string
+    {
+        $digits = str_replace([' ', '-', '(', ')'], '', $phone);
+        abort_unless(preg_match('/\A(?:\+880|0)(1[3-9][0-9]{8})\z/', $digits, $match) === 1, 422);
+
+        return '+880'.$match[1];
     }
 }

@@ -2,6 +2,7 @@
 
 use App\Http\AccessController;
 use App\Http\CatalogueController;
+use App\Http\CommerceController;
 use App\Http\EnrolController;
 use App\Http\OwnerOnly;
 use App\Http\PhotoController;
@@ -21,6 +22,10 @@ Route::middleware([StudioRequest::class, Middleware::class])->group(function ():
         Route::post('/assertion', [AccessController::class, 'login'])->name('assertion.login');
     });
     Route::middleware(OwnerOnly::class)->group(function (): void {
+        Route::get('/{screen?}/{id?}', fn () => Inertia::render('Commerce'))
+            ->whereIn('screen', ['home', 'orders', 'order', 'edit', 'stock', 'item'])->whereNumber('id');
+        Route::post('/desk/{task}', [CommerceController::class, 'handle'])
+            ->whereIn('task', ['read', 'preview', 'batch', 'check', 'change', 'count', 'quote', 'pending', 'direct'])->middleware('throttle:120,1,desk');
         Route::get('/session', fn () => Inertia::render('Session', ['authenticated' => true]));
         Route::get('/preview/{id}', [Storefront::class, 'preview'])->whereNumber('id');
         Route::get('/edition/{file}', [Storefront::class, 'asset']);
@@ -32,7 +37,9 @@ Route::middleware([StudioRequest::class, Middleware::class])->group(function ():
         Route::get('/photos/{asset}/{file}', PhotoController::class)->name('studio.photo');
         Route::post('/logout', [AccessController::class, 'logout']);
     });
+    Route::post('/desk/link', [CommerceController::class, 'link'])->middleware([OwnerOnly::class.':fresh', 'throttle:6,1,link']);
     Route::middleware([OwnerOnly::class.':fresh', 'throttle:6,1'])->group(function (): void {
+
         Route::post('/backup/options', [AccessController::class, 'backupOptions']);
         Route::post('/backup', [AccessController::class, 'backup']);
         Route::post('/revoke-others', [AccessController::class, 'recover']);

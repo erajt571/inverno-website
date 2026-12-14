@@ -32,12 +32,28 @@ final class Snapshot
         return hash_hmac('sha256', "pending\0".$phoneIndex.json_encode(self::quantities($lines), JSON_THROW_ON_ERROR), Crypt::getKey());
     }
 
+    public static function nameKey(string $name): string
+    {
+        return hash_hmac('sha256', "name\0".mb_strtolower(trim((string) preg_replace('/\s+/u', ' ', $name))), Crypt::getKey());
+    }
+
+    public static function indexName(int $id, string $name): void
+    {
+        $keys = array_unique(array_map(self::nameKey(...), [$name, ...explode(' ', $name)]));
+        DB::table('order_names')->insert(array_map(fn ($digest) => ['revision_id' => $id, 'digest' => $digest], array_values($keys)));
+    }
+
+    public static function phoneKey(string $phone): string
+    {
+        return hash_hmac('sha256', "phone\0".$phone, Crypt::getKey());
+    }
+
     /** @param array<string,string> $contact
      * @return array{phone_index:string,contact:string} */
     public static function protect(#[SensitiveParameter] array $contact): array
     {
         return [
-            'phone_index' => hash_hmac('sha256', "phone\0".$contact['phone'], Crypt::getKey()),
+            'phone_index' => self::phoneKey($contact['phone']),
             'contact' => Crypt::encryptString(json_encode($contact, JSON_THROW_ON_ERROR)),
         ];
     }
@@ -52,6 +68,7 @@ final class Snapshot
         $rid = DB::table('order_revisions')->insertGetId([
             'order_id' => $id, 'revision' => $revision, 'operation_id' => $op, 'fingerprint' => $fingerprint,
         ] + $terms);
+        self::indexName($rid, json_decode(Crypt::decryptString($terms['contact']), true, flags: JSON_THROW_ON_ERROR)['name']);
         DB::table('order_lines')->insert(array_map(fn ($line) => ['revision_id' => $rid] + $line, $lines));
         DB::table('order_seals')->insert(['order_id' => $id, 'revision' => $revision, 'line_count' => count($lines)]);
     }

@@ -128,6 +128,14 @@ final class Lifecycle
             abort_unless($revision->delivery_agreed, 409, 'Agree delivery first');
         }
         if ($op === null) {
+            // A bare preview checks readiness. Supplied final fields must pass the write guards.
+            if ($action === 'dispatch' && array_intersect(array_keys($input), self::ACTIONS['dispatch'])) {
+                self::tracking($input);
+                abort_unless(($input['handed_over'] ?? null) === true, 422, 'Confirm actual handover');
+            }
+            if ($action === 'pack' && array_key_exists('checked', $input)) {
+                abort_unless($input['checked'] === true, 422, 'Check packed items');
+            }
             $preview = ['reference' => $reference, 'version' => $order->version, 'revision' => $order->revision,
                 'status' => $from, 'lines' => $lines, 'total_min' => $revision->total_min, 'total_max' => $revision->total_max];
             if ($proposal) {
@@ -225,7 +233,7 @@ final class Lifecycle
         return $results;
     }
 
-    /** @return list<array{sku:int,shortage:int,reference:string,quantity:int}> */
+    /** @return list<array{sku:int,shortage:?int,reference:string,quantity:int}> */
     public function shortages(Channel $channel): array
     {
         $channel->ownerEpoch();
@@ -238,7 +246,7 @@ final class Lifecycle
             $affected = [];
             foreach ($rows as $row) {
                 $shortage = $balances[$row->sku_id]->shortage ?? null;
-                if ($shortage > 0) {
+                if ($shortage === null || $shortage > 0) {
                     $affected[] = ['sku' => $row->sku_id, 'shortage' => $shortage, 'reference' => $row->reference, 'quantity' => $row->quantity];
                 }
             }

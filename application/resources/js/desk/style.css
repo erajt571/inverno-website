@@ -1,0 +1,344 @@
+.desk {
+  outline: none;
+  min-height: 100vh;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.desk .work {
+  max-width: 1160px;
+  padding: 34px clamp(18px, 4vw, 60px) 110px;
+  margin: auto;
+  overflow-wrap: anywhere;
+}
+.desk header a {
+  color: var(--olive);
+  text-decoration: none;
+  font-size: 14px;
+}
+.desk h1 {
+  font-size: clamp(32px, 4vw, 46px);
+  margin: 6px 0 10px;
+}
+.desk h2 {
+  margin: 0;
+  letter-spacing: -0.4px;
+}
+.desk .heading {
+  margin-bottom: 20px;
+}
+.desk a {
+  text-underline-offset: 4px;
+}
+.desk button {
+  margin: 3px 0;
+}
+.desk button:not(:last-child) {
+  margin-right: 6px;
+}
+.desk .full,
+.desk .cta {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 8px 0 0 !important;
+  width: 100%;
+  min-height: 48px;
+}
+.desk .cta {
+  padding: 12px 18px;
+  background: #414b36;
+  color: white;
+  border-radius: 10px;
+  text-decoration: none;
+  font-weight: 600;
+  width: fit-content;
+}
+.desk .cta:hover,
+.desk .primary:hover {
+  background: #273223;
+}
+.desk .columns,
+.batchGrid,
+.desk .filters,
+.pieceEdit {
+  display: grid;
+  gap: 22px;
+  align-items: start;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+}
+.desk .columns > * {
+  min-width: 0;
+}
+.desk .batchGrid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 375px), 1fr));
+  gap: 0 16px;
+}
+.desk .filters {
+  grid-template-columns: 2fr 1fr 1fr 1.15fr auto;
+  gap: 12px;
+  align-items: end;
+}
+.desk .filters label,
+.desk .filters button {
+  margin: 0 0 8px;
+}
+.desk .filters :is(input, select) {
+  margin-bottom: 0;
+}
+.desk .pair {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.desk .pieceEdit {
+  grid-template-columns: 1fr 65px auto;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.desk .pieceEdit button {
+  align-self: end;
+  margin: 0 0 14px;
+}
+.desk .stack {
+  padding: 0 18px;
+}
+.desk .split,
+.desk .strip,
+.orderRow,
+.stats {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.desk .strip {
+  width: 100%;
+  padding: 15px 0;
+  min-height: 52px;
+  font-size: 16px;
+  font-weight: 550;
+  text-decoration: none;
+  border-bottom: 1px solid var(--line);
+}
+.desk .strip:last-child,
+.orderRow:last-child {
+  border: 0;
+}
+.desk .strip > span:first-child {
+  flex: 1;
+  min-width: 0;
+}
+.desk a.strip:hover,
+.desk a.levels:hover {
+  color: #626329;
+  background: #faf9f4;
+}
+.desk .strip b,
+.stats b {
+  display: block;
+  font:
+    normal 30px Georgia,
+    serif;
+}
+.desk .split {
+  min-height: 40px;
+}
+.desk .split a {
+  white-space: nowrap;
+}
+.desk .total {
+  font-weight: 650;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+  font-size: 17px;
+}
+.desk em,
+.desk i {
+  font-style: normal;
+}
+.desk em {
+  display: block;
+  color: #596252;
+  font-weight: 400;
+  font-size: 14px;
+  margin-top: 3px;
+}
+.desk small {
+  letter-spacing: 1px;
+  font-size: 11px;
+}
+.desk .right {
+  text-align: right;
+}
+.desk .risk,
+.desk .cancel {
+  color: #803b21;
+}
+.desk div.risk,
+.desk p.risk,
+.desk .notice {
+  background: #fcf0df;
+  padding: 12px;
+  border-radius: 10px;
+}
+.desk .risk a {
+  display: flex;
+}
+.desk .guide,
+.desk .next,
+.desk .notice,
+.desk .pill {
+  background: #e8eddf;
+  color: #36452d;
+}
+.desk .pill {
+  display: inline-block;
+  font: 600 12px system-ui;
+  padding: 6px 10px;
+  text-transform: capitalize;
+  border-radius: 25px;
+}
+.desk .orderRow {
+  border-bottom: 1px solid var(--line);
+  gap: 0;
+}
+.desk label:has(input[type='checkbox']) {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+.desk input[type='checkbox'] {
+  flex-shrink: 0;
+}
+.desk .orderRow label {
+  min-width: 44px;
+}
+.desk .levels {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr 1fr 0.85fr;
+  text-align: right;
+  gap: 3px;
+  align-items: center;
+  text-decoration: none;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.desk small.levels {
+  letter-spacing: 0;
+  font-size: 11px;
+  text-transform: none;
+}
+.levels span:first-child {
+  text-align: left;
+}
+.desk .stats {
+  margin: 6px 0 20px;
+  text-align: center;
+  color: #4b553e;
+  flex-wrap: wrap;
+}
+.desk .save {
+  gap: 14px;
+}
+.desk :focus-visible,
+.studioNav a:focus-visible {
+  outline: 3px solid #ad722e;
+  outline-offset: 2px;
+}
+.desk [role='alert'] {
+  border-radius: 8px;
+  scroll-margin: 15px;
+}
+.desk [role='alert'] :is(a, button) {
+  margin-left: 8px;
+}
+@media (max-width: 1110px) {
+  .desk .columns {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .desk .filters {
+    grid-template-columns: 1fr 1fr;
+    gap: 3px 9px;
+  }
+  .desk .filters label:first-child {
+    grid-column: 1/-1;
+  }
+}
+@media (max-width: 760px) {
+  .desk .work {
+    padding: 20px 14px calc(90px + env(safe-area-inset-bottom));
+  }
+  .desk header {
+    padding: 4px 16px;
+  }
+  .desk .stack {
+    padding: 0 13px;
+  }
+  .desk .strip {
+    font-size: 15px;
+    gap: 7px;
+  }
+  .desk .heading {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    margin-bottom: 12px;
+  }
+  .desk .heading .cta {
+    font-size: 14px;
+    padding: 10px 12px;
+  }
+  .desk .heading h1 {
+    font-size: 32px;
+  }
+  .desk .welcome .cta {
+    width: 100%;
+  }
+  .desk .welcome h1 {
+    margin-bottom: 4px;
+  }
+  .desk .orderRow .strip {
+    font-size: 14px;
+  }
+  .desk em {
+    font-size: 13px;
+  }
+  .desk .orderRow label {
+    min-width: 36px;
+  }
+  .desk .orderRow small {
+    font-size: 10px;
+    letter-spacing: 0.3px;
+  }
+  .desk input[type='date'] {
+    appearance: none;
+    max-width: 100%;
+    min-width: 0;
+  }
+  .desk .save {
+    bottom: calc(58px + env(safe-area-inset-bottom));
+  }
+}
+@media (max-width: 365px) {
+  .desk .pair {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  .desk .work {
+    padding-inline: 10px;
+  }
+  .desk .strip .right {
+    max-width: 44%;
+  }
+  .desk .card {
+    padding-inline: 11px;
+  }
+  .desk .orderRow .strip {
+    flex-wrap: wrap;
+  }
+  .desk .orderRow .strip > span:first-child {
+    min-width: 116px;
+  }
+}

@@ -29,9 +29,14 @@
 </head>
 <body id="top">
 <a class="skip" href="#main">Skip to content</a>
-<header class="header"><div class="navleft"><a class="navb" href="#explore" id="menu">Menu</a><a class="navb direct" href="/shop">Shop all</a></div>
+<header class="header"><div class="navleft"><a class="navb" href="#explore" id="menu">Menu</a><a class="navb direct" href="/shop">Shop all</a>
+@if(!$preview)<a class="find" aria-label="Search" href="/shop#search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></a>@endif</div>
 <a href="/" class="brand">@isset($assets['logo'])<img src="/edition/{{ $assets['logo'] }}" alt="Inverno Apparels">@else INVERNO @endisset</a>
-<a class="right navb" href="/shop#search">{{ $preview?'Preview':'Search' }}</a></header>
+@if($preview)<span class="navb right">Preview</span>@else
+<div class="tools right" hidden>
+<button aria-label="Favourites" data-panel="favourites"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21 3.6 12.4C-2 6.3 5.6-.8 12 6.1 18.4-.8 26 6.3 20.4 12.4Z"/></svg></button>
+<button aria-label="Shopping bag" data-panel="bag"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 8h15l1.5 13H3ZM8 10V6a4 4 0 0 1 8 0v4"/></svg><span data-count></span></button>
+</div>@endif</header>
 <nav class="explore" id="explore" aria-label="Browse">
 <a href="#top" id="hideMenu">Close ×</a>
 <a href="/shop">Shop all</a><a href="/shop?kind=set">Sets</a><a href="/shop?kind=single">Singles</a><a href="/collections">Collections</a><a href="/sale">Sale</a><a href="/care/help">Help & FAQs</a>
@@ -44,9 +49,9 @@
 @elseif(isset($topic))
 <section class="detail serviceCopy"><h1>{{ $label }}</h1>
 @if($topic==='about')<p>Inverno Apparels · We Build Comfort</p>
-@elseif($topic==='delivery')<p>Delivery within Dhaka is ৳80 and outside Dhaka ৳120. Please confirm your area with Inverno. Online ordering is closed.</p>
-@elseif($topic==='track')<p>For an existing order, message Inverno privately on Instagram.</p>
-@elseif(in_array($topic,['terms','privacy','exchange']))<p>Contact Inverno for the current policy. Online ordering is closed.</p>
+@elseif($topic==='delivery')<p>Delivery within Dhaka is ৳80 and outside Dhaka ৳120. Please confirm your area with Inverno. Pay on delivery.</p>
+@elseif($topic==='track')<p><a class="link" href="/order">Use your private link ↗</a></p>
+@elseif(in_array($topic,['terms','privacy','exchange']))<p>Contact Inverno for the current policy.</p>
 @else<p>Ask us about a piece, its measurements or an existing order.</p>@endif
 <a class="link" href="https://www.instagram.com/invernoapparels/" rel="noreferrer">Contact us on Instagram ↗</a></section>
 @else
@@ -63,7 +68,7 @@
 <a href="/care/about">About Inverno</a><a href="/shop">Shop all</a><a href="/collections">Collections</a>
 <a href="https://www.instagram.com/invernoapparels/" target="_blank" rel="noreferrer">Instagram <span aria-hidden="true">↗</span></a></nav>
 <nav class="careLinks" aria-label="Client care"><h2>Client care</h2>
-<a href="/care/contact">Contact us</a><a href="/care/track">Track an order</a>
+<a href="/care/contact">Contact us</a><a href="/order">Track an order</a>
 <a href="/care/delivery">Delivery & payment</a><a href="/care/exchange">Returns & exchanges</a></nav>
 </div>
 <div class="colophon"><span>Inverno Apparels @isset($assets['licences']) · <a href="/edition/{{ $assets['licences'] }}">Type credits</a>@endisset</span>

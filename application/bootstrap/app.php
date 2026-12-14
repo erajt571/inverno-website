@@ -1,7 +1,9 @@
 <?php
 
+use App\Http\GuestRequest;
 use App\Http\StudioEntry;
 use App\Http\Surface;
+use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -14,6 +16,7 @@ Passkeys::ignoreRoutes();
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(using: function (): void {
         Route::domain(config('app.shop'))->name('shop.')->group(base_path('routes/shop.php'));
+        Route::domain(config('app.shop'))->name('guest.')->middleware([EncryptCookies::class, GuestRequest::class])->group(base_path('routes/guest.php'));
         Route::domain(config('app.shop'))->get('/health', fn () => view('health'));
         Route::domain(config('app.studio'))->middleware('web')->group(base_path('routes/studio.php'));
     })

@@ -1,0 +1,202 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Http;
+
+use App\Catalogue\Shop;
+use App\Identity\GuestSecret;
+use App\Integrity\Operation;
+use App\Orders\Checkout;
+use App\Orders\GuestAccess;
+use App\Orders\PendingOrders;
+use App\Orders\Requote;
+use DomainException;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Exception\HttpException;
+
+final class GuestController
+{
+    /** @param array<string,mixed> $data */
+    private function page(Request $request, string $screen, array $data = [], int $status = 200): Response
+    {
+        return response()->view('guest', $data + ['screen' => $screen, 'csrf' => $request->attributes->get('csrf'),
+            'assets' => app(Storefront::class)->assets()], $status);
+    }
+
+    public function bag(Shop $shop): JsonResponse
+    {
+        $pieces = [];
+        foreach ($shop->pieces() as $piece) {
+            $photos = [];
+            foreach ($piece['gallery'] as $photo) {
+                $photos[$photo['colour'] ?? ''] ??= $photo['base'].'320.webp';
+            }
+            $variants = [];
+            foreach ($piece['variants'] as $variant) {
+                $variants[] = [
+                    'sku' => $variant['id'], 'colour' => $variant['colour'] ?? '', 'size' => $variant['size'] ?? '',
+                    'limit' => $variant['limit'], 'status' => $variant['status'],
+                    'photo' => $photos[$variant['colour'] ?? ''] ?? $photos[''] ?? null,
+                ];
+            }
+            $pieces[] = ['name' => $piece['name'], 'url' => $piece['url'], 'price' => $piece['price'], 'variants' => $variants];
+        }
+        $policy = DB::table('order_policy')->where('id', 1)->first(['inside', 'outside']);
+
+        return response()->json(['pieces' => $pieces, 'open' => Checkout::open(),
+            'fees' => [$policy->inside ?? 8000, $policy->outside ?? 12000]]);
+    }
+
+    private function committed(Request $request): bool
+    {
+        $id = Operation::identity($request->attributes->get('channel')->actor(), 'order.pending', $request->attributes->get('operation'));
+
+        return DB::table('operations')->where('id', $id)->whereNotNull('result')->exists();
+    }
+
+    public function checkout(Request $request): Response
+    {
+        // No new attempt on reload, even if the old link has been revoked or the shop is closed.
+        if ($this->committed($request)) {
+            try {
+                $access = new GuestAccess(new GuestSecret(Checkout::key() ?? abort(503)));
+                $receipt = $access->receipt($request->attributes->get('channel'), $request->attributes->get('operation')) ?? abort(403);
+
+                return $this->page($request, 'receipt', compact('receipt'));
+            } catch (HttpException $e) {
+                if ($e->getStatusCode() !== 403) {
+                    throw $e;
+                }
+
+                return $this->page($request, 'withdrawn', status: 403);
+            }
+        }
+        if ($request->routeIs('guest.receipt')) {
+            return $this->page($request, 'missing', status: 404);
+        }
+        if (! Checkout::open()) {
+            return $this->page($request, 'closed');
+        }
+        if ($request->query->has('sku')) {
+            $items = [['sku' => $request->integer('sku'), 'quantity' => $request->integer('quantity')]];
+
+            return $this->review($request, $items);
+        }
+
+        return $this->page($request, 'checkout');
+    }
+
+    public function restart(Request $request): Response
+    {
+        abort_unless($this->committed($request), 409);
+
+        return redirect('/checkout', 303)->withCookie(GuestRequest::restart());
+    }
+
+    /** @param array<mixed> $items
+     * @param array<mixed> $contact */
+    private function review(Request $request, array $items, array $contact = [], string $notice = ''): Response
+    {
+        abort_unless(Checkout::open(), 503);
+        try {
+            $quote = (new PendingOrders(Checkout::key() ?? abort(503)))->quote($request->attributes->get('channel'), $items, Checkout::zone($contact));
+        } catch (HttpException $e) {
+            return $this->page($request, 'unavailable', status: $e->getStatusCode());
+        }
+
+        return $this->page($request, 'checkout', compact('quote', 'items', 'contact', 'notice'));
+    }
+
+    public function quote(Request $request): JsonResponse
+    {
+        abort_unless(Checkout::open(), 503);
+        $items = $request->json('items');
+        abort_unless($request->isJson() && is_array($items), 422);
+        $quote = (new PendingOrders(Checkout::key() ?? abort(503)))->quote($request->attributes->get('channel'), $items, Checkout::zone($request->json()->all()));
+
+        return response()->json($quote);
+    }
+
+    public function place(Request $request): Response
+    {
+        $json = $request->isJson();
+        $items = [];
+        if ($json) {
+            $bytes = $request->getContent();
+            $contact = $request->json('contact');
+        } else {
+            $input = $request->request->all();
+            $contact = $input['contact'] ?? [];
+            $items = [['sku' => $request->integer('sku'), 'quantity' => $request->integer('quantity')]];
+            $bytes = json_encode(['contact' => $contact, 'items' => $items, 'fingerprint' => $input['fingerprint'] ?? '',
+                'agreed' => ($input['agree'] ?? '') === 'yes'], JSON_THROW_ON_ERROR);
+        }
+        abort_unless(is_array($contact), 422);
+        try {
+            (new PendingOrders(Checkout::key() ?? abort(503)))->submit($request->attributes->get('channel'),
+                $request->attributes->get('operation'), $bytes, Checkout::zone($contact), fn () => abort_unless(Checkout::open(), 503));
+        } catch (Requote $e) {
+            return $json ? response()->json(['quote' => $e->current], 409) :
+                $this->review($request, $items, $contact, 'The quotation changed. Please review it and agree again.');
+        } catch (DomainException) {
+            return $json ? response()->json(['conflict' => true], 409) : redirect('/receipt', 303);
+        } catch (HttpException $e) {
+            if ($e->getStatusCode() === 409) {
+                return $json ? response()->json(['unavailable' => true], 409) : $this->page($request, 'unavailable', status: 409);
+            }
+            if (! $json && $e->getStatusCode() === 422) {
+                return $this->review($request, $items, $contact, 'Check your delivery details and Bangladesh mobile number.');
+            }
+            throw $e;
+        }
+
+        return $json ? response()->noContent() : redirect('/receipt', 303);
+    }
+
+    public function entry(Request $request): Response
+    {
+        return $this->page($request, 'entry');
+    }
+
+    public function redeem(Request $request): Response
+    {
+        $code = $request->input('code');
+        abort_unless(is_string($code) && strlen($code) <= 512, 422);
+        $code = trim($code);
+        $prefix = config('app.url').'/order#';
+        if (str_starts_with($code, $prefix)) {
+            $code = substr($code, strlen($prefix));
+        }
+        try {
+            $grant = (new GuestAccess(new GuestSecret(Checkout::key() ?? abort(503))))->redeem($code);
+        } catch (HttpException $e) {
+            if ($e->getStatusCode() !== 403) {
+                throw $e;
+            }
+
+            return $this->page($request, 'entry', ['invalid' => true], 403);
+        }
+        $response = $request->isJson() ? response()->noContent() : redirect('/order/status', 303);
+
+        return $response->withCookie(GuestRequest::cookie(GuestRequest::STATUS, $grant, 15));
+    }
+
+    public function status(Request $request): Response
+    {
+        try {
+            $data = GuestAccess::status((string) $request->cookie(GuestRequest::STATUS));
+        } catch (HttpException $e) {
+            if ($e->getStatusCode() !== 403) {
+                throw $e;
+            }
+
+            return $this->page($request, 'entry', ['invalid' => true], 403);
+        }
+
+        return $this->page($request, 'status', $data);
+    }
+}

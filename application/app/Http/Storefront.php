@@ -15,7 +15,7 @@ final class Storefront
     public function __construct(private Shop $shop) {}
 
     /** @return array<string,string> */
-    private function assets(): array
+    public function assets(): array
     {
         $path = storage_path('app/edition/manifest.json');
         if (! is_file($path)) {
@@ -142,7 +142,16 @@ final class Storefront
             }
         }
 
-        return $this->page($item['name'], $item['url'], compact('item', 'preview', 'colour', 'colours', 'first'));
+        $chart = [];
+        foreach ($item['chart'] as $row) {
+            $part = $row['part'] ?? '';
+            $size = $row['size'] ?? 'One size';
+            $label = $row['label'] ?? '';
+            $chart[$part]['sizes'][$size] = true;
+            $chart[$part]['rows'][$label][$size] = $row['value'] ?? '—';
+        }
+
+        return $this->page($item['name'], $item['url'], compact('item', 'preview', 'colour', 'colours', 'first', 'chart'));
     }
 
     public function service(string $topic): View

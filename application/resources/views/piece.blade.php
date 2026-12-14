@@ -1,4 +1,4 @@
-<article class="productSpread" data-piece-page data-colour="{{ $colour }}" data-initial="{{ $first['asset']??'' }}">
+<article class="productSpread" data-piece-page="{{ $item['url'] }}" data-colour="{{ $colour }}" data-initial="{{ $first['asset']??'' }}">
 <div class="visual">
 <div class="imagePlate" tabindex="0" aria-label="Product gallery. Use left and right arrows.">
 @if($first)
@@ -14,7 +14,7 @@
 @foreach($item['gallery'] as $frame)
 <button data-frame="{{ json_encode($frame) }}" aria-label="{{ $frame['alt']??'Photo' }}"><img loading="lazy" src="{{ $frame['base'] }}320.webp" alt=""></button>
 @endforeach
-@if($item['chart'])<button aria-label="Measurement chart" data-frame="null"><span class="ruleIcon">↔</span></button>@endif
+@if($item['chart'])<button aria-label="Measurement chart" data-frame="null"><span class="ruleIcon">Size<br>chart</span></button>@endif
 </div>
 <noscript>@foreach($item['gallery'] as $photo)<a class="link" href="{{ $photo['src'] }}">{{ $photo['alt']??'Photo' }}</a>@endforeach</noscript>
 </div>
@@ -27,17 +27,32 @@
 <a href="?colour={{ rawurlencode($shade) }}" data-shade="{{ $shade }}" aria-current="{{ $colour===$shade?'true':'false' }}">{{ $shade }}</a>
 @endforeach</div>
 @endif
-<p class="micro">Select a combination</p>
+<div class="flex"><p class="micro">Size</p>@if($item['chart'])<button class="textAction" data-guide-link hidden>Size guide ↗</button>@endif</div>
 <div class="choices">
 @foreach($item['variants'] as $v)
-<button type="button" data-option="{{ $v['colour']??'' }}" data-size="{{ $v['size']??'' }}" aria-pressed="false" @disabled($v['status']!=='Available')>
-{{ $v['colour']??'' }} {{ $v['size']??'Standard' }}{{ $v['status']==='Available'?'':' · '.$v['status'] }}
+<button type="button" data-option="{{ $v['colour']??'' }}" data-size="{{ $v['size']??'One size' }}" data-sku="{{ $v['id'] }}" data-limit="{{ $v['limit'] }}" aria-pressed="false" @disabled($v['status']!=='Available')>
+<span class="shadeLabel">{{ $v['colour']??'' }}</span> {{ $v['size']??'One size' }}{{ $v['status']==='Available'?'':' · '.$v['status'] }}
 </button>
 @endforeach
 </div>
-<p class="status" aria-live="polite"></p>
-<p>Online ordering is closed.</p>
+@if(!$preview)
+<div class="purchase" hidden>
+<div class="flex"><span class="micro">Quantity</span><div class="stepper"><button data-minus aria-label="Decrease quantity">−</button><output>1</output><button data-plus aria-label="Increase quantity">+</button></div></div>
+<button class="primary" data-add disabled>Choose a size</button>
+<div class="flex"><button class="textAction" data-save aria-pressed="false">Save to favourites</button><button class="textAction" data-share>Share ↗</button></div>
+</div>
+<noscript>
+<form action="/checkout" class="plainBuy">
+<label>Combination<select name="sku" required><option value="">Choose a size</option>
+@foreach($item['variants'] as $v)
+<option value="{{ $v['id'] }}" @disabled($v['status']!=='Available')>{{ $v['colour']??'' }} {{ $v['size']??'One size' }} · {{ $v['status'] }}</option>
+@endforeach
+</select></label><label>Quantity<input type="number" name="quantity" min="1" max="9999" required value="1"></label>
+<button class="primary" @disabled(!$item['available'])>Review at checkout</button>
+</form></noscript>
+@endif
+<p class="status note" aria-live="polite"></p>
 <details open><summary>About the piece</summary><p class="note">{{ $item['description']??'' }}</p></details>
 <details><summary>Measurements</summary>@include('measurements')</details>
-@if(!$preview)<a class="link" href="{{ $item['url'] }}">Product page ↗</a>@endif
+@if(!$preview)<a class="link" data-full href="{{ $item['url'] }}">Product page ↗</a>@endif
 </div></article>

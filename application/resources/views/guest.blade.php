@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="robots" content="noindex,nofollow">
+<meta name="csrf-token" content="{{ $csrf }}">
+{{-- Native POST needs Origin. With scripting off, allow only the clean same-origin form path. --}}
+@if(in_array($screen,['entry','checkout','receipt','withdrawn']))<noscript><meta name="referrer" content="same-origin"></noscript>@endif
+<title>{{ $screen==='checkout'?'Guest checkout':'Your order' }} · Inverno Apparels</title>
+@vite('resources/js/guest.ts')
+</head>
+<body class="guest" data-screen="{{ $screen }}">
+<header class="header"><a href="/shop" class="navb">← Shop</a>
+<a href="/" class="brand">@isset($assets['logo'])<img src="/edition/{{ $assets['logo'] }}" alt="Inverno Apparels">@else INVERNO @endisset</a>
+<a class="right navb" href="/care/help" rel="noreferrer">Help</a></header>
+@php
+    $money = static fn($v) => '৳'.number_format(intdiv($v,100));
+    $range = static fn($a,$b) => $money($a).($a===$b?'':' – '.$money($b));
+@endphp
+<main class="folio">
+@if($screen==='checkout')
+<span class="eyebrow">Inverno Apparels &nbsp; / &nbsp; Guest checkout</span>
+<h1>Delivery <i>details.</i></h1>
+@if(!isset($quote))<noscript>Choose a size and quantity on the <a class="link" href="/shop">product page</a> to continue without JavaScript.</noscript>@endif
+<form id="checkout" method="post" action="/checkout" @if(!isset($quote)) hidden @endif>
+<input type="hidden" name="_token" value="{{ $csrf }}">
+@if(!isset($quote))<a class="quickTotal" href="#review" hidden></a>@endif
+<div class="fields">
+@foreach(['name'=>['Full name','name',100],'phone'=>['Mobile number','tel',32],'district'=>['District','address-level1',80],'area'=>['Area','address-level2',120],'address'=>['Street, house and apartment','street-address',500],'note'=>['Order note (optional)','off',500]] as $field=>[$label,$auto,$max])
+<label class="{{ in_array($field,['area','district'])?'':'wide' }}">{{ $label }}
+@php($value = is_string($contact[$field]??null) ? $contact[$field] : '')
+@if($max===500)
+<textarea rows="2" name="contact[{{ $field }}]" autocomplete="{{ $auto }}" maxlength="{{ $max }}" @required($field!=='note')>{{ $value }}</textarea>
+@else
+<input name="contact[{{ $field }}]" value="{{ $value }}" autocomplete="{{ $auto }}" maxlength="{{ $max }}" required @if($field==='phone') type="tel" placeholder="01… or +880…" @endif>
+@endif
+</label>
+@endforeach
+<p class="note wide">Pay on delivery. Coupons are currently unavailable.</p>
+</div>
+<aside class="summary" id="review">
+<h2>Your <i>pieces.</i></h2>
+<div id="quotation" aria-live="polite">
+@isset($quote)
+<input type="hidden" name="sku" value="{{ $items[0]['sku'] }}">
+<input type="hidden" name="quantity" value="{{ $items[0]['quantity'] }}">
+<input type="hidden" name="fingerprint" value="{{ $quote->fingerprint }}">
+@foreach($quote->lines as $line) @include('order-line') @endforeach
+<div class="sumRow"><span>Delivery</span><span>{{ $range($quote->terms['fee_min'],$quote->terms['fee_max']) }}</span></div>
+<div class="sumRow total"><span>{{ $quote->terms['delivery_agreed']?'Total':'Estimated total' }}</span><span>{{ $range($quote->terms['total_min'],$quote->terms['total_max']) }}</span></div>
+<p class="note">{{ $quote->terms['terms'] }}</p>
+@if(!$quote->terms['delivery_agreed'])<p class="note">We’ll agree the delivery fee with you before confirmation.</p>@endif
+@endisset
+</div>
+<p class="warning" role="alert" id="message">{{ $notice??'' }}</p>
+<button type="button" id="retry" class="link" hidden>Try again</button>
+<label class="agreement"><input type="checkbox" name="agree" value="yes" required @disabled(!isset($quote))>I agree to the quotation above. My order will be pending until Inverno confirms it.</label>
+<button class="primary" id="place" @disabled(!isset($quote))>Submit order ↗</button>
+<p class="note">Submitting an order doesn’t reserve stock.</p>
+</aside></form>
+@elseif($screen==='receipt')
+<span class="eyebrow">Order received &nbsp; / &nbsp; Pending</span>
+<h1>Thank <i>you.</i></h1>
+<p>We’ve received your request. Your order is awaiting confirmation. Stock isn’t reserved yet.</p>
+<p class="reference">Reference &nbsp; {{ $receipt->reference }}</p>
+<div class="sumRow total"><span>{{ $receipt->deliveryAgreed?'Total':'Estimated total' }}</span><span>{{ $range($receipt->totalMin,$receipt->totalMax) }}</span></div>
+@if(!$receipt->deliveryAgreed)<p class="note">We’ll agree the delivery fee with you before confirmation.</p>@endif
+<h2>Keep your <i>link.</i></h2>
+<p>Save this private link to check your order on any device. Anyone with it can see the order.</p>
+@php($link = config('app.url').'/order#'.$receipt->reference.'.'.$receipt->privateToken())
+<input readonly aria-label="Private order link" id="privateLink" value="{{ $link }}">
+<button id="copy" class="primary" hidden>Copy private link</button><p class="note" role="status" id="copied"></p>
+<a class="link" href="{{ $link }}" rel="noreferrer">Check order status ↗</a>
+@elseif($screen==='entry')
+<span class="eyebrow">Client care &nbsp; / &nbsp; Order status</span>
+<h1>Your <i>order.</i></h1>
+<p>Paste the private link from your receipt, or the code after the # sign.</p>
+<form id="redeem" method="post" action="/order" autocomplete="off">
+<input type="hidden" name="_token" value="{{ $csrf }}">
+<label>Private link or code<input name="code" type="password" required maxlength="512" autocomplete="off" spellcheck="false"></label>
+<p class="warning" id="invalid" role="alert" @if(empty($invalid)) hidden @endif>This link couldn’t be opened. Try the latest link or ask Inverno for a replacement.</p>
+<button class="primary">View order ↗</button></form>
+@elseif($screen==='status')
+<span class="eyebrow">Private &nbsp; / &nbsp; Order status</span>
+<h1><i>{{ ucfirst($state) }}.</i></h1>
+<p>{{ ['pending'=>'Awaiting confirmation. Stock isn’t reserved yet.', 'confirmed'=>'Your order is confirmed.', 'packed'=>'Packed and awaiting handover.', 'dispatched'=>'Your parcel has been handed to the courier.', 'cancelled'=>'Your order has been cancelled.'][$state] }}</p>
+<p class="reference">Reference &nbsp; {{ $reference }}<br>Mobile &nbsp; ••• {{ $phone }}</p>
+@if($tracking!==null)<p>Tracking number &nbsp; <strong>{{ $tracking }}</strong></p>@endif
+@foreach($lines as $line) @include('order-line') @endforeach
+<div class="sumRow total"><span>{{ $estimated?'Estimated total':'Total' }}</span><span>{{ $range($min,$max) }}</span></div>
+<a class="link" href="/order/status">Refresh status ↻</a>
+@else
+<span class="eyebrow">Inverno Apparels</span>
+@if($screen==='closed')<h1>Checkout is <i>closed.</i></h1><p>Your bag stays on this browser. Please contact us for help with your order.</p>
+@elseif($screen==='unavailable')<h1>Check your <i>selection.</i></h1><p>That quantity or combination is unavailable. Please return to the piece and choose again.</p>
+@elseif($screen==='withdrawn')<h1>Order <i>received.</i></h1><p>This private link is no longer available. Please use your latest link or contact us before ordering again.</p>
+@else<h1>Your <i>receipt.</i></h1><p>No receipt is available on this browser. If you’ve already submitted an order, contact us before trying again.</p>@endif
+@endif
+@if(in_array($screen,['receipt','withdrawn']))
+<form id="restart" method="post" action="/checkout/next"><input type="hidden" name="_token" value="{{ $csrf }}"><button class="textAction">Start a different order</button></form>
+@endif
+<footer><a class="link" rel="noreferrer" href="https://www.instagram.com/invernoapparels/">Help on Instagram ↗</a></footer>
+</main>
+</body></html>

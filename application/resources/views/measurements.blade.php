@@ -1,10 +1,13 @@
-@if($item['chart'])
-<table><caption>{{ ucfirst($item['basis']??'Draft') }} measurements · inches</caption>
-<thead><tr>@if(($item['kind']??'')==='set')<th scope="col">Part</th>@endif<th scope="col">Size</th><th scope="col">Measure</th><th scope="col">Inches</th></tr></thead>
+@forelse($chart as $part=>$grid)
+<div class="compare" tabindex="0" role="region" aria-label="Compare {{ $part }} sizes">
+<table><caption>{{ $part ? $part.' · ' : '' }}{{ ucfirst($item['basis']??'Draft') }} measurements · inches</caption>
+<thead><tr><th scope="col">Size</th>
+@foreach($grid['sizes'] as $size=>$_)<th scope="col" data-measure="{{ $size }}">{{ $size }}</th>@endforeach
+</tr></thead>
 <tbody>
-@foreach($item['chart'] as $r)
-<tr data-measure="{{ $r['size']??'' }}">@if(($item['kind']??'')==='set')<th scope="row">{{ $r['part']??'' }}</th>@endif
-<th scope="row">{{ $r['size']??'—' }}</th><td>{{ $r['label']??'' }}</td><td>{{ $r['value']??'' }}</td></tr>
+@foreach($grid['rows'] as $label=>$values)
+<tr><th scope="row">{{ $label }}</th>
+@foreach($grid['sizes'] as $size=>$_)<td data-measure="{{ $size }}">{{ $values[$size]??'—' }}</td>@endforeach</tr>
 @endforeach
-</tbody></table>
-@else<p>Measurements pending</p>@endif
+</tbody></table></div>
+@empty<p>Measurements pending</p>@endforelse

@@ -15,7 +15,7 @@ final readonly class PendingOrders
 {
     private GuestSecret $secrets;
 
-    // Inject from a separate secret store. There is no default or live binding.
+    // Inject from a separate secret store.
     public function __construct(#[SensitiveParameter] string $copyKey)
     {
         if (hash_equals(Crypt::getKey(), $copyKey)) {
@@ -44,8 +44,9 @@ final readonly class PendingOrders
         #[SensitiveParameter] string $key,
         #[SensitiveParameter] string $request,
         Zone $zone = Zone::Unknown,
+        ?\Closure $beforeCreate = null,
     ): Receipt {
-        return $this->place($channel, $key, $request, $zone, false);
+        return $this->place($channel, $key, $request, $zone, false, $beforeCreate);
     }
 
     public function createConfirmed(
@@ -59,11 +60,14 @@ final readonly class PendingOrders
         return $this->place($channel, $key, $request, $zone, true);
     }
 
-    private function place(Channel $channel, #[SensitiveParameter] string $key, #[SensitiveParameter] string $request, Zone $zone, bool $confirm): Receipt
+    private function place(Channel $channel, #[SensitiveParameter] string $key, #[SensitiveParameter] string $request, Zone $zone, bool $confirm, ?\Closure $beforeCreate = null): Receipt
     {
         abort_if(strlen($request) > 32768, 422);
-        $reference = (new Operation)->run($channel->actor(), 'order.pending', $key, $confirm ? "confirm\0".$request : $request,
-            function (string $op) use ($channel, $request, $zone, $confirm): string {
+        (new Operation)->run($channel->actor(), 'order.pending', $key, $confirm ? "confirm\0".$request : $request,
+            function (string $op) use ($channel, $request, $zone, $confirm, $beforeCreate): string {
+                if ($beforeCreate !== null) {
+                    $beforeCreate();
+                }
                 abort_if($confirm && $zone === Zone::Unknown, 409, 'Agree delivery first');
                 $input = json_decode($request, true, 12);
                 abort_unless(is_array($input) && count($input) === 4 && ($input['agreed'] ?? null) === true
@@ -80,14 +84,7 @@ final readonly class PendingOrders
 
         // Only an encrypted reference is replayed by Operation. Never copy the bearer
         // into its result or let a retry recover a replacement credential.
-        $row = DB::table('orders as o')->join('order_revisions as r', 'r.order_id', 'o.id')
-            ->join('guest_credentials as g', 'g.order_id', 'o.id')
-            ->where('o.reference', $reference)->where('r.revision', 1)->where('g.epoch', 1)
-            ->first(['r.total_min', 'r.total_max', 'r.delivery_agreed', 'g.sealed', 'g.verifier']);
-        abort_unless($row !== null, 403);
-
-        return new Receipt($reference, $row->total_min, $row->total_max, (bool) $row->delivery_agreed,
-            $this->secrets->recover('order:'.$reference.':1', $row->sealed, $row->verifier), $confirm ? 'confirmed' : 'pending');
+        return (new GuestAccess($this->secrets))->receipt($channel, $key, $confirm) ?? abort(403);
     }
 
     /** @param array<string,string> $contact */
@@ -106,7 +103,7 @@ final readonly class PendingOrders
         ]);
         Snapshot::append($id, 1, $op, $quote->terms + $protected, $quote->lines, $quote->fingerprint);
         DB::table('orders')->where('id', $id)->update(['status' => 'pending', 'revision' => 1]);
-        DB::table('guest_credentials')->insert(['order_id' => $id, 'epoch' => 1] + $this->secrets->issue('order:'.$reference.':1'));
+        DB::table('guest_credentials')->insert(['order_id' => $id, 'epoch' => 1, 'restore_epoch' => GuestAccess::restoreEpoch()] + $this->secrets->issue('order:'.$reference.':1'));
         if ($confirm) {
             Lifecycle::confirmNew($channel, $op, $reference);
         } else {

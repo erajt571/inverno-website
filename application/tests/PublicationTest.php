@@ -95,7 +95,9 @@ final class PublicationTest extends OwnerTestCase
         $this->get(self::SHOP.'/shop?q[]=a')->assertStatus(400)->assertHeader('Cache-Control', 'no-store, private');
         $this->get(self::ORIGIN.'/shop')->assertNotFound();
         $this->visit('/preview/1')->assertUnauthorized();
-        $this->get(self::SHOP.'/checkout')->assertNotFound();
+        $this->get(self::SHOP.'/checkout')->assertOk()->assertSee('Checkout is')
+            ->assertHeader('Cache-Control', 'no-store, private')->assertHeader('X-Robots-Tag', 'noindex, nofollow');
+        $this->get(self::SHOP.'/sitemap.xml')->assertDontSee('/checkout')->assertDontSee('/order')->assertDontSee('/receipt');
     }
 
     public function test_unauthorized_csrf_and_unsafe_photos(): void

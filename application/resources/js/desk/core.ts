@@ -150,6 +150,12 @@ export const problems: Record<string, string> = {
     'Prices or delivery terms changed. Review the order again.',
   'Stock shortage or unverified mapping':
     'Stock needs attention. Check the reserved items before packing or dispatch.',
+  'Reservation mismatch':
+    'Stock held does not match this order. Stop and check the reservation history before continuing.',
+  'Reservation revision mismatch':
+    'Stock is held for a different revision. Stop and check the reservation history.',
+  'SKU identity mismatch':
+    'This option no longer matches the order. Stop and check its stock history.',
   'SKU retired':
     'This option is no longer sold. Agree a replacement or cancel.',
   'Insufficient verified stock':
@@ -164,7 +170,16 @@ export const problems: Record<string, string> = {
   'Retry key conflict':
     'This action was already used. Check the saved order before continuing.',
 }
-class Declined extends Error {}
+class Declined extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly resolved: boolean,
+  ) {
+    super(message)
+  }
+}
+export const signIn = ref(false)
 let csrf = document.querySelector<HTMLMetaElement>(
   'meta[name="csrf-token"]',
 )!.content
@@ -214,6 +229,10 @@ export async function request<T>(
           } as Record<number, string>
         )[response.status] ||
         'Unable to complete this action.',
+      response.status,
+      [409, 422].includes(response.status) &&
+        typeof json.reason === 'string' &&
+        json.reason !== 'Retry key conflict',
     )
   return json
 }
@@ -222,7 +241,39 @@ export function warn(message: string) {
   void nextTick(() => document.getElementById('deskError')?.focus())
 }
 let retry: (() => void) | undefined
-export function retryLast() {
+export function hold(action: () => void, message: string, auth = false) {
+  locked.value = true
+  signIn.value = auth
+  retry = action
+  warn(message)
+}
+export async function retryLast() {
+  if (busy.value) return
+  if (signIn.value) {
+    busy.value = true
+    try {
+      // Bootstrap the current session without navigating away from the frozen request.
+      const page = await fetch('/sign-in', {
+        cache: 'no-store',
+        redirect: 'error',
+      })
+      if (!page.ok) throw new Error()
+      const meta = new DOMParser()
+        .parseFromString(await page.text(), 'text/html')
+        .querySelector<HTMLMetaElement>('meta[name="csrf-token"]')
+      if (!meta?.content) throw new Error()
+      document.querySelector<HTMLMetaElement>(
+        'meta[name="csrf-token"]',
+      )!.content = meta.content
+      await verify()
+      signIn.value = false
+    } catch {
+      warn('Couldn’t verify your passkey. Keep this page open and try again.')
+      return
+    } finally {
+      busy.value = false
+    }
+  }
   retry?.()
 }
 export async function run<T>(
@@ -239,15 +290,24 @@ export async function run<T>(
     result = await work()
   } catch (e) {
     busy.value = false
-    locked.value = write && !(e instanceof Declined)
-    retry = locked.value ? () => void run(work, done, write) : undefined
-    warn(
-      e instanceof Declined
-        ? e.message
-        : locked.value
-          ? 'No clear response. Retry this exact action to check the result before making other changes.'
+    // A middleware refusal cannot settle an earlier ambiguous write.
+    const declined = e instanceof Declined && e.resolved
+    if (write && !declined) {
+      hold(
+        () => void run(work, done, true),
+        (e instanceof Declined ? e.message + ' ' : '') +
+          'No clear response. Retry this exact action before making other changes.',
+        e instanceof Declined && [401, 403, 419].includes(e.status),
+      )
+    } else {
+      locked.value = false
+      retry = undefined
+      warn(
+        e instanceof Declined
+          ? e.message
           : 'Couldn’t connect. Check your connection and try again.',
-    )
+      )
+    }
     return
   }
   busy.value = locked.value = false
@@ -260,6 +320,7 @@ export function save<T>(
   done: (result: T) => void,
   zone?: string,
 ) {
+  if (locked.value) return
   const operation = key(),
     snapshot = JSON.parse(JSON.stringify(data))
   return run(() => request<T>(task, snapshot, operation, zone), done, true)

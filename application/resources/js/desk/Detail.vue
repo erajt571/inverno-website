@@ -98,8 +98,21 @@ const booking = [
     </div>
     <strong class="pill">{{ o.status }}</strong>
   </div>
+  <a v-if="editable" class="jump" href="#nextAction"
+    >{{
+      conflicts.length
+        ? 'Check stock'
+        : o.status === 'pending'
+          ? 'Review confirmation'
+          : o.status === 'confirmed'
+            ? 'Check packing'
+            : 'Review handover'
+    }}
+    ↓</a
+  >
   <p v-if="o.possible_duplicate" class="risk">
-    Possible repeat order. Check the mobile and pieces before confirming.
+    Another pending order has the same mobile and pieces. Check before
+    confirming.
   </p>
   <div class="columns">
     <div>
@@ -113,7 +126,11 @@ const booking = [
         }}</a>
         <p class="private">{{ address }}</p>
         <p class="private" v-if="o.contact.note">{{ o.contact.note }}</p>
-        <Summary :lines="o.lines" :terms="o.terms" />
+        <Summary
+          :lines="o.lines"
+          :terms="o.terms"
+          :cancelled="o.status === 'cancelled'"
+        />
         <details>
           <summary>Reference &amp; sharing</summary>
           <p class="private">{{ o.reference }}</p>
@@ -124,6 +141,9 @@ const booking = [
                   '\n' +
                   pieces +
                   '\n' +
+                  (o.status === 'cancelled'
+                    ? 'Cancelled · No payment due. Previous '
+                    : '') +
                   (o.terms.delivery_agreed ? 'Total ' : 'Estimate ') +
                   range(o.terms.total_min, o.terms.total_max),
               )
@@ -152,7 +172,12 @@ const booking = [
       </section>
     </div>
     <div>
-      <section class="card next" @input="dirty = true">
+      <section
+        class="card next"
+        id="nextAction"
+        tabindex="-1"
+        @input="dirty = true"
+      >
         <template v-if="editable">
           <div class="risk" v-if="conflicts.length">
             <strong>Check stock before continuing</strong>

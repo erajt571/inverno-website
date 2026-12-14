@@ -355,10 +355,13 @@ function product(root: HTMLElement) {
       b.hidden = b.dataset.option !== colour
       b.setAttribute('aria-pressed', 'false')
     })
-    purchase?.(colour)
     elements(root, '[data-measure]').forEach((r) =>
       r.classList.remove('selected'),
     )
+    const choices = options.filter((b) => !b.hidden)
+    if (choices.length === 1 && choices[0].matches(':enabled'))
+      choices[0].click()
+    else purchase?.(colour)
     shades.forEach((b) =>
       b.setAttribute('aria-current', String(b.dataset.shade === colour)),
     )
@@ -405,7 +408,11 @@ function product(root: HTMLElement) {
       )
     }
   root.onkeydown = (e) => {
-    if ((e.target as Element).closest('input,select,.compare')) return
+    if (
+      !(e.target as Element).closest('.imagePlate, .frameStrip, .gbar') ||
+      (e.target as Element).closest('.compare')
+    )
+      return
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault()
       frame(current + (e.key === 'ArrowRight' ? 1 : -1))

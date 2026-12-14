@@ -126,6 +126,7 @@ function submit(action: string) {
 <template>
   <small>{{ order ? 'Before dispatch' : 'Instagram' }}</small>
   <h1>{{ order ? 'Edit order' : 'New order' }}</h1>
+  <a class="jump" href="#pieces">Choose pieces &amp; review ↓</a>
   <form class="columns" @submit.prevent="review" autocomplete="off">
     <div @input="revise">
       <section class="card">
@@ -176,7 +177,7 @@ function submit(action: string) {
         </details>
       </section>
       <section class="card">
-        <h2>Pieces</h2>
+        <h2 id="pieces" tabindex="-1">Pieces</h2>
         <div v-for="(item, i) in items" class="pieceEdit" :key="item.sku">
           <span
             >{{ option(item.sku).name
@@ -216,12 +217,16 @@ function submit(action: string) {
               :disabled="!c.balance?.available"
             >
               {{ c.name }} · {{ variant(c) }} ·
-              {{ c.balance?.available ?? 'Unknown' }} left
+              {{
+                c.balance
+                  ? c.balance.available + ' available'
+                  : 'Count unverified'
+              }}
             </option>
           </select></label
         >
         <p v-if="!options.length">
-          No other matching options. Check the catalogue and stock.
+          No other matching options. Clear your search or check inventory.
         </p>
         <button class="primary full">Review order</button>
       </section>

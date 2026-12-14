@@ -48,6 +48,7 @@ final class GuestRequest
             self::limit($scope, (string) $request->ip(), $sensitive ? 20 : 60);
             self::limit($scope, $proof, $sensitive ? 6 : 30);
         }
+        $request->attributes->set('expires', (int) explode(':', $visit)[0]);
         $request->attributes->set('csrf', $csrf);
         $request->attributes->set('channel', Channel::website(hex2bin(substr($proof, 0, 64))));
         $request->attributes->set('operation', hex2bin(substr($proof, 64)));

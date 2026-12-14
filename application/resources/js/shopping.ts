@@ -75,7 +75,7 @@ export function shopping(root: HTMLElement, open: (name: string) => void) {
           ? 'All available pieces in bag'
           : 'Add to bag'
         : root.querySelector('[data-option]:not([hidden]):enabled')
-          ? 'Choose a size'
+          ? 'Choose an option'
           : 'Unavailable'
       if (selected)
         status.textContent =
@@ -177,7 +177,7 @@ export async function panel(
         'p',
         isBag
           ? 'Saved on this browser. Stock is checked again at checkout.'
-          : 'Kept on this browser. Choose a piece to see its sizes.',
+          : 'Kept on this browser. Choose a piece to see its options.',
         'note',
       ),
     )
@@ -185,6 +185,15 @@ export async function panel(
       valid = true
     const controls: HTMLElement[] = []
     function edit(i: number, action: string, sku?: number, quantity?: number) {
+      if (
+        isBag &&
+        JSON.stringify(items) !==
+          JSON.stringify(bag().map(({ sku, quantity }) => ({ sku, quantity })))
+      ) {
+        feedback.textContent =
+          'Your bag changed in another tab. Reopen it to review.'
+        return
+      }
       const before = structuredClone(items)
       const prior = favourites.slice()
       if (sku && quantity) {
@@ -231,10 +240,7 @@ export async function panel(
         const count = isBag ? item.quantity : 1
         if (isBag) {
           const select = node('select')
-          select.setAttribute(
-            'aria-label',
-            'Change size or colour for ' + title,
-          )
+          select.setAttribute('aria-label', 'Choose option for ' + title)
           piece.variants.forEach((v: Variant) => {
             const option = node(
               'option',
@@ -289,7 +295,7 @@ export async function panel(
                 piece.variants.some(
                   (v) => v.colour === variant.colour && v.limit,
                 )
-                  ? 'Choose size ↗'
+                  ? 'View piece ↗'
                   : 'Unavailable',
               ]
                 .filter(Boolean)

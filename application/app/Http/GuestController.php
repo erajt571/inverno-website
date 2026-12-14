@@ -12,6 +12,7 @@ use App\Orders\GuestAccess;
 use App\Orders\PendingOrders;
 use App\Orders\Requote;
 use DomainException;
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -63,10 +64,12 @@ final class GuestController
         // No new attempt on reload, even if the old link has been revoked or the shop is closed.
         if ($this->committed($request)) {
             try {
-                $access = new GuestAccess(new GuestSecret(Checkout::key() ?? abort(503)));
+                $access = new GuestAccess(new GuestSecret(Checkout::key() ?? abort(403)));
                 $receipt = $access->receipt($request->attributes->get('channel'), $request->attributes->get('operation')) ?? abort(403);
 
                 return $this->page($request, 'receipt', compact('receipt'));
+            } catch (DecryptException|DomainException) {
+                return $this->page($request, 'withdrawn', status: 403);
             } catch (HttpException $e) {
                 if ($e->getStatusCode() !== 403) {
                     throw $e;
@@ -77,6 +80,9 @@ final class GuestController
         }
         if ($request->routeIs('guest.receipt')) {
             return $this->page($request, 'missing', status: 404);
+        }
+        if ($request->attributes->get('expires') <= now()->timestamp + 300) {
+            return $this->page($request, 'expiring', status: 419);
         }
         if (! Checkout::open()) {
             return $this->page($request, 'closed');
@@ -94,7 +100,7 @@ final class GuestController
     {
         abort_unless($this->committed($request), 409);
 
-        return redirect('/checkout', 303)->withCookie(GuestRequest::restart());
+        return ($request->isJson() ? response()->noContent() : redirect('/checkout', 303))->withCookie(GuestRequest::restart());
     }
 
     /** @param array<mixed> $items
@@ -111,9 +117,24 @@ final class GuestController
         return $this->page($request, 'checkout', compact('quote', 'items', 'contact', 'notice'));
     }
 
+    public function check(Request $request): Response
+    {
+        abort_unless($request->isJson(), 422);
+        if ($this->committed($request)) {
+            return response()->json(['committed' => true], 409);
+        }
+        if ($request->attributes->get('expires') <= now()->timestamp + 300) {
+            return response()->json(['expiring' => true], 419);
+        }
+
+        return Checkout::open() ? response()->noContent() : response()->json(['paused' => true], 503);
+    }
+
     public function quote(Request $request): JsonResponse
     {
-        abort_unless(Checkout::open(), 503);
+        if (! Checkout::open()) {
+            return response()->json(['paused' => true], 503);
+        }
         $items = $request->json('items');
         abort_unless($request->isJson() && is_array($items), 422);
         $quote = (new PendingOrders(Checkout::key() ?? abort(503)))->quote($request->attributes->get('channel'), $items, Checkout::zone($request->json()->all()));
@@ -137,24 +158,54 @@ final class GuestController
         }
         abort_unless(is_array($contact), 422);
         try {
-            (new PendingOrders(Checkout::key() ?? abort(503)))->submit($request->attributes->get('channel'),
-                $request->attributes->get('operation'), $bytes, Checkout::zone($contact), fn () => abort_unless(Checkout::open(), 503));
+            $copy = Checkout::key();
+            if ($copy === null && $this->committed($request)) {
+                return $this->withdrawn($request);
+            }
+            (new PendingOrders($copy ?? abort(503)))->submit($request->attributes->get('channel'),
+                $request->attributes->get('operation'), $bytes, Checkout::zone($contact), function () use ($request) {
+                    // Only invoked after the operation lock, never for a committed replay.
+                    abort_unless(Checkout::open(), 503, 'Checkout paused');
+                    abort_if($request->attributes->get('expires') <= now()->timestamp + 300, 419, 'Proof expiring');
+                });
         } catch (Requote $e) {
             return $json ? response()->json(['quote' => $e->current], 409) :
                 $this->review($request, $items, $contact, 'The quotation changed. Please review it and agree again.');
+        } catch (DecryptException) {
+            if ($this->committed($request)) {
+                return $this->withdrawn($request);
+            }
+            abort(503);
         } catch (DomainException) {
             return $json ? response()->json(['conflict' => true], 409) : redirect('/receipt', 303);
         } catch (HttpException $e) {
+            if ($e->getStatusCode() === 403 && $this->committed($request)) {
+                return $this->withdrawn($request);
+            }
+            if ($e->getMessage() === 'Checkout paused') {
+                return $json ? response()->json(['paused' => true], 503) : $this->page($request, 'closed', status: 503);
+            }
+            if ($e->getMessage() === 'Proof expiring') {
+                return $json ? response()->json(['expiring' => true], 419) : $this->page($request, 'expiring', status: 419);
+            }
             if ($e->getStatusCode() === 409) {
                 return $json ? response()->json(['unavailable' => true], 409) : $this->page($request, 'unavailable', status: 409);
             }
             if (! $json && $e->getStatusCode() === 422) {
                 return $this->review($request, $items, $contact, 'Check your delivery details and Bangladesh mobile number.');
             }
+            if ($json && $e->getStatusCode() === 422) {
+                return response()->json(['invalid' => true], 422);
+            }
             throw $e;
         }
 
         return $json ? response()->noContent() : redirect('/receipt', 303);
+    }
+
+    private function withdrawn(Request $request): Response
+    {
+        return $request->isJson() ? response()->json(['withdrawn' => true], 403) : $this->page($request, 'withdrawn', status: 403);
     }
 
     public function entry(Request $request): Response
@@ -189,6 +240,8 @@ final class GuestController
     {
         try {
             $data = GuestAccess::status((string) $request->cookie(GuestRequest::STATUS));
+        } catch (DecryptException) {
+            return $this->page($request, 'entry', ['invalid' => true], 403);
         } catch (HttpException $e) {
             if ($e->getStatusCode() !== 403) {
                 throw $e;

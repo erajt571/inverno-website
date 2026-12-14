@@ -1,0 +1,32 @@
+# P3F · Integrated commerce exit review
+
+Review the changes since `ed449462ced001cd628a8d50f499d2f4c8c713af` on draft PR #8. Use the isolated setup in [P3E](p3e-review.md) and the checkout restrictions in [P3D](p3d-review.md). This checkpoint keeps Edition II, existing public stock visibility, the 58 decisions and all later gates.
+
+## Reproduction and recovery
+
+On the reviewed head, a loopback browser dropped the response after a real direct confirmation. A simulated 429 on retry unlocked the form. Another submit committed a second confirmed order. In a two-row pack, replacing one successful acknowledgement with a 503 sent that row to preview and produced a stale-order error. The guest form also unlocked after a lost response and 429. A second tab recovered the receipt. No duplicate guest order was observed. Auth variants were initially source-derived risks.
+
+- Studio keeps each operation and its payload in memory. Retry a lost acknowledgement on the same screen. If asked, reassert the passkey. The batch retries only unresolved saves with their original row commands. Successful rows remain saved. A known stock conflict still needs review. If the tab was closed, check the durable order, inventory or link history before starting another action. Never repeat physical handover to resolve a browser error.
+- A guest checks the same browser proof before submitting. The last five minutes of its one-day lifetime are reserved for recovery. A committed receipt still takes precedence. A paused response from the locked new-order gate is definitive. Generic service failures remain uncertain. Check the receipt, saved link or contact Inverno before starting again after expiry. No retry payload or private link goes into browser storage. The outstanding bag UUID has no authority. Editing the bag detaches its contents from a prior receipt. An old receipt can clear only matching selections.
+- A change of address or delivery zone uses the current fee, wording and policy version together. Unchanged delivery keeps its previous terms. Resolve estimates by selecting the agreed inside or outside zone and reviewing the proposal. No custom charges. Receipt totals are historical. Current status follows amendments. A free predispatch cancellation shows no payment due in the existing no-receipts path. The original duplicate flag remains a creation fact. Studio computes a current warning for two distinct pending orders within 24 hours with the same normalized mobile and basket.
+- Direct SQL on the reviewed head changed an edition price and a SKU combination in a rolled-back fixture transaction. A wrong key left partial migration 012 DDL. These are operational integrity findings. No application authorization bypass was demonstrated.
+
+## Offline upgrade
+
+Keep writes stopped. Verify the backup and exact keys before migration. Use the pinned MariaDB version, SQL mode and trigger privileges. Migration 012 checks current sealed contact data and the phone index before its first schema change. It freezes the name digest algorithm and compares existing definitions with the pinned schema. New table creation includes keys and constraints in one statement per table. Retry the same migration after correcting a key or recovering from interruption. It accepts completed steps, repairs the earlier missing link check or missing immutable triggers and fills missing name digests. It rejects unexpected definitions and conflicting indexes.
+
+For an unrecognized legacy fragment, including an incomplete foreign key, leave the database offline. Preserve the failed instance, restore the verified pre-upgrade backup into isolation, compare sealed history, operations and keys, then run the corrected migrations there. Reconcile any intervening writes before a separately approved cutover. Never drop history, disable the guards or mark an incomplete migration as applied. A database that already recorded 012 will skip it. Audit that schema and derived indexes separately. Migration 013 seals edition content and media membership and protects stable SKU identities. Draft proposals, new publication, retirement and prior fulfillment remain possible. Keep the downgrade refusals.
+
+## Focused verification
+
+Use an empty disposable SQL instance for the [pinned runner](checks.md). It runs the empty-history and populated-upgrade groups before the complementary suite. The catalogue import tests use transaction rollback. A separate MariaDB session attempts a real reservation update during a locking balance read, then verifies the update is possible after release.
+
+For browser evidence use a separate clean fixture following P3E, naming its loopback check container `fweb`. After the synthetic commerce catalogue, run `php tests/options.php` once with the same test keys. Use `node application/tests/studioCommerce.mjs exit` from the checkout. This resets the synthetic owner, exercises optional dimensions with and without scripting, injects response loss and middleware refusals, verifies exact retries and saves masked local evidence. Run on a fresh fixture. Keep captures and all test keys outside Git.
+
+Eight targeted temporary negative controls exercised the reservation lock, incorrect ownership, per-proof limiter, pending-only duplicate check, current status revision, pending edit availability, SKU recheck and expected link epoch. The original campaign was not repeated.
+
+## Unresolved gates
+
+Before staging or real data, qualify the host, database grants and partial-DDL restore procedure. Design and test a versioned index key with controlled reindexing of derived lookups without rewriting sealed snapshots. Rehearse custody, rotation and restore for both application and guest-copy keys, operation replay, guest reissue and restore epoch invalidation. A failed receipt decryption now gives private recovery guidance. There is no key rotation or host certification in this checkpoint.
+
+Keep C06–08, proxy trust and CGNAT rate budgets, privacy and upstream logs, retention, physical iPhone and Instagram checks, cold LCP, load and field performance, rights, AUD-01, confirmed stock, real delivery coverage, legal terms, channels and cutover open. Public stock policy needs a separate owner decision. P4 retains non-owner writer races before automation, delivery outcomes, financial ledger, settlements, returns, exchanges, refunds, replacements, promotions, allocations, insights, alerts and approved editing. Independent review is next.

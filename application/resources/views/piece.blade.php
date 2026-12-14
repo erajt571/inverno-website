@@ -27,25 +27,28 @@
 <a href="?colour={{ rawurlencode($shade) }}" data-shade="{{ $shade }}" aria-current="{{ $colour===$shade?'true':'false' }}">{{ $shade }}</a>
 @endforeach</div>
 @endif
-<div class="flex"><p class="micro">Size</p>@if($item['chart'])<button class="textAction" data-guide-link hidden>Size guide ↗</button>@endif</div>
+@php($hasSize = count(array_filter(array_column($item['variants'], 'size'), static fn($v) => $v !== null)) > 0)
+<div class="flex"><p class="micro">{{ $hasSize ? 'Size' : 'Option' }}</p>@if($item['chart'])<button class="textAction" data-guide-link hidden>{{ $hasSize ? 'Size guide' : 'Measurements' }} ↗</button>@endif</div>
 <div class="choices">
 @foreach($item['variants'] as $v)
-<button type="button" data-option="{{ $v['colour']??'' }}" data-size="{{ $v['size']??'One size' }}" data-sku="{{ $v['id'] }}" data-limit="{{ $v['limit'] }}" aria-pressed="false" @disabled($v['status']!=='Available')>
-<span class="shadeLabel">{{ $v['colour']??'' }}</span> {{ $v['size']??'One size' }}{{ $v['status']==='Available'?'':' · '.$v['status'] }}
+<button type="button" data-option="{{ $v['colour']??'' }}" data-size="{{ $v['size']??'' }}" data-sku="{{ $v['id'] }}" data-limit="{{ $v['limit'] }}" aria-pressed="false" @disabled($v['status']!=='Available')>
+<span class="shadeLabel">{{ $v['colour']??'' }}</span> {{ $v['size']??($hasSize?'No size':$v['status']) }}{{ $v['status']==='Available'||!$hasSize?'':' · '.$v['status'] }}
 </button>
 @endforeach
 </div>
 @if(!$preview)
 <div class="purchase" hidden>
 <div class="flex"><span class="micro">Quantity</span><div class="stepper"><button data-minus aria-label="Decrease quantity">−</button><output>1</output><button data-plus aria-label="Increase quantity">+</button></div></div>
-<button class="primary" data-add disabled>Choose a size</button>
+<button class="primary" data-add disabled>{{ $hasSize?'Choose a size':'Choose an option' }}</button>
 <div class="flex"><button class="textAction" data-save aria-pressed="false">Save to favourites</button><button class="textAction" data-share>Share ↗</button></div>
 </div>
 <noscript>
 <form action="/checkout" class="plainBuy">
-<label>Combination<select name="sku" required><option value="">Choose a size</option>
+@php($currentOptions = array_filter($item['variants'], static fn($option) => ($option['colour']??null)===$colour))
+<label>Option<select name="sku" required>
+@if(count($item['variants']) > 1)<option value="">Choose an option</option>@endif
 @foreach($item['variants'] as $v)
-<option value="{{ $v['id'] }}" @disabled($v['status']!=='Available')>{{ $v['colour']??'' }} {{ $v['size']??'One size' }} · {{ $v['status'] }}</option>
+<option value="{{ $v['id'] }}" @disabled($v['status']!=='Available') @selected($v['status']==='Available' && ($v['colour']??null)===$colour && count($currentOptions)===1)>{{ implode(' · ', array_filter([$v['colour']??null, $v['size']??null, $v['status']], static fn($label) => $label !== null)) }}</option>
 @endforeach
 </select></label><label>Quantity<input type="number" name="quantity" min="1" max="9999" required value="1"></label>
 <button class="primary" @disabled(!$item['available'])>Review at checkout</button>

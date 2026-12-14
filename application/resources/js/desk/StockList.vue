@@ -67,7 +67,7 @@ const groups = computed(() => {
       </div>
       <small class="levels"
         ><span>Option</span><span>Physical</span><span>Reserved</span
-        ><span>Free</span></small
+        ><span>Available</span></small
       >
       <a
         v-for="s in group"
@@ -87,7 +87,7 @@ const groups = computed(() => {
     </section>
   </div>
   <p class="card" v-if="!groups.length">
-    No matching options. Check the filter or save size and colour options in
+    No matching options. Clear the filters or add the pieces you sell in
     Website.
   </p>
 </template>

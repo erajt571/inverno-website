@@ -1,8 +1,14 @@
 <script setup lang="ts">
 import { money, range, variant, type Terms, type Line } from './core'
-defineProps<{ lines: Line[]; terms: Terms; stock?: boolean }>()
+defineProps<{
+  lines: Line[]
+  terms: Terms
+  stock?: boolean
+  cancelled?: boolean
+}>()
 </script>
 <template>
+  <p v-if="cancelled"><strong>No payment due.</strong> Previous agreement</p>
   <div v-for="line in lines" class="strip">
     <span
       >{{ line.name }} × {{ line.quantity
@@ -18,8 +24,9 @@ defineProps<{ lines: Line[]; terms: Terms; stock?: boolean }>()
     <span>{{ range(terms.fee_min, terms.fee_max) }}</span>
   </div>
   <div class="split total">
-    {{ terms.delivery_agreed ? 'Total' : 'Estimate' }}
+    {{ cancelled ? 'Previous ' : ''
+    }}{{ terms.delivery_agreed ? 'Total' : 'Estimate' }}
     <span>{{ range(terms.total_min, terms.total_max) }}</span>
   </div>
-  <p>{{ terms.terms }}</p>
+  <p v-if="!cancelled">{{ terms.terms }}</p>
 </template>

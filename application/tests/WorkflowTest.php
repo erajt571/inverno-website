@@ -8,6 +8,7 @@ use App\Inventory\Balance;
 use App\Inventory\Inventory;
 use App\Models\User;
 use App\Orders\Lifecycle;
+use App\Orders\StudioRead;
 use App\Orders\Zone;
 use DomainException;
 use Illuminate\Database\Events\QueryExecuted;
@@ -285,7 +286,7 @@ final class WorkflowTest extends OrderTestCase
         $order = $this->order($ref);
         $history = DB::table('order_revisions')->where('order_id', $order->id)->orderBy('revision')->get();
         self::assertSame([131000, 128000, 448000], $history->pluck('total_max')->all());
-        self::assertSame([1, 1, 1], $history->pluck('policy_version')->all());
+        self::assertSame([1, 2, 2], $history->pluck('policy_version')->all());
         self::assertSame([119000, 160000], DB::table('order_lines')->where('revision_id', $history[2]->id)->orderBy('id')->pluck('unit_price')->all());
         $this->items[0]['quantity'] = 1;
         $this->runCommand($this->edit($ref));
@@ -418,5 +419,122 @@ final class WorkflowTest extends OrderTestCase
         }
         self::assertEquals($order, $this->order($ref));
         self::assertSame(1, DB::table('order_lines')->where('revision_id', $revision->id)->count());
+    }
+
+    public function test_policy_and_fee_move_together_only_on_recalculation(): void
+    {
+        $ref = $this->pending();
+        $policy = DB::table('order_policy');
+        $policy->update(['version' => 2, 'terms' => 'Second policy', 'outside' => 15000]);
+        $this->publish($this->product, 140000);
+        $this->runCommand($this->edit($ref));
+        $move = ['zone' => 'outside'];
+        $stale = $this->edit($ref, $move);
+        $policy->update(['version' => 3, 'terms' => 'Third policy']);
+        $this->denied(409, fn () => $this->runCommand($stale));
+        $this->runCommand($this->edit($ref, $move));
+        $rows = DB::table('order_revisions')->where('order_id', $this->order($ref)->id)->orderBy('revision')->get();
+        self::assertSame([1, 1, 3], $rows->pluck('policy_version')->all());
+        self::assertSame(['Fixture policy', 'Fixture policy', 'Third policy'], $rows->pluck('terms')->all());
+        self::assertSame([127000, 127000, 134000], $rows->pluck('total_max')->all());
+    }
+
+    public function test_current_duplicate_after_edits_and_status_changes(): void
+    {
+        $read = new StudioRead;
+        $flag = fn ($ref) => (bool) $read->page(['screen' => 'order', 'id' => $this->order($ref)->id])['order']->possible_duplicate;
+        $a = $this->pending();
+        self::assertFalse($flag($a));
+        $b = $this->pending();
+        self::assertTrue($flag($a));
+        self::assertTrue($flag($b));
+        $this->runCommand($this->edit($b, ['items' => [['sku' => $this->sku, 'quantity' => 2]]]));
+        self::assertFalse($flag($a));
+        self::assertFalse($flag($b));
+        $this->runCommand($this->edit($b));
+        self::assertTrue($flag($b));
+        DB::statement('SET timestamp = UNIX_TIMESTAMP() + 86402');
+        try {
+            self::assertFalse($flag($a));
+        } finally {
+            DB::statement('SET timestamp = DEFAULT');
+        }
+        $this->runCommand($this->command($a, 'confirm'));
+        self::assertFalse($flag($a));
+        self::assertFalse($flag($b));
+        $this->runCommand($this->command($b, 'cancel'));
+        $c = $this->pending();
+        self::assertSame(0, $this->order($c)->possible_duplicate);
+        self::assertFalse($flag($c));
+    }
+
+    public function test_pending_edit_rechecks_even_retained_units(): void
+    {
+        $ref = $this->pending();
+        $edit = $this->edit($ref);
+        $this->countStock(0);
+        $this->denied(409, fn () => $this->runCommand($edit));
+        self::assertSame(1, $this->order($ref)->revision);
+        $this->assertBalance(0, 0);
+    }
+
+    public function test_stray_or_wrong_hold_stops_the_entire_transition(): void
+    {
+        $ref = $this->pending();
+        $id = $this->order($ref)->id;
+        $holds = DB::table('reservations')->where('order_id', $id);
+        $holds->insert(['sku_id' => $this->sku, 'order_id' => $id, 'revision' => 1, 'quantity' => 1]);
+        foreach (['pending', 'confirmed'] as $stage) {
+            $before = $this->order($ref);
+            $events = DB::table('order_events')->count();
+            $operations = DB::table('operations')->count();
+            $this->denied(409, fn () => $this->runCommand($this->command($ref, 'cancel')));
+            self::assertEquals($before, $this->order($ref));
+            self::assertSame($events, DB::table('order_events')->count());
+            self::assertSame($operations, DB::table('operations')->count());
+            $this->assertBalance(3, $stage === 'pending' ? 1 : 2);
+            if ($stage === 'pending') {
+                $holds->delete();
+                $this->runCommand($this->command($ref, 'confirm'));
+                $holds->update(['quantity' => 2]);
+            }
+        }
+        $holds->update(['quantity' => 1]);
+    }
+
+    public function test_reservation_read_independently_excludes_a_concurrent_writer(): void
+    {
+        $id = $this->order($this->packed())->id;
+        $peer = DB::build(config('database.connections.mariadb'));
+        $peer->statement('SET innodb_lock_wait_timeout = 1');
+        $hold = $peer->table('reservations')->where(['sku_id' => $this->sku, 'order_id' => $id]);
+        DB::transaction(function () use ($hold) {
+            Inventory::balances([$this->sku], lock: true);
+            try {
+                $hold->update(['quantity' => 2]);
+                self::fail('Concurrent reservation change was accepted');
+            } catch (QueryException $e) {
+                self::assertSame(1205, $e->errorInfo[1]);
+            }
+        });
+        $peer->beginTransaction();
+        try {
+            self::assertSame(1, $hold->update(['quantity' => 2]));
+        } finally {
+            $peer->rollBack();
+        }
+    }
+
+    public function test_confirmation_rechecks_legacy_line_identity_before_change(): void
+    {
+        DB::unprepared("CREATE TRIGGER corrupt_identity BEFORE INSERT ON order_lines FOR EACH ROW PRECEDES lines_open SET NEW.size='S'");
+        try {
+            $ref = $this->pending();
+        } finally {
+            DB::unprepared('DROP TRIGGER corrupt_identity');
+        }
+        $this->denied(409, fn () => $this->runCommand($this->command($ref, 'confirm')));
+        self::assertSame('pending', $this->order($ref)->status);
+        $this->assertBalance(3, 0);
     }
 }

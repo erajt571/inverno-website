@@ -27,6 +27,9 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->respond(function (Response $response): Response {
             $status = $response->getStatusCode();
+            if (request()->routeIs('guest.place', 'guest.next', 'guest.redeem') && ! request()->isJson()) {
+                return Surface::protect(response()->view('guest', ['screen' => 'recovery', 'csrf' => '', 'assets' => []], $status));
+            }
             $safe = response()->json([
                 'message' => $status >= 500 ? 'Service unavailable.' : 'Request declined.',
             ], $status);

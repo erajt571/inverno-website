@@ -15,6 +15,7 @@ import {
   error,
   notice,
   retryLast,
+  signIn,
   request,
   warn,
   type Row,
@@ -142,6 +143,10 @@ function follow(e: MouseEvent) {
   )
     return
   e.preventDefault()
+  if (a.hash && a.pathname === location.pathname) {
+    document.getElementById(a.hash.slice(1))?.focus()
+    return
+  }
   if (screen.value === 'stock')
     stockList.value = location.pathname + location.search
   if (a.pathname === '/orders' && !a.closest('header') && !a.closest('.save'))
@@ -202,7 +207,7 @@ onMounted(() => {
         <div v-if="error" role="alert" tabindex="-1" id="deskError">
           {{ error }}
           <button v-if="locked" @click="retryLast" :disabled="busy">
-            Retry safely
+            {{ signIn ? 'Sign in & retry safely' : 'Retry safely' }}
           </button>
           <a v-else-if="error.includes('Sign in')" href="/sign-in">Sign in</a>
           <button v-else @click="refresh">Refresh</button>

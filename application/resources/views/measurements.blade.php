@@ -1,8 +1,8 @@
 @forelse($chart as $part=>$grid)
-<div class="compare" tabindex="0" role="region" aria-label="Compare {{ $part }} sizes">
+<div class="compare" tabindex="0" role="region" aria-label="{{ $part }} measurements">
 <table><caption>{{ $part ? $part.' · ' : '' }}{{ ucfirst($item['basis']??'Draft') }} measurements · inches</caption>
-<thead><tr><th scope="col">Size</th>
-@foreach($grid['sizes'] as $size=>$_)<th scope="col" data-measure="{{ $size }}">{{ $size }}</th>@endforeach
+<thead><tr><th scope="col">Measure</th>
+@foreach($grid['sizes'] as $size=>$_)<th scope="col" data-measure="{{ $size }}">{{ $size === '' ? 'Inches' : $size }}</th>@endforeach
 </tr></thead>
 <tbody>
 @foreach($grid['rows'] as $label=>$values)

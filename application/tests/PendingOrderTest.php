@@ -90,9 +90,14 @@ final class PendingOrderTest extends OrderTestCase
         $mapping->update(['independent' => false]);
         $this->denied(409, $submit);
         $mapping->update(['independent' => true]);
-        DB::table('skus')->where('id', $this->sku)->update(['combination' => Piece::combination('S', 'Wine', 'single')]);
-        $this->denied(409, $submit);
-        DB::table('skus')->where('id', $this->sku)->update(['combination' => Piece::combination('M', 'Wine', 'single')]);
+        // Publish a mismatched legacy combination without changing the stable SKU.
+        $draft = DB::table('products')->find($this->product)->draft;
+        $invalid = json_decode($draft, true, flags: JSON_THROW_ON_ERROR);
+        $invalid['variants'][0]['size'] = 'S';
+        DB::table('products')->where('id', $this->product)->update(['draft' => json_encode($invalid, JSON_THROW_ON_ERROR)]);
+        $this->publish($this->product, 119000);
+        $this->denied(409, fn () => $this->orders->quote($this->web, $this->items));
+        DB::table('products')->where('id', $this->product)->update(['draft' => $draft]);
         $this->publish($this->product, 119000, retire: true);
         $this->denied(409, $submit);
         DB::table('products')->where('id', $this->product)->update(['published' => null, 'archived' => true]);
@@ -337,5 +342,30 @@ final class PendingOrderTest extends OrderTestCase
     {
         $this->expectException(InvalidArgumentException::class);
         new PendingOrders(Crypt::getKey());
+    }
+
+    public function test_edition_and_sku_identity_are_protected_while_drafts_remain_editable(): void
+    {
+        $edition = DB::table('editions')->where('id', DB::table('products')->find($this->product)->published);
+        $sku = DB::table('skus')->where('id', $this->sku);
+        $other = $this->piece(123000, 4);
+        $this->publish($this->product, 129000);
+        foreach ([
+            fn () => $edition->update(['price' => 1]),
+            fn () => $edition->update(['content' => '{}']),
+            fn () => $edition->delete(),
+            fn () => $sku->update(['combination' => Piece::combination('S', 'Wine', 'single')]),
+            fn () => $sku->update(['product_id' => DB::table('skus')->find($other)->product_id]),
+            fn () => $sku->delete(),
+        ] as $write) {
+            try {
+                $write();
+                self::fail('History changed');
+            } catch (QueryException $e) {
+                self::assertSame('45000', $e->errorInfo[0]);
+            }
+        }
+        self::assertSame(1, $sku->update(['proposed' => 12]));
+        self::assertSame(119000, $edition->value('price'));
     }
 }

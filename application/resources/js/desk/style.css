@@ -216,7 +216,7 @@
 }
 .desk .levels {
   display: grid;
-  grid-template-columns: 1.4fr 1fr 1fr 0.85fr;
+  grid-template-columns: 1.4fr 1fr 1fr 1fr;
   text-align: right;
   gap: 3px;
   align-items: center;
@@ -340,5 +340,22 @@
   }
   .desk .orderRow .strip > span:first-child {
     min-width: 116px;
+  }
+}
+.desk .jump {
+  display: none;
+}
+.desk :is(#pieces, #nextAction, #review, #deskError) {
+  scroll-margin-block: 6rem;
+}
+.desk :is(a.levels, summary, .orderRow label) {
+  min-height: 44px;
+}
+@media (max-width: 760px) {
+  .desk .jump {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    text-decoration: underline;
   }
 }

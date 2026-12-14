@@ -22,7 +22,7 @@
 @if($screen==='checkout')
 <span class="eyebrow">Inverno Apparels &nbsp; / &nbsp; Guest checkout</span>
 <h1>Delivery <i>details.</i></h1>
-@if(!isset($quote))<noscript>Choose a size and quantity on the <a class="link" href="/shop">product page</a> to continue without JavaScript.</noscript>@endif
+@if(!isset($quote))<noscript>Choose your piece and quantity on the <a class="link" href="/shop">product page</a> to continue without JavaScript.</noscript>@endif
 <form id="checkout" method="post" action="/checkout" @if(!isset($quote)) hidden @endif>
 <input type="hidden" name="_token" value="{{ $csrf }}">
 @if(!isset($quote))<a class="quickTotal" href="#review" hidden></a>@endif
@@ -55,18 +55,19 @@
 </div>
 <p class="warning" role="alert" id="message">{{ $notice??'' }}</p>
 <button type="button" id="retry" class="link" hidden>Try again</button>
+<a class="link" id="checkReceipt" href="/receipt" target="_blank" rel="noopener noreferrer" hidden>Check receipt in a new tab ↗</a>
 <label class="agreement"><input type="checkbox" name="agree" value="yes" required @disabled(!isset($quote))>I agree to the quotation above. My order will be pending until Inverno confirms it.</label>
 <button class="primary" id="place" @disabled(!isset($quote))>Submit order ↗</button>
 <p class="note">Submitting an order doesn’t reserve stock.</p>
 </aside></form>
 @elseif($screen==='receipt')
-<span class="eyebrow">Order received &nbsp; / &nbsp; Pending</span>
+<span class="eyebrow">Order received &nbsp; / &nbsp; Original submission</span>
 <h1>Thank <i>you.</i></h1>
-<p>We’ve received your request. Your order is awaiting confirmation. Stock isn’t reserved yet.</p>
+<p>We’ve received your request. This receipt shows what you submitted. Open your private link for the current order and amount.</p>
 <p class="reference" data-bag="{{ $receipt->bagRevision }}">Reference &nbsp; {{ $receipt->reference }}</p>
-<div class="sumRow total"><span>{{ $receipt->deliveryAgreed?'Total':'Estimated total' }}</span><span>{{ $range($receipt->totalMin,$receipt->totalMax) }}</span></div>
+<div class="sumRow total"><span>{{ $receipt->deliveryAgreed?'Original total':'Original estimate' }}</span><span>{{ $range($receipt->totalMin,$receipt->totalMax) }}</span></div>
 <p class="note">Save your private link now. This browser can recover the receipt for up to one day, or until you start another order.</p>
-@if(!$receipt->deliveryAgreed)<p class="note">We’ll agree the delivery fee with you before confirmation.</p>@endif
+@if(!$receipt->deliveryAgreed)<p class="note">Delivery was estimated at submission.</p>@endif
 <h2>Keep your <i>link.</i></h2>
 <p>Save this private link to check your order on any device. Anyone with it can see the order.</p>
 @php($link = config('app.url').'/order#'.$receipt->reference.'.'.$receipt->privateToken())
@@ -89,11 +90,14 @@
 <p class="reference">Reference &nbsp; {{ $reference }}<br>Mobile &nbsp; ••• {{ $phone }}</p>
 @if($tracking!==null)<p>Tracking number &nbsp; <strong>{{ $tracking }}</strong></p>@endif
 @foreach($lines as $line) @include('order-line') @endforeach
-<div class="sumRow total"><span>{{ $estimated?'Estimated total':'Total' }}</span><span>{{ $range($min,$max) }}</span></div>
+@if($state==='cancelled')<p><strong>No payment due.</strong> No stock is held.</p>@endif
+<div class="sumRow total"><span>{{ $state==='cancelled'?'Previous ':'' }}{{ $estimated?'Estimated total':'Total' }}</span><span>{{ $range($min,$max) }}</span></div>
 <a class="link" href="/order/status">Refresh status ↻</a>
 @else
 <span class="eyebrow">Inverno Apparels</span>
-@if($screen==='closed')<h1>Checkout is <i>closed.</i></h1><p>Your bag stays on this browser. Please contact us for help with your order.</p>
+@if($screen==='recovery')<h1>Check your <i>order.</i></h1><p>We couldn’t verify this request. Please wait a minute, then <a class="link" href="/receipt">check your receipt</a> or use your saved link. Contact us before ordering again.</p>
+@elseif($screen==='expiring')<h1>Checkout is <i>expiring.</i></h1><p>No new order was placed. Wait five minutes, then check your receipt or contact us before restarting checkout.</p>
+@elseif($screen==='closed')<h1>Checkout is <i>closed.</i></h1><p>Your bag stays on this browser. Please contact us for help with your order.</p>
 @elseif($screen==='unavailable')<h1>Check your <i>selection.</i></h1><p>That quantity or combination is unavailable. Please return to the piece and choose again.</p>
 @elseif($screen==='withdrawn')<h1>Order <i>received.</i></h1><p>This private link is no longer available. Please use your latest link or contact us before ordering again.</p>
 @else<h1>Your <i>receipt.</i></h1><p>No receipt is available on this browser. If you’ve already submitted an order, contact us before trying again.</p>@endif

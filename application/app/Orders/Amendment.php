@@ -79,12 +79,16 @@ final readonly class Amendment
         abort_unless(in_array($zone, ['inside', 'outside', 'unknown'], true), 422);
         abort_if($zone === 'unknown' && $order->status !== 'pending', 409, 'Agree delivery first');
         $fees = [$revision->fee_min, $revision->fee_max];
+        $version = $revision->policy_version;
+        $text = $revision->terms;
         if ($zone !== $revision->zone || $moved) {
-            abort_unless($policy !== null, 409, 'Delivery terms unavailable');
+            abort_unless($policy !== null && trim($policy->terms) !== '', 409, 'Delivery terms unavailable');
+            $version = $policy->version;
+            $text = $policy->terms;
             $fees = $zone === 'unknown' ? [$policy->inside, $policy->outside] : [$policy->$zone];
         }
         $terms = [
-            'policy_version' => $revision->policy_version, 'terms' => $revision->terms, 'pricing_version' => $revision->pricing_version,
+            'policy_version' => $version, 'terms' => $text, 'pricing_version' => $revision->pricing_version,
             'zone' => $zone, 'delivery_agreed' => $zone !== 'unknown', 'subtotal' => $subtotal->value,
             'fee_min' => min($fees), 'fee_max' => max($fees),
             'total_min' => $subtotal->plus(new Poisha(min($fees)))->value,

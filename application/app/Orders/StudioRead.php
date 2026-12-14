@@ -14,6 +14,12 @@ use Illuminate\Support\Facades\DB;
 // never persist contacts in Inertia history or include search text in a URL.
 final class StudioRead
 {
+    // The stored flag describes creation only. Compare the current basket on each read.
+    private const DUPLICATE = "o.status = 'pending' AND o.created_at >= UTC_TIMESTAMP(6) - INTERVAL 24 HOUR
+        AND EXISTS (SELECT 1 FROM orders AS other WHERE other.duplicate_key = o.duplicate_key
+            AND other.id <> o.id AND other.status = 'pending'
+            AND other.created_at >= UTC_TIMESTAMP(6) - INTERVAL 24 HOUR) AS possible_duplicate";
+
     /** @param array<string,mixed> $input
      * @return array<string,mixed> */
     public function page(array $input): array
@@ -78,7 +84,7 @@ final class StudioRead
         $page = $filters['page'] ?? 1;
         abort_unless(is_int($page) && $page > 0 && $page < 10000000, 422);
         $rows = $q->orderByDesc('o.id')->offset(($page - 1) * $size)->limit($size + 1)
-            ->select(['o.id', 'o.reference', 'o.status', 'o.revision', 'o.version', 'o.possible_duplicate', 'o.source', 'o.created_at', 'r.total_min', 'r.total_max', 'r.delivery_agreed']);
+            ->select(['o.id', 'o.reference', 'o.status', 'o.revision', 'o.version', 'o.source', 'o.created_at', 'r.total_min', 'r.total_max', 'r.delivery_agreed'])->selectRaw(self::DUPLICATE);
         // Home shows pieces instead of customer details, even on a shared screen.
         if ($home) {
             $rows->selectSub(DB::table('order_lines')->whereColumn('revision_id', 'r.id')->orderBy('id')->select('name')->limit(1), 'piece');
@@ -98,7 +104,7 @@ final class StudioRead
     /** @return array<string,mixed> */
     private function order(int $id): array
     {
-        $order = DB::table('orders')->find($id, ['id', 'reference', 'revision', 'version', 'source', 'status', 'possible_duplicate', 'created_at', 'payment_state']) ?? abort(404);
+        $order = DB::table('orders as o')->select(['id', 'reference', 'revision', 'version', 'source', 'status', 'created_at', 'payment_state'])->selectRaw(self::DUPLICATE)->find($id) ?? abort(404);
         $r = DB::table('order_revisions')->where('order_id', $id)->where('revision', $order->revision)->firstOrFail();
         $order->contact = json_decode(Crypt::decryptString($r->contact), true, flags: JSON_THROW_ON_ERROR);
         $order->terms = array_intersect_key((array) $r, array_flip(['terms', 'zone', 'subtotal', 'delivery_agreed', 'fee_min', 'fee_max', 'total_min', 'total_max']));

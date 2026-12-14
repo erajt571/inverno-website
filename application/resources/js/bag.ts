@@ -76,7 +76,7 @@ export function line(
   parent.append(row)
 }
 export const choice = (v: Variant) =>
-  [v.colour, v.size || 'One size'].filter(Boolean).join(' · ')
+  [v.colour, v.size].filter(Boolean).join(' · ') || 'Single option'
 export function productUrl(url: string, colour: string) {
   return url + (colour ? '?colour=' + encodeURIComponent(colour) : '')
 }

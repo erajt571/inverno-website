@@ -16,6 +16,8 @@ import {
   key,
   problems,
   dirty,
+  locked,
+  hold,
 } from './core'
 import Handover from './Handover.vue'
 const props = defineProps<{ rows: Row[]; stage?: string; compact?: boolean }>()
@@ -104,31 +106,58 @@ function submit() {
         : handover(row.parcel)),
     },
   }))
-  run(
-    () =>
-      request<{ rows: Result[] }>(saving ? 'batch' : 'check', {
-        action: action.value,
-        rows,
-      }),
-    (response) => {
-      let valid = true
-      response.rows.forEach((r, i) => {
-        const row = active[i]
-        row.saved = saving && r.ok
-        row.reason = r.ok
-          ? ''
-          : problems[r.reason || ''] ||
-            (r.code === 503
-              ? 'Retry this row without changing its details.'
-              : 'Order changed. Open it to review.')
-        if (!r.ok) valid = false
-      })
-      validated.value = !saving && valid
-      dirty.value = remaining.value.length > 0
-      document.querySelector<HTMLElement>('#batch')?.focus()
-    },
-    saving,
-  )
+  function send(targets: Choice[], commands: typeof rows) {
+    const operation = key()
+    run(
+      async () => {
+        const result = await request<{ rows: Result[] }>(
+          saving ? 'batch' : 'check',
+          { action: action.value, rows: commands },
+          operation,
+        )
+        if (
+          !Array.isArray(result.rows) ||
+          result.rows.length !== targets.length ||
+          result.rows.some((r) => typeof r?.ok !== 'boolean')
+        )
+          throw new Error()
+        return result.rows
+      },
+      (results) => {
+        const unknown: number[] = []
+        results.forEach((r, i) => {
+          const row = targets[i]
+          row.saved = saving && r.ok
+          const uncertain =
+            saving &&
+            !r.ok &&
+            (![409, 422].includes(r.code || 0) ||
+              r.reason === 'Retry key conflict')
+          if (uncertain) unknown.push(i)
+          row.reason = r.ok
+            ? ''
+            : uncertain
+              ? 'Waiting for confirmation. Keep this page open.'
+              : problems[r.reason || ''] || 'Order changed. Open it to review.'
+        })
+        validated.value = !saving && results.every((r) => r.ok)
+        dirty.value = remaining.value.length > 0
+        if (unknown.length) {
+          hold(
+            () =>
+              send(
+                unknown.map((i) => targets[i]),
+                unknown.map((i) => commands[i]),
+              ),
+            'Check the remaining results with the same details. Saved orders will stay saved.',
+            unknown.some((i) => [401, 403, 419].includes(results[i].code || 0)),
+          )
+        } else document.querySelector<HTMLElement>('#batch')?.focus()
+      },
+      saving,
+    )
+  }
+  send(active, rows)
 }
 </script>
 <template>
@@ -167,13 +196,18 @@ function submit() {
                 when(row.created_at)
               }}</em
               ><em class="risk" v-if="row.possible_duplicate"
-                >Possible repeat · check first</em
+                >Matching pending order · check first</em
               ></span
             >
             <span class="right"
               ><strong class="pill">{{ row.status }}</strong
               ><em
-                >{{ row.delivery_agreed ? '' : 'Est. '
+                >{{
+                  row.status === 'cancelled'
+                    ? 'No payment due · Was '
+                    : row.delivery_agreed
+                      ? ''
+                      : 'Est. '
                 }}{{ range(row.total_min, row.total_max) }}</em
               ></span
             ></a
@@ -190,9 +224,11 @@ function submit() {
       {{ review.filter((r) => r.saved).length }} saved ·
       {{ review.filter((r) => r.reason).length }} need attention.
       {{
-        validated
-          ? 'Final details checked. Each order will be checked again when saved.'
-          : 'Readiness checks stock and stage only. Check each parcel below.'
+        locked
+          ? 'Check the result above before continuing.'
+          : validated
+            ? 'Final details checked. Each order will be checked again when saved.'
+            : 'Readiness checks stock and stage only. Check each parcel below.'
       }}
     </p>
     <div class="batchGrid">
@@ -202,7 +238,7 @@ function submit() {
         >
         <p v-if="row.reason" class="risk">{{ row.reason }}</p>
         <button
-          v-if="row.reason && row.lines.length"
+          v-if="!locked && row.reason && row.lines.length"
           type="button"
           @click="deferRow(row)"
         >
@@ -227,7 +263,7 @@ function submit() {
     </div>
     <div class="save">
       <a :href="returnUrl">Back to list</a>
-      <button v-if="remaining.length" class="primary">
+      <button v-if="!locked && remaining.length" class="primary">
         {{
           validated
             ? (action === 'pack' ? 'Mark packed' : 'Dispatch') +

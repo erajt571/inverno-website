@@ -145,7 +145,7 @@ final class Storefront
         $chart = [];
         foreach ($item['chart'] as $row) {
             $part = $row['part'] ?? '';
-            $size = $row['size'] ?? 'One size';
+            $size = $row['size'] ?? '';
             $label = $row['label'] ?? '';
             $chart[$part]['sizes'][$size] = true;
             $chart[$part]['rows'][$label][$size] = $row['value'] ?? '—';

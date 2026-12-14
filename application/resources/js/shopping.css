@@ -289,3 +289,19 @@ dialog {
     bottom: 10px;
   }
 }
+.productSpread .choices :is(a, button),
+.selection .textAction,
+.guest #retry,
+.guest #checkReceipt {
+  min-height: 44px;
+}
+.productSpread :focus-visible,
+.selection :focus-visible,
+.guest :focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+.productSpread .purchase,
+.guest #review {
+  scroll-margin-top: 64px;
+}

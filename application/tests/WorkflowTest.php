@@ -106,7 +106,7 @@ final class WorkflowTest extends OrderTestCase
         $peer = new Process([PHP_BINARY, __DIR__.'/lifecycle-worker.php']);
         $peer->setInput(json_encode($second, JSON_THROW_ON_ERROR));
         DB::listen(function (QueryExecuted $event) use ($peer) {
-            if ($peer->isStarted() || ! preg_match('/^insert into .(order_events|stock_events). /', $event->sql)) {
+            if ($peer->isStarted() || ! preg_match('/^insert into .(order_events|stock_events|financial_events). /', $event->sql)) {
                 return;
             }
             $peer->start();
@@ -123,6 +123,25 @@ final class WorkflowTest extends OrderTestCase
         $winner();
         self::assertSame(0, $peer->wait());
         self::assertSame($expected, explode(':', $peer->getOutput())[1]);
+    }
+
+    public function test_payment_races_invalidate_both_financial_and_fulfillment_previews(): void
+    {
+        $ref = $this->packed();
+        $payment = fn (int $finance) => $this->command($ref, 'receipt',
+            ['finance' => $finance, 'amount' => 10000, 'verified' => true, 'method' => 'bank']);
+        $this->race(fn () => $this->runCommand($payment(0)), $payment(0));
+        $edit = $this->command($ref, 'edit', ['items' => $this->items, 'zone' => 'outside', 'finance' => 1]);
+        $edit['fingerprint'] = (new Lifecycle)->preview($this->manual, $edit)['proposal']['fingerprint'];
+        $this->race(fn () => $this->runCommand($payment(1)), $edit + ['agreed' => true]);
+        $this->race(fn () => $this->runCommand($payment(2)), $this->command($ref, 'cancel', ['finance' => 2]));
+        $this->race(fn () => $this->runCommand($payment(3)), $this->dispatch($ref) + ['finance' => 3]);
+        $this->assertBalance(3, 1);
+        $this->race(fn () => $this->runCommand($this->dispatch($ref) + ['finance' => 4]), $payment(4));
+        $this->assertBalance(2, 0);
+        $order = $this->order($ref);
+        self::assertSame(87000, DB::table('parcels')->where('order_id', $order->id)->sole()->cod);
+        self::assertSame(4, DB::table('financial_events')->where('order_id', $order->id)->where('kind', 'receipt')->count());
     }
 
     public function test_competing_confirmations_last_unit_and_atomic_direct_instagram_failure(): void

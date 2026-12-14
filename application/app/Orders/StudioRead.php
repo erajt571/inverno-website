@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Orders;
 
 use App\Catalogue\Piece;
+use App\Finance\Ledger;
 use App\Inventory\Inventory;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Crypt;
@@ -30,6 +31,7 @@ final class StudioRead
         return match ($input['screen'] ?? null) {
             'home' => $this->home(),
             'orders' => $this->orders($input),
+            'payments' => $this->refunds($input['page'] ?? 1),
             'order' => $this->order($id),
             'edit' => ['order' => $id ? $this->order($id)['order'] : null, 'choices' => $this->stock(sale: true)],
             'stock' => ['stock' => $this->stock()],
@@ -45,9 +47,20 @@ final class StudioRead
             ->selectRaw('status, COUNT(*) as count')->pluck('count', 'status');
         $stock = $this->stock();
 
-        return ['counts' => $queues, 'issues' => count(array_filter($stock, fn ($v) => $v['issue'])),
+        return ['counts' => $queues, 'refunds' => Ledger::queue()->count(), 'issues' => count(array_filter($stock, fn ($v) => $v['issue'])),
             'unknown' => count(array_filter($stock, fn ($v) => ! $v['blocked'] && ! $v['balance'] && $v['active'])),
             'recent' => $this->orders(['state' => 'pending'], home: true)['rows']];
+    }
+
+    /** @return array<string,mixed> */
+    private function refunds(mixed $page): array
+    {
+        abort_unless(is_int($page) && $page > 0 && $page < 10000000, 422);
+        $rows = Ledger::queue()->join('orders as o', 'o.id', 'f.order_id')
+            ->orderBy('f.due_since')->orderBy('o.id')->offset(($page - 1) * 20)->limit(21)
+            ->get(['o.id', 'o.reference', 'o.status', 'f.due_since', 'f.refund_due']);
+
+        return ['tasks' => $rows->take(20)->values(), 'more' => $rows->count() > 20, 'page' => $page];
     }
 
     /** @param array<string,mixed> $filters
@@ -91,7 +104,10 @@ final class StudioRead
         } else {
             $rows->addSelect('r.contact');
         }
-        $rows = $rows->get();
+        $rows = $rows->selectSub(DB::table('financial_events')->whereColumn('order_id', 'o.id')
+            ->whereIn('kind', ['receipt', 'refund', 'reverse'])->selectRaw('COUNT(*)'), 'finance')
+            ->selectSub(DB::table('financial_events')->whereColumn('order_id', 'o.id')
+                ->orderByDesc('entry')->select('refund_due')->limit(1), 'refund_due')->get();
 
         return ['more' => $rows->count() > $size, 'rows' => $rows->take($size)->map(function ($row) {
             $row->name = $row->piece ?? json_decode(Crypt::decryptString($row->contact), true, flags: JSON_THROW_ON_ERROR)['name'];
@@ -109,6 +125,8 @@ final class StudioRead
         $order->contact = json_decode(Crypt::decryptString($r->contact), true, flags: JSON_THROW_ON_ERROR);
         $order->terms = array_intersect_key((array) $r, array_flip(['terms', 'zone', 'subtotal', 'delivery_agreed', 'fee_min', 'fee_max', 'total_min', 'total_max']));
         $order->lines = Snapshot::lines($r->id);
+        $order->balance = Ledger::read($order)->studio();
+        $order->finance = $order->balance['version'];
         $order->balances = Inventory::balances(array_keys(Snapshot::quantities($order->lines)));
         $order->events = DB::table('order_events')->where('order_id', $id)->orderByDesc('version')
             ->get(['action', 'tracking', 'revision', 'created_at'])->map(function ($event) {

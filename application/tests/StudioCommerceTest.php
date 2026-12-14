@@ -64,6 +64,29 @@ final class StudioCommerceTest extends OrderTestCase
         $this->desk('change', $data, $key)->assertUnauthorized();
     }
 
+    public function test_owner_only_payment_replay_and_refund_queue(): void
+    {
+        $body = $this->body($this->orders->quote($this->web, $this->items, Zone::Inside));
+        $ref = $this->orders->submit($this->web, random_bytes(32), $body, Zone::Inside)->reference;
+        $id = DB::table('orders')->where('reference', $ref)->value('id');
+        $header = ['reference' => $ref, 'version' => 1, 'revision' => 1];
+        $data = $header + ['action' => 'receipt', 'finance' => 0, 'amount' => 127001, 'verified' => true, 'method' => 'bank', 'proof' => 'TEST-BANK'];
+        $key = bin2hex(random_bytes(32));
+        $this->visit('/payments')->assertUnauthorized();
+        $this->loginWith($this->device);
+        $this->desk('change', $data, $key)->assertOk()->assertJsonPath('refund', 1)->assertDontSee('TEST-BANK');
+        $this->desk('change', $data, $key)->assertOk()->assertJsonPath('entry', 2);
+        $this->desk('change', $data)->assertConflict();
+        $this->desk('change', ['amount' => 123] + $data, $key)->assertConflict();
+        $this->desk('change', $header + ['action' => 'cancel'])->assertConflict();
+        $this->desk('read', ['screen' => 'order', 'id' => $id])->assertJsonPath('order.balance.history.0.proof', 'TEST-BANK');
+        self::assertNotSame('TEST-BANK', DB::table('financial_events')->where('order_id', $id)->where('entry', 2)->sole()->proof);
+        $this->desk('read', ['screen' => 'payments'])->assertJsonFragment(['id' => $id, 'refund_due' => 1])
+            ->assertDontSee('TEST-BANK')->assertDontSee('Fixture Guest');
+        DB::table('users')->where('id', 1)->increment('epoch');
+        $this->desk('change', $data, $key)->assertUnauthorized();
+    }
+
     public function test_verified_count_and_batch_final_checks(): void
     {
         $this->loginWith($this->device);

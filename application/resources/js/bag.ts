@@ -52,8 +52,13 @@ export function saveBag(rows: Item[], submitted?: string) {
     )
   )
 }
+export function decimal(amount: number) {
+  if (!Number.isSafeInteger(amount) || amount < 0) throw new RangeError()
+  const digits = String(amount).padStart(3, '0')
+  return digits.slice(0, -2) + (amount % 100 ? '.' + digits.slice(-2) : '')
+}
 export const money = (amount: number) =>
-  '৳' + (amount / 100).toLocaleString('en-US', { maximumFractionDigits: 2 })
+  '৳' + decimal(amount).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 export const range = (a: number, b: number) =>
   money(Math.min(a, b)) + (a === b ? '' : ' – ' + money(Math.max(a, b)))
 export function node<K extends keyof HTMLElementTagNameMap>(

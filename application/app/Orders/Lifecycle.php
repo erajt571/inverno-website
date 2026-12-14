@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Orders;
 
+use App\Finance\Ledger;
 use App\Integrity\Operation;
 use App\Inventory\Inventory;
 use DomainException;
@@ -20,7 +21,10 @@ final class Lifecycle
         'edit' => ['items', 'zone', 'contact', 'agreed', 'fingerprint'],
         'pack' => ['checked'],
         'cancel' => [],
-        'dispatch' => ['handed_over', 'tracking', 'exception', 'exception_verified'],
+        'dispatch' => ['handed_over', 'tracking', 'exception', 'exception_verified', 'exact_agreed'],
+        'receipt' => ['amount', 'method', 'proof', 'verified'],
+        'refund' => ['amount', 'method', 'proof', 'verified', 'exact_agreed'],
+        'reverse' => ['amount', 'original', 'verified'],
         'correct_tracking' => ['tracking'],
     ];
 
@@ -77,7 +81,13 @@ final class Lifecycle
         abort_unless(is_string($action) && isset(self::ACTIONS[$action])
             && is_string($reference) && preg_match('/\A[a-f0-9]{32}\z/', $reference)
             && is_int($input['version'] ?? null) && is_int($input['revision'] ?? null)
-            && array_diff(array_keys($input), ['action', 'reference', 'revision', 'version'], self::ACTIONS[$action]) === [], 422);
+            && array_diff(array_keys($input), ['action', 'reference', 'revision', 'version', 'finance'], self::ACTIONS[$action]) === [], 422);
+
+        if (in_array($action, ['receipt', 'refund', 'reverse'], true)) {
+            abort_unless($op !== null, 422);
+
+            return Ledger::record($channel, $input, $op);
+        }
 
         // Discover immutable lines without holding an order lock across a stock wait.
         $order = DB::table('orders')->where('reference', $reference)->first();
@@ -109,13 +119,22 @@ final class Lifecycle
             $action === 'edit' && in_array($from, ['pending', 'confirmed', 'packed'], true) => $from === 'pending' ? 'pending' : 'confirmed',
             default => abort(409, 'Invalid order state'),
         };
-        // Only the no-receipts path is supported until the verified P4 ledger exists.
+        // The legacy flag remains a hard stop for unrecognized history. Money
+        // lives in its own append-only stream, locked after stock and order.
         abort_if($current->payment_state !== 'none' && $action !== 'correct_tracking', 409, 'Payment review required');
+        $ledger = Ledger::read($current, true);
+        $ledger->current($input['finance'] ?? 0);
+        $exact = ($input['exact_agreed'] ?? false) === true;
+        if ($action === 'dispatch') {
+            $bare = $op === null && ! array_intersect(array_keys($input), self::ACTIONS['dispatch']);
+            $ledger->handover($exact, $bare);
+        }
         $proposal = null;
         $tracking = null;
         $exception = null;
         if ($action === 'edit') {
             $proposal = Amendment::propose($current, $revision, $lines, $target, $selection, $policy, $input);
+            abort_if(! $proposal->terms['delivery_agreed'] && $ledger->summary()['net'] > 0, 409, 'Agree delivery first');
         } elseif ($action === 'confirm') {
             abort_unless($revision->delivery_agreed, 409, 'Agree delivery first');
             if ($op === null) {
@@ -136,7 +155,7 @@ final class Lifecycle
             if ($action === 'pack' && array_key_exists('checked', $input)) {
                 abort_unless($input['checked'] === true, 422, 'Check packed items');
             }
-            $preview = ['reference' => $reference, 'version' => $order->version, 'revision' => $order->revision,
+            $preview = ['reference' => $reference, 'version' => $order->version, 'revision' => $order->revision, 'balance' => $ledger->summary(),
                 'status' => $from, 'lines' => $lines, 'total_min' => $revision->total_min, 'total_max' => $revision->total_max];
             if ($proposal) {
                 $preview['proposal'] = ['lines' => $proposal->lines, 'terms' => $proposal->terms, 'fingerprint' => $proposal->fingerprint];
@@ -176,7 +195,10 @@ final class Lifecycle
         ]);
         if ($action === 'dispatch') {
             DB::table('parcels')->insert(['order_id' => $order->id, 'revision' => $number, 'operation_id' => $op,
-                'cod' => $revision->total_max, 'exception' => $exception]);
+                'cod' => $ledger->due(), 'exception' => $exception]);
+        }
+        if (in_array($action, ['edit', 'cancel', 'dispatch'], true)) {
+            Ledger::read(DB::table('orders')->find($order->id), true, $op, $exact);
         }
         DB::table('outbox')->insert(['operation_id' => $op, 'topic' => 'order.'.$action]);
 

@@ -94,7 +94,7 @@ final readonly class Amendment
             'total_min' => $subtotal->plus(new Poisha(min($fees)))->value,
             'total_max' => $subtotal->plus(new Poisha(max($fees)))->value,
         ];
-        $bytes = json_encode([$order->reference, $order->version, $order->revision, $result, $terms, $contact], JSON_THROW_ON_ERROR);
+        $bytes = json_encode([$order->reference, $order->version, $order->revision, $input['finance'] ?? 0, $result, $terms, $contact], JSON_THROW_ON_ERROR);
 
         return new self($result, $terms, hash_hmac('sha256', "edit\0".$bytes, Crypt::getKey()), Snapshot::protect($contact));
     }

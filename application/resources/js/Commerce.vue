@@ -18,6 +18,9 @@ import {
   signIn,
   request,
   warn,
+  money,
+  short,
+  when,
   type Row,
   type Order,
   type Item,
@@ -25,6 +28,15 @@ import {
 } from './desk/core'
 
 type Page = {
+  refunds: number
+  tasks: {
+    id: number
+    reference: string
+    status: string
+    due_since: string
+    refund_due: number
+  }[]
+  page: number
   counts: Record<string, number>
   unknown: number
   issues: number
@@ -45,9 +57,11 @@ const filters = ref({ state: '', source: '', day: '', page: 1, search: '' })
 const active = computed(() =>
   ['stock', 'item'].includes(screen.value)
     ? 'stock'
-    : screen.value === 'home'
-      ? 'home'
-      : 'orders',
+    : screen.value === 'payments'
+      ? 'payments'
+      : screen.value === 'home'
+        ? 'home'
+        : 'orders',
 )
 const originList = ref(''),
   stockList = ref('/stock')
@@ -64,6 +78,8 @@ async function load(message = '') {
   const [, path, id] = location.pathname.split('/')
   screen.value = path || 'home'
   const params = new URLSearchParams(location.search)
+  if (path === 'payments')
+    originList.value = location.pathname + location.search
   if (path === 'orders') {
     const f = filters.value
     f.state = params.get('state') || ''
@@ -81,6 +97,7 @@ async function load(message = '') {
     const response = await request<Page>('read', {
       screen: screen.value,
       id: Number(id || 0),
+      ...(path === 'payments' ? { page: Number(params.get('page')) || 1 } : {}),
       ...(path === 'orders' ? filters.value : {}),
     })
     if (ticket !== sequence) return
@@ -139,7 +156,7 @@ function follow(e: MouseEvent) {
     e.button ||
     a.target ||
     a.origin !== location.origin ||
-    !/^\/(home|orders|order|edit|item|stock)(\/|$)/.test(a.pathname)
+    !/^\/(home|orders|order|edit|item|stock|payments)(\/|$)/.test(a.pathname)
   )
     return
   e.preventDefault()
@@ -190,7 +207,7 @@ onMounted(() => {
     <main class="desk" id="workspace" tabindex="-1">
       <header>
         <a v-if="screen === 'order'" :href="originList || '/orders'"
-          >← Orders</a
+          >← {{ originList.startsWith('/payments') ? 'Payments' : 'Orders' }}</a
         >
         <a v-else-if="screen === 'item'" :href="stockList">← Stock</a>
         <a
@@ -235,6 +252,10 @@ onMounted(() => {
               <section>
                 <h2>To do</h2>
                 <div class="card stack">
+                  <a v-if="data.refunds" href="/payments" class="strip risk">
+                    <span>Refunds due<em>Record completed transfers</em></span>
+                    <b>{{ data.refunds }}</b> ↗
+                  </a>
                   <a
                     v-if="data.issues"
                     href="/stock?show=issues"
@@ -259,6 +280,7 @@ onMounted(() => {
                   >{{ data.unknown }} options need a first count ↗</a
                 >
                 <a href="/website">Website · Manage products</a>
+                <a href="/payments" class="strip">Payments ↗</a>
               </section>
               <section>
                 <div class="split">
@@ -267,6 +289,38 @@ onMounted(() => {
                 </div>
                 <Orders :rows="data.recent" compact />
               </section>
+            </div>
+          </template>
+          <template v-if="screen === 'payments'">
+            <div class="heading">
+              <h1>Payments</h1>
+              <a class="cta" href="/orders">Find an order</a>
+            </div>
+            <h2>Refunds due</h2>
+            <div class="card stack">
+              <p v-if="!data.tasks.length">No refunds on this page.</p>
+              <a
+                v-for="task in data.tasks"
+                :key="task.id"
+                :href="'/order/' + task.id"
+                class="strip"
+              >
+                <span
+                  ><i class="private">{{ short(task) }}</i> · {{ task.status }}
+                  <em>Due since {{ when(task.due_since) }}</em></span
+                >
+                <strong>{{ money(task.refund_due) }} ↗</strong>
+              </a>
+            </div>
+            <div class="split">
+              <a
+                v-if="data.page > 1"
+                :href="'/payments?page=' + (data.page - 1)"
+                >Previous</a
+              >
+              <a v-if="data.more" :href="'/payments?page=' + (data.page + 1)"
+                >Next</a
+              >
             </div>
           </template>
           <template v-if="screen === 'orders'">

@@ -1,0 +1,84 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests;
+
+use App\Orders\Lifecycle;
+use App\Orders\Zone;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use PHPUnit\Framework\Attributes\Group;
+use RuntimeException;
+
+final class FinanceUpgradeTest extends OrderTestCase
+{
+    #[Group('finance-upgrade')]
+    public function test_populated_offline_rebuild_and_partial_ddl_refusals(): void
+    {
+        $migration = require database_path('migrations/2026_12_14_000014_finance.php');
+        $quote = $this->orders->quote($this->manual, $this->items, Zone::Inside);
+        $ref = $this->orders->createConfirmed($this->manual, random_bytes(32), $this->body($quote), Zone::Inside)->reference;
+        $flow = new Lifecycle;
+        $edit = ['action' => 'edit', 'version' => 2, 'revision' => 1, 'reference' => $ref, 'zone' => 'outside', 'items' => $this->items];
+        $flow->perform($this->manual, random_bytes(32), $edit + ['agreed' => true,
+            'fingerprint' => $flow->preview($this->manual, $edit)['proposal']['fingerprint']]);
+        $header = ['revision' => 2, 'reference' => $ref];
+        $flow->perform($this->manual, random_bytes(32), $header + ['action' => 'pack', 'version' => 3, 'checked' => true]);
+        $flow->perform($this->manual, random_bytes(32), $header + ['action' => 'dispatch', 'version' => 4, 'tracking' => 'TEST', 'handed_over' => true]);
+        $other = $this->orders->submit($this->web, random_bytes(32), $this->body($this->orders->quote($this->web, $this->items)));
+        $flow->perform($this->manual, random_bytes(32), ['reference' => $other->reference, 'revision' => 1, 'version' => 1, 'action' => 'cancel']);
+
+        $history = fn () => array_map(fn ($table) => DB::table($table)->get()->all(),
+            ['orders', 'order_revisions', 'order_lines', 'order_seals', 'parcels', 'order_events', 'stock_events', 'operations']);
+        $before = $history();
+        $rows = fn () => DB::table('financial_events')->orderBy('order_id')->orderBy('entry')->get()->all();
+        $expected = $rows();
+        // Recreate the populated P3 schema only in this isolated, pre-payment group.
+        self::assertFalse(DB::table('financial_events')->whereNotIn('kind', ['terms', 'parcel', 'cancel'])->exists());
+        self::assertFalse(DB::table('outbox')->where('topic', 'like', 'finance.%')->exists());
+        Schema::drop('financial_events');
+        $migration->up();
+        self::assertEquals($expected, $rows());
+        $parcel = DB::table('orders')->where('reference', $ref)->sole();
+        self::assertSame([127000, 131000, 131000], DB::table('financial_events')->where('order_id', $parcel->id)
+            ->orderBy('entry')->pluck('amount')->all());
+
+        DB::statement('DROP TRIGGER finance_DELETE');
+        DB::table('financial_events')->where('order_id', $parcel->id)->where('entry', 3)->delete();
+        $migration->up();
+        $migration->up();
+        self::assertEquals($expected, $rows());
+        self::assertCount(3, DB::select("SHOW TRIGGERS WHERE `Table`='financial_events'"));
+        DB::statement('DROP TRIGGER finance_UPDATE');
+        DB::unprepared('CREATE TRIGGER finance_UPDATE BEFORE UPDATE ON financial_events FOR EACH ROW SET @dummy=1');
+        try {
+            $migration->up();
+            self::fail('Unexpected trigger accepted');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('financial trigger', $e->getMessage());
+        }
+        DB::statement('DROP TRIGGER finance_UPDATE');
+        $record = DB::table('financial_events')->where('order_id', $parcel->id)->where('entry', 1);
+        $record->update(['amount' => 1]);
+        $this->denied(409, fn () => $migration->up());
+        $record->update(['amount' => 127000]);
+        DB::statement('ALTER TABLE financial_events MODIFY actor VARCHAR(33) NOT NULL');
+        try {
+            $migration->up();
+            self::fail('Wrong column accepted');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('definition', $e->getMessage());
+        }
+        DB::statement('ALTER TABLE financial_events MODIFY actor VARCHAR(32) NOT NULL');
+        $migration->up();
+        try {
+            $migration->down();
+            self::fail('Destructive downgrade');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('discard financial history', $e->getMessage());
+        }
+        self::assertEquals($expected, $rows());
+        self::assertEquals($before, $history());
+    }
+}

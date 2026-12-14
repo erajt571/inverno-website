@@ -5,6 +5,7 @@ const links = [
   ['orders', 'Orders', 'M5 7h14l2 14H3L5 7ZM9 9V6a3 3 0 0 1 6 0v3'],
   ['stock', 'Stock', 'M3 7l9-4 9 4-9 4ZM3 7v10l9 4 9-4V7M12 11v10M7 5l9 4'],
   ['website', 'Website', 'M3 4h18v16H3ZM3 9h18M9 9v11'],
+  ['payments', 'Payments', 'M3 5h18v14H3ZM3 10h18M7 15h3'],
   ['session', 'More', 'M4 12h2m5 0h2m5 0h2'],
 ]
 </script>
@@ -14,6 +15,7 @@ const links = [
     <a
       v-for="[url, title, icon] in links"
       :key="url"
+      :class="{ wide: url === 'payments' }"
       :href="'/' + url"
       :aria-current="url === active ? 'page' : undefined"
     >

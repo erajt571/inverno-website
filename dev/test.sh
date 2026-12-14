@@ -14,4 +14,5 @@ php artisan migrate --no-interaction
 set -- --fail-on-warning --fail-on-risky --fail-on-skipped --fail-on-empty-test-suite --testdox
 vendor/bin/phpunit "$@" --group empty-order-history tests
 vendor/bin/phpunit "$@" --group studio-upgrade tests
-vendor/bin/phpunit "$@" --exclude-group empty-order-history --exclude-group studio-upgrade tests
+vendor/bin/phpunit "$@" --group finance-upgrade tests
+vendor/bin/phpunit "$@" --exclude-group empty-order-history --exclude-group studio-upgrade --exclude-group finance-upgrade tests

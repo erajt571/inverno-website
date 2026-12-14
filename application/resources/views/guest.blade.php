@@ -15,7 +15,7 @@
 <a href="/" class="brand">@isset($assets['logo'])<img src="/edition/{{ $assets['logo'] }}" alt="Inverno Apparels">@else INVERNO @endisset</a>
 <a class="right navb" href="/care/help" rel="noreferrer">Help</a></header>
 @php
-    $money = static fn($v) => '৳'.number_format(intdiv($v,100));
+    $money = static fn($v) => '৳'.preg_replace('/\B(?=(\d{3})+(?!\d))/', ',', (string) intdiv($v,100)).($v % 100 ? sprintf('.%02d', $v % 100) : '');
     $range = static fn($a,$b) => $money($a).($a===$b?'':' – '.$money($b));
 @endphp
 <main class="folio">
@@ -90,8 +90,21 @@
 <p class="reference">Reference &nbsp; {{ $reference }}<br>Mobile &nbsp; ••• {{ $phone }}</p>
 @if($tracking!==null)<p>Tracking number &nbsp; <strong>{{ $tracking }}</strong></p>@endif
 @foreach($lines as $line) @include('order-line') @endforeach
-@if($state==='cancelled')<p><strong>No payment due.</strong> No stock is held.</p>@endif
+@if($state==='cancelled')<p><strong>{{ !empty($balance['refund']) ? 'No payment due from you.' : 'No payment due.' }}</strong> No stock is held.</p>@endif
 <div class="sumRow total"><span>{{ $state==='cancelled'?'Previous ':'' }}{{ $estimated?'Estimated total':'Total' }}</span><span>{{ $range($min,$max) }}</span></div>
+@if($balance === null)
+<p>Payment details are under review.</p>
+@else
+@if($balance['paid'])<div class="sumRow"><span>Payment received</span><span>{{ $money($balance['paid']) }}</span></div>@endif
+@if($balance['returned'])<div class="sumRow"><span>Refunded</span><span>{{ $money($balance['returned']) }}</span></div>@endif
+@if($balance['refund'])
+<div class="sumRow total"><span>Refund due to you</span><span>{{ $money($balance['refund']) }}</span></div>
+@elseif($balance['due'] !== null && $state !== 'cancelled')
+<div class="sumRow total"><span>Remaining on delivery</span><span>{{ $money($balance['due']) }}</span></div>
+@elseif($balance['due'] === null)
+<p>We’ll confirm the balance when delivery is agreed.</p>
+@endif
+@endif
 <a class="link" href="/order/status">Refresh status ↻</a>
 @else
 <span class="eyebrow">Inverno Apparels</span>

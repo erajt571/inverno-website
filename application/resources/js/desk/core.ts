@@ -46,16 +46,37 @@ export type Header = {
   status: string
   revision: number
   version: number
+  finance: number
   created_at: string
   possible_duplicate: boolean
 }
 export type Row = Header & {
+  refund_due: number
   name: string
   total_min: number
   total_max: number
   delivery_agreed: boolean
 }
+export type Payment = {
+  entry: number
+  kind: 'receipt' | 'refund' | 'reverse'
+  amount: number
+  available: number
+  original?: number
+  method?: string
+  proof?: string
+  revision: number
+  created_at: string
+}
+export type Amounts = {
+  paid: number
+  returned: number
+  net: number
+  due: number | null
+  refund: number
+}
 export type Order = Header & {
+  balance: Amounts & { history: Payment[]; since?: string }
   contact: Contact
   terms: Terms
   lines: Line[]
@@ -96,6 +117,7 @@ export type Item = Stock & {
   }[]
 }
 export type Parcel = {
+  exact_agreed: boolean
   tracking: string
   handed_over: boolean
   exception: string
@@ -103,6 +125,7 @@ export type Parcel = {
   exception_verified: boolean
 }
 export const parcel = (): Parcel => ({
+  exact_agreed: false,
   tracking: '',
   manual: false,
   handed_over: false,
@@ -110,6 +133,7 @@ export const parcel = (): Parcel => ({
   exception_verified: false,
 })
 export const handover = (p: Parcel) => ({
+  ...(p.exact_agreed ? { exact_agreed: true } : {}),
   handed_over: p.handed_over,
   ...(p.manual
     ? { exception: p.exception, exception_verified: p.exception_verified }
@@ -119,7 +143,8 @@ export const variant = (line: Variant) =>
   [line.colour, line.size, line.kind === 'set' ? 'Set' : '']
     .filter(Boolean)
     .join(' · ') || 'Single option'
-export const short = (o: Header) => '#' + o.reference.slice(0, 8).toUpperCase()
+export const short = (o: { reference: string }) =>
+  '#' + o.reference.slice(0, 8).toUpperCase()
 export const when = (time: string) =>
   new Date(time.replace(' ', 'T').slice(0, 19) + 'Z').toLocaleString('en-GB', {
     day: 'numeric',
@@ -133,6 +158,7 @@ export const command = (o: Header, action: string) => ({
   action,
   revision: o.revision,
   version: o.version,
+  finance: o.finance,
   reference: o.reference,
 })
 export const key = () =>
@@ -145,6 +171,13 @@ export const dirty = ref(false),
   notice = ref(''),
   locked = ref(false)
 export const problems: Record<string, string> = {
+  'Stale payment': 'Payments changed. Refresh and check the balance first.',
+  'Check amount': 'Check the exact amount, method and reference.',
+  'Agree exact amount': 'Confirm the exact amount including poisha.',
+  'Review refund first': 'Resolve the refund due before handing over.',
+  'Refund exceeds balance': 'Check the amount still owed to the customer.',
+  'Correction exceeds balance':
+    'This amount is already used or corrected. Review the payment history.',
   'Stale order': 'This order changed. Refresh and review the latest details.',
   'Review changed terms':
     'Prices or delivery terms changed. Review the order again.',

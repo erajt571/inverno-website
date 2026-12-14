@@ -2,6 +2,7 @@
 import { computed, ref, reactive, nextTick } from 'vue'
 import {
   command,
+  money,
   variant,
   request,
   run,
@@ -251,6 +252,24 @@ function submit(action: string) {
           {{ contact.area }}, {{ contact.district }}
         </p>
         <Summary :lines="quote.lines" :terms="quote.terms" />
+        <template v-if="order && order.balance.net">
+          <p>Already paid after refunds · {{ money(order.balance.net) }}</p>
+          <p v-if="!quote.terms.delivery_agreed" class="risk">
+            Agree delivery first.
+          </p>
+          <strong
+            v-else-if="order.balance.net > quote.terms.total_max"
+            class="risk"
+          >
+            Refund due after change ·
+            {{ money(order.balance.net - quote.terms.total_max) }}
+          </strong>
+          <strong v-else
+            >Remaining after change ·
+            {{ money(quote.terms.total_max - order.balance.net) }}</strong
+          >
+          <p>Check any manual booking before handover.</p>
+        </template>
         <p v-if="!quote.terms.delivery_agreed">
           Save pending and agree the exact fee before confirming.
         </p>

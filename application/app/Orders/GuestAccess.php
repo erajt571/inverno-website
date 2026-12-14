@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Orders;
 
+use App\Finance\Ledger;
 use App\Identity\GuestSecret;
 use App\Integrity\Operation;
 use Illuminate\Http\Request;
@@ -38,7 +39,7 @@ final readonly class GuestAccess
         $credential = $query->lockForUpdate()->first();
         abort_unless($credential !== null, 403);
 
-        return (object) ((array) $credential + ['reference' => $reference, 'revision' => $order->revision, 'status' => $order->status]);
+        return (object) ((array) $credential + ['reference' => $reference, 'revision' => $order->revision, 'status' => $order->status, 'header' => $order]);
     }
 
     private function token(object $row): string
@@ -100,7 +101,8 @@ final readonly class GuestAccess
             return ['reference' => $row->reference, 'state' => $row->status,
                 'phone' => substr($contact['phone'], -3), 'tracking' => $tracking ? Crypt::decryptString($tracking) : null,
                 'lines' => Snapshot::lines($revision->id), 'min' => $revision->total_min, 'max' => $revision->total_max,
-                'estimated' => ! $revision->delivery_agreed];
+                'estimated' => ! $revision->delivery_agreed,
+                'balance' => $row->header->payment_state === 'none' ? Ledger::read($row->header)->summary() : null];
         }, 3);
     }
 

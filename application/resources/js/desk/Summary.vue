@@ -5,10 +5,14 @@ defineProps<{
   terms: Terms
   stock?: boolean
   cancelled?: boolean
+  refund?: number
 }>()
 </script>
 <template>
-  <p v-if="cancelled"><strong>No payment due.</strong> Previous agreement</p>
+  <p v-if="cancelled">
+    <strong>{{ refund ? 'Nothing to collect.' : 'No payment due.' }}</strong>
+    Previous agreement
+  </p>
   <div v-for="line in lines" class="strip">
     <span
       >{{ line.name }} × {{ line.quantity

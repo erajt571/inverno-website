@@ -17,8 +17,10 @@ import {
 import Summary from './Summary.vue'
 import Handover from './Handover.vue'
 import Links from './Links.vue'
+import Payments from './Payments.vue'
 const { order: o } = defineProps<{ order: Order }>()
 const emit = defineEmits<{ go: [string, string] }>()
+const entering = ref(false)
 const editable =
   ['pending', 'confirmed', 'packed'].includes(o.status) &&
   o.payment_state === 'none'
@@ -56,7 +58,12 @@ const conflicts = computed(() =>
 function apply(action: string, fields: object = {}) {
   if (
     action === 'cancel' &&
-    !confirm('Cancel this order free of charge and release any reservation?')
+    !confirm(
+      'Cancel this order free of charge and release any reservation?' +
+        (o.balance.net
+          ? ' Refund ' + money(o.balance.net) + ' immediately.'
+          : ''),
+    )
   )
     return
   if (
@@ -85,7 +92,9 @@ const booking = [
   o.contact.phone,
   address,
   pieces,
-  'COD ' + money(o.terms.total_max),
+  o.balance.due === null
+    ? 'Agree delivery first'
+    : 'COD ' + money(o.balance.due),
 ].join('\n')
 </script>
 <template>
@@ -98,15 +107,20 @@ const booking = [
     </div>
     <strong class="pill">{{ o.status }}</strong>
   </div>
-  <a v-if="editable" class="jump" href="#nextAction"
+  <a
+    v-if="editable && !entering"
+    class="jump"
+    :href="o.balance.refund ? '#payments' : '#nextAction'"
     >{{
-      conflicts.length
-        ? 'Check stock'
-        : o.status === 'pending'
-          ? 'Review confirmation'
-          : o.status === 'confirmed'
-            ? 'Check packing'
-            : 'Review handover'
+      o.balance.refund
+        ? 'Review refund'
+        : conflicts.length
+          ? 'Check stock'
+          : o.status === 'pending'
+            ? 'Review confirmation'
+            : o.status === 'confirmed'
+              ? 'Check packing'
+              : 'Review handover'
     }}
     ↓</a
   >
@@ -130,6 +144,7 @@ const booking = [
           :lines="o.lines"
           :terms="o.terms"
           :cancelled="o.status === 'cancelled'"
+          :refund="o.balance.refund"
         />
         <details>
           <summary>Reference &amp; sharing</summary>
@@ -141,11 +156,14 @@ const booking = [
                   '\n' +
                   pieces +
                   '\n' +
-                  (o.status === 'cancelled'
-                    ? 'Cancelled · No payment due. Previous '
-                    : '') +
+                  (o.status === 'cancelled' ? 'Cancelled · Previous ' : '') +
                   (o.terms.delivery_agreed ? 'Total ' : 'Estimate ') +
-                  range(o.terms.total_min, o.terms.total_max),
+                  range(o.terms.total_min, o.terms.total_max) +
+                  (o.balance.refund
+                    ? '\nRefund due ' + money(o.balance.refund)
+                    : o.balance.net && o.balance.due !== null
+                      ? '\nRemaining ' + money(o.balance.due)
+                      : ''),
               )
             "
           >
@@ -153,13 +171,17 @@ const booking = [
           </button>
         </details>
         <button
-          v-if="['confirmed', 'packed'].includes(o.status) && editable"
+          v-if="
+            ['confirmed', 'packed'].includes(o.status) &&
+            editable &&
+            !o.balance.refund
+          "
           @click="copy(booking)"
         >
           Copy for REDX
         </button>
-        <p v-if="o.status === 'packed'">
-          Book manually. Booking does not dispatch stock.
+        <p v-if="o.status === 'packed' && !o.balance.refund">
+          Check the COD on your manual booking before handover.
         </p>
         <textarea
           v-if="fallback"
@@ -170,9 +192,16 @@ const booking = [
           @focus="($event.target as HTMLTextAreaElement).select()"
         />
       </section>
+      <Payments
+        v-if="o.payment_state === 'none'"
+        :order="o"
+        @go="(url, message) => emit('go', url, message)"
+        @editing="entering = $event"
+      />
     </div>
     <div>
       <section
+        v-if="!entering"
         class="card next"
         id="nextAction"
         tabindex="-1"
@@ -230,9 +259,12 @@ const booking = [
               Mark packed
             </button></template
           >
+          <p v-else-if="o.balance.refund" class="risk">
+            Record the refund before handover.
+          </p>
           <form v-else @submit.prevent="apply('dispatch', handover(p))">
             <h2>Handover</h2>
-            <Handover :parcel="p" />
+            <Handover :parcel="p" :balance="o.balance" />
             <button class="primary full">Mark dispatched</button>
           </form>
         </template>
@@ -264,7 +296,7 @@ const booking = [
           }}
         </p>
       </section>
-      <Links :order="o" />
+      <Links v-if="!entering" :order="o" />
       <details class="card">
         <summary>Order history</summary>
         <p v-for="event in o.events">
@@ -276,7 +308,11 @@ const booking = [
         </p>
         <p>{{ when(o.created_at) }} · Order received</p>
       </details>
-      <button class="cancel" v-if="editable" @click="apply('cancel')">
+      <button
+        class="cancel"
+        v-if="editable && !entering"
+        @click="apply('cancel')"
+      >
         Cancel order
       </button>
     </div>

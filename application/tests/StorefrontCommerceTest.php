@@ -241,6 +241,31 @@ final class StorefrontCommerceTest extends OrderTestCase
         $this->shop('/order', '{"code":"invalid"}')->assertForbidden();
     }
 
+    public function test_private_balance_omits_payment_identifiers_and_keeps_exact_poisha(): void
+    {
+        $this->shop('/checkout');
+        $q = $this->shop('/checkout/quote', json_encode(['items' => $this->items, 'district' => 'Sample', 'area' => 'Example'], JSON_THROW_ON_ERROR));
+        $body = $this->body($this->orders->quote($this->web, $this->items, Zone::Inside), ['fingerprint' => $q->json('fingerprint')]);
+        $this->shop('/checkout', $body)->assertNoContent();
+        $page = $this->shop('/receipt')->assertOk()->getContent();
+        self::assertSame(1, preg_match('~/order#([a-f0-9]{32}\\.[A-Za-z0-9_-]{43})~', (string) $page, $match));
+        $this->shop('/order', json_encode(['code' => $match[1]], JSON_THROW_ON_ERROR))->assertNoContent();
+        $ref = substr($match[1], 0, 32);
+        $flow = new Lifecycle;
+        $header = ['reference' => $ref, 'revision' => 1, 'version' => 1];
+        $flow->perform($this->manual, random_bytes(32), $header + ['action' => 'receipt', 'amount' => 10001,
+            'verified' => true, 'method' => 'bkash', 'proof' => 'PRIVATE-TEST', 'finance' => 0]);
+        $this->shop('/order/status')->assertOk()->assertSee('100.01')->assertSee('1,169.99')
+            ->assertDontSee('PRIVATE-TEST')->assertDontSee('bkash')->assertDontSee('Fixture Guest')
+            ->assertDontSee('Test Lane')->assertDontSee('1700000000')->assertDontSee($match[1]);
+        $flow->perform($this->manual, random_bytes(32), $header + ['action' => 'cancel', 'finance' => 1]);
+        $this->shop('/order/status')->assertSee('Refund due to you')->assertSee('100.01');
+        $flow->perform($this->manual, random_bytes(32), ['version' => 2, 'action' => 'refund', 'finance' => 1,
+            'verified' => true, 'method' => 'cash', 'amount' => 10000, 'exact_agreed' => true] + $header);
+        $this->shop('/order/status')->assertSee('Refunded')->assertSee('৳0.01')->assertDontSee('cash');
+        $this->shop('/receipt')->assertSee('1,270')->assertDontSee('100.01');
+    }
+
     public function test_current_status_and_historical_receipt_after_edit_and_cancel(): void
     {
         $this->shop('/checkout');

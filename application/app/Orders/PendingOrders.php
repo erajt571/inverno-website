@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Orders;
 
+use App\Finance\Ledger;
 use App\Identity\GuestSecret;
 use App\Integrity\Operation;
 use Illuminate\Support\Facades\Crypt;
@@ -123,6 +124,7 @@ final readonly class PendingOrders
         ]);
         Snapshot::append($id, 1, $op, $quote->terms + $protected + ['bag_revision' => $bagRevision], $quote->lines, $quote->fingerprint);
         DB::table('orders')->where('id', $id)->update(['status' => 'pending', 'revision' => 1]);
+        Ledger::read(DB::table('orders')->find($id), true, $op);
         DB::table('guest_credentials')->insert(['order_id' => $id, 'epoch' => 1, 'restore_epoch' => GuestAccess::restoreEpoch()] + $this->secrets->issue('order:'.$reference.':1'));
         if ($confirm) {
             Lifecycle::confirmNew($channel, $op, $reference);

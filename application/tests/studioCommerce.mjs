@@ -7,7 +7,12 @@ import { local } from './fixtureProxy.mjs'
 const studio = 'https://studio.inverno.test',
   shop = 'https://shop.inverno.test'
 const corrections = process.argv.includes('exit')
-const dir = corrections ? 'local-only/p3f/' : 'local-only/p3e/'
+const payments = process.argv.includes('payments')
+const dir = payments
+  ? 'local-only/p4a/'
+  : corrections
+    ? 'local-only/p3f/'
+    : 'local-only/p3e/'
 mkdirSync(dir, { recursive: true })
 const browser = await chromium.launch({
   channel: process.env.BROWSER_CHANNEL || 'msedge',
@@ -21,7 +26,7 @@ function cli(cmd, input) {
     [
       'exec',
       '-i',
-      corrections ? 'fweb' : 'inverno-e-visual',
+      corrections || payments ? 'fweb' : 'inverno-e-visual',
       'sh',
       '-c',
       '. /tmp/visual && ' + cmd,
@@ -238,7 +243,7 @@ async function website() {
   await other.close()
   console.log('lost response, second-tab recovery and unrelated bag passed')
 }
-async function manual(direct, index = 1) {
+async function manual(direct, index = 1, zone = 'inside') {
   await p.goto(studio + '/edit')
   for (const [name, value] of Object.entries({
     'Full name': 'Sample Owner',
@@ -248,7 +253,7 @@ async function manual(direct, index = 1) {
     'Delivery address': 'Test lane',
   }))
     await label(name).fill(value)
-  await p.getByLabel('Delivery fee').selectOption('inside')
+  await p.getByLabel('Delivery fee').selectOption(zone)
   if (corrections) {
     await p.locator('.jump').press('Enter')
     assert.ok(await p.evaluate(() => document.activeElement?.id === 'pieces'))
@@ -260,7 +265,7 @@ async function manual(direct, index = 1) {
   await p.getByLabel('Product and option').selectOption({ index })
   await click('Review order')
   await wait('Review with customer')
-  if (!direct && !corrections) await shot('03-instagram', true)
+  if (!direct && !corrections && !payments) await shot('03-instagram', true)
   await p.getByLabel(/customer agreed/).check()
   await click(
     direct
@@ -635,11 +640,88 @@ async function exitChecks() {
   )
 }
 
+async function paymentChecks() {
+  await manual(true)
+  await click('Record payment')
+  await label('Amount in taka').fill('100.001')
+  await p.getByText(/two decimal places/).waitFor()
+  await label('Amount in taka').fill('100.01')
+  await p.getByRole('combobox', { name: 'Method' }).selectOption('cash')
+  await interrupt(p, '/desk/change', [429])
+  await click('I received ৳100.01')
+  await click('Retry safely')
+  await p.getByText(/wait a minute/).waitFor()
+  assert.ok(await p.getByText('I received ৳100.01').isDisabled())
+  await click('Retry safely')
+  await wait('Payment received · ৳100.01 recorded.')
+  await p.unroute('**/desk/change')
+  await click('Payment history')
+  await click('Correct entry 2')
+  await label('Amount in taka').fill('0.01')
+  await click('Reverse ৳0.01')
+  await wait('Correction · ৳0.01 recorded.')
+  await click('Cancel order')
+  await wait('Refund due · ৳100')
+  const detail = new URL(p.url()).pathname
+  await p.goto(studio + '/home')
+  await p.locator('main a.risk[href="/payments"]').first().click()
+  await p
+    .locator('a[href="' + detail + '"]')
+    .filter({ hasText: '৳100 ↗' })
+    .click()
+  await resize(320)
+  await click('Record refund')
+  assert.equal(await label('Amount in taka').inputValue(), '100')
+  await label('Amount in taka').fill('40.25')
+  await p.getByRole('combobox', { name: 'Method' }).selectOption('bank')
+  await p.getByLabel(/Customer agreed to the exact/).check()
+  await shot('refund', true)
+  await click('I refunded ৳40.25')
+  await wait('Refund due · ৳59.75')
+  await click('Record refund')
+  await p.getByRole('combobox', { name: 'Method' }).selectOption('bank')
+  await p.getByLabel(/Customer agreed to the exact/).check()
+  await click('I refunded ৳59.75')
+  await wait('Refund sent · ৳59.75 recorded.')
+  await click('Payment history')
+  await shot('history', true)
+  assert.equal(await p.getByText('Record refund').count(), 0)
+  await manual(false, 1, 'unknown')
+  await wait('Agree delivery to confirm the balance.')
+  await click('Cancel order')
+  await wait('No payment due.')
+  await resize(390)
+  await manual(true)
+  await click('Record payment')
+  await label('Amount in taka').fill('100.01')
+  await p.getByRole('combobox', { name: 'Method' }).selectOption('bank')
+  await click('I received ৳100.01')
+  await wait('Payment received · ৳100.01 recorded.')
+  await p.locator('#nextAction input[type=checkbox]').check()
+  await click('Mark packed')
+  await wait('Collect on delivery · ৳979.99')
+  await label('REDX tracking ID').fill('SYNTHETIC')
+  await p.getByLabel(/REDX has collected/).check()
+  await p.getByLabel(/customer agreed and the courier/).check()
+  await shot('handover', true)
+  await click('Mark dispatched')
+  await wait('Parcel COD · ৳979.99')
+  assert.ok(
+    !/100\.01|Fixture|Test lane/.test(
+      await p.evaluate(() => JSON.stringify([localStorage, sessionStorage])),
+    ),
+  )
+  console.log(
+    'Payment loss, identical retry after 429, reversal, cancellation, queue and manual refunds passed',
+  )
+}
+
 try {
   await setup(p)
   await setup(guest)
   await enrol()
-  if (corrections) await exitChecks()
+  if (payments) await paymentChecks()
+  else if (corrections) await exitChecks()
   else if (!process.argv.includes('ops')) {
     await website()
     await webFlow()
@@ -648,7 +730,7 @@ try {
     await click('Cancel order')
     await wait('Cancelled before dispatch. No stock held.')
   }
-  if (!corrections) await operations()
+  if (!corrections && !payments) await operations()
   assert.deepEqual(faults, [])
 } finally {
   await browser.close()

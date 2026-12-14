@@ -1,8 +1,19 @@
 <script setup lang="ts">
-import { type Parcel } from './core'
-defineProps<{ parcel: Parcel }>()
+import { money, type Parcel, type Amounts } from './core'
+defineProps<{ parcel: Parcel; balance: Amounts }>()
 </script>
 <template>
+  <p v-if="balance.refund" class="risk">Resolve the refund before handover.</p>
+  <template v-else-if="balance.due !== null">
+    <p>
+      <strong>Collect on delivery · {{ money(balance.due) }}</strong>
+    </p>
+    <label v-if="balance.due % 100"
+      ><input type="checkbox" required v-model="parcel.exact_agreed" /> The
+      customer agreed and the courier can collect exactly
+      {{ money(balance.due) }}.</label
+    >
+  </template>
   <label v-if="!parcel.manual"
     >REDX tracking ID<input
       v-model.trim="parcel.tracking"

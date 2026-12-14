@@ -275,3 +275,21 @@ Explicit P3F authorization on existing [draft PR #8](https://github.com/erajt571
 Stop for independent review. All 58 decisions, Edition II and full P4 scope retained, including non-owner writer races before automation. Maintain staging and launch holds for versioned derived indexes, key custody, reindex and guest reissue, restore rehearsal, C06–08, qualified host and grants, proxy and CGNAT budgets, logs and retention, cold LCP and load, physical iPhone and Instagram, zone coverage, AUD-01, stock, rights, terms, legal, channels and cutover. Test services stopped. No unpushed implementation, merge, P4 start, deployment, live checkout, real data import, purchases or new dependencies.
 
 Planning snapshot: f3f6dab95f01a1fe11c721a2f22da447b80a8bd7
+
+## 2026-12-14 — Final P3 stock privacy correction
+
+[Owner-approved stock privacy correction](https://github.com/erajt571/inverno-website/commit/d41ba3e0c69f3601c2fbb5ae924e80f8dc0a5444) on draft PR #8 supersedes the earlier visibility hold. Product HTML and bag JSON expose availability only. Customer quantities, exact Studio inventory and server validation remain intact. [Pinned CI](https://github.com/erajt571/inverno-website/actions/runs/49303740726/job/151702555014) passed once, 117 tests / 4,528 assertions. Awaiting merge approval.
+
+Head d41ba3e0c69f3601c2fbb5ae924e80f8dc0a5444 from ba8f5a7b1d3fdaa9154572e34c237c10489420b4. Focused MariaDB/HTTP 3 tests / 291 assertions, targeted PHPStan and typecheck passed. Low, high, zero and unconfirmed stock covered. Chromium selected seven units via product and bag. Native checkout accepted 37 and rejected 38 without returning stock. Over-quantity feedback now comes at quote or submission. Repeated requests may still allow inference. No new limits, dependencies, schema changes, merge, deployment or P4. Synthetic services stopped.
+
+Seven blobs at efabf3169995bab87e432af1c5f86939cdb95e16 in protocol, planning, development, Studio, architecture, audit and baseline order
+
+    d3b8b9249baca4f45ea0c0a0ae2968b3ed6efc57
+    2fbc3af55dc7c5cf6d0173f5cf30eefd38639f2d
+    bb1fb2c0ad3fe54762bf9dbc13ceb2feb75b2ca4
+    f400979ad796b54c13e8ec0f8e1c8287a94880ae
+    bc8774c5666a9941868aa41fe2aff02681874557
+    4bbd80c440ee56e067ceb629852cd9e9e5b86050
+    be3df407cce095b0d6de55522619feda55305eaa
+
+Planning snapshot: efabf3169995bab87e432af1c5f86939cdb95e16

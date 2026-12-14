@@ -4,9 +4,7 @@ declare(strict_types=1);
 
 namespace App\Orders;
 
-use App\Catalogue\Piece;
 use App\Integrity\Poisha;
-use App\Inventory\Inventory;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use LogicException;
@@ -39,39 +37,13 @@ final readonly class Quote
         $policy = DB::table('order_policy')->where('id', 1)->sharedLock()->first();
         abort_unless($policy && trim($policy->terms) !== '', 409);
 
-        $ids = array_keys($basket);
-        // Only discover the parents here. Check membership again under the actual locks.
-        $parents = DB::table('skus')->whereIn('id', $ids)->pluck('product_id')->unique();
-        $products = DB::table('products')->whereIn('id', $parents)->orderBy('id')->lockForUpdate()
-            ->get(['id', 'published', 'archived'])->keyBy('id');
-        $editions = DB::table('editions')->whereIn('id', $products->pluck('published'))->orderBy('id')
-            ->lockForUpdate()->get()->keyBy('id');
-        $skus = DB::table('skus')->whereIn('id', $ids)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
-        $balances = Inventory::balances($ids, lock: true);
-
+        $selection = Selection::lock(array_keys($basket));
         $lines = [];
         $subtotal = new Poisha(0);
         foreach ($basket as $id => $quantity) {
-            $sku = $skus->get($id);
-            $product = $sku ? $products->get($sku->product_id) : null;
-            abort_if(! $product || $product->archived || ! $product->published || ($balances[$id]->available ?? 0) < $quantity, 409);
-            $edition = $editions->get($product->published);
-            abort_unless($edition && $edition->product_id === $product->id, 409);
-            $data = json_decode($edition->content, true, flags: JSON_THROW_ON_ERROR);
-            $price = $edition->price;
-            abort_unless(($data['verified'] ?? null) === true && is_int($price) && $price > 0 && $price % 100 === 0 && $price === $data['price']
-                && in_array($data['kind'], ['single', 'set'], true), 409);
-            $matches = array_values(array_filter($data['variants'], fn ($v) => $v['id'] === $id));
-            abort_unless(count($matches) === 1, 409);
-            $colour = $matches[0]['colour'] ?? null;
-            $size = $matches[0]['size'] ?? null;
-            abort_unless(Piece::combination($size, $colour, $data['kind']) === $sku->combination, 409);
-            $line = (new Poisha($price))->times($quantity);
-            $subtotal = $subtotal->plus($line);
-            $lines[] = [
-                'sku_id' => $id, 'edition_id' => $edition->id, 'name' => $data['name'], 'kind' => $data['kind'],
-                'colour' => $colour, 'size' => $size, 'quantity' => $quantity, 'unit_price' => $price, 'line_total' => $line->value,
-            ];
+            $line = $selection->sale($id, $quantity);
+            $subtotal = $subtotal->plus(new Poisha($line['line_total']));
+            $lines[] = $line;
         }
 
         $fees = match ($zone) {
@@ -95,7 +67,7 @@ final readonly class Quote
      * @param  array<mixed>  $items
      * @return array<int,int>
      */
-    private static function basket(array $items): array
+    public static function basket(array $items): array
     {
         abort_unless(array_is_list($items) && $items !== [] && count($items) <= self::MAX_ROWS, 422);
         $remaining = self::MAX_UNITS;

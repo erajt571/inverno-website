@@ -38,4 +38,11 @@ final readonly class Channel
             (new OwnerAccess)->lockOwner($this->epoch);
         }
     }
+
+    public function ownerEpoch(): int
+    {
+        abort_unless($this->epoch !== null, 403);
+
+        return $this->epoch;
+    }
 }

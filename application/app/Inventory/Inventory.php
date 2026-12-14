@@ -15,7 +15,8 @@ final class Inventory
 {
     /**
      * Missing means unknown or blocked. Only the current event supplies physical stock.
-     * There are no order-owned reservations yet. Introduce their sum here with P3C.
+     * Public reads use a single consistent statement. Writers first lock the physical
+     * rows, then take a current read of reservations, independent of any older snapshot.
      *
      * @param  list<int>  $ids
      * @return array<int,Balance>
@@ -25,12 +26,23 @@ final class Inventory
         $query = DB::table('verified_stock as s')
             ->join('stock_events as e', fn ($join) => $join->on('e.sku_id', 's.sku_id')->on('e.revision', 's.revision'))
             ->whereIn('s.sku_id', $ids)->where('s.independent', true)->orderBy('s.sku_id');
+        $query->select(['s.sku_id', 's.revision', 'e.physical']);
+        if (! $lock) {
+            $query->selectSub(DB::table('reservations')->whereColumn('sku_id', 's.sku_id')
+                ->selectRaw('COALESCE(SUM(quantity), 0)'), 'reserved');
+        }
+        $rows = ($lock ? $query->lockForUpdate() : $query)->get();
+        $reserved = [];
         if ($lock) {
-            $query->lockForUpdate();
+            $reservations = DB::table('reservations')->whereIn('sku_id', $ids)
+                ->orderBy('sku_id')->orderBy('order_id')->lockForUpdate()->get();
+            foreach ($reservations as $reservation) {
+                $reserved[$reservation->sku_id] = ($reserved[$reservation->sku_id] ?? 0) + $reservation->quantity;
+            }
         }
         $result = [];
-        foreach ($query->get(['s.sku_id', 's.revision', 'e.physical']) as $row) {
-            $result[$row->sku_id] = new Balance($row->revision, $row->physical, 0);
+        foreach ($rows as $row) {
+            $result[$row->sku_id] = new Balance($row->revision, $row->physical, (int) ($row->reserved ?? $reserved[$row->sku_id] ?? 0));
         }
 
         return $result;
@@ -79,10 +91,11 @@ final class Inventory
         $product = (new Catalogue)->lock($input['product'], $input['product_revision']);
         $sku = $input['sku'];
         $combination = DB::table('skus')->where('product_id', $product->id)->where('id', $sku)->lockForUpdate()->value('combination');
-        abort_unless($combination && $this->active($product, $sku, $combination), 409);
-
         $stock = DB::table('verified_stock')->where('sku_id', $sku);
         $before = self::balances([$sku], true)[$sku] ?? null;
+        // Retirement blocks new stock initialization, but counts must remain correctable
+        // while a confirmed order still owns units of this historical SKU.
+        abort_unless($combination && (($before->reserved ?? 0) > 0 || $this->active($product, $sku, $combination)), 409);
         $quantity = $input['quantity'];
         if ($input['action'] === 'initialize') {
             // A blocked mapping is still occupied. Never initialize it again or reuse its pool.

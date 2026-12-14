@@ -14,6 +14,7 @@ final readonly class Receipt
         public int $totalMax,
         public bool $deliveryAgreed,
         #[SensitiveParameter] private string $token,
+        public string $status = 'pending',
     ) {}
 
     public function privateToken(): string

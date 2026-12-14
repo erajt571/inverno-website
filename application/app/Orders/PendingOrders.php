@@ -45,9 +45,26 @@ final readonly class PendingOrders
         #[SensitiveParameter] string $request,
         Zone $zone = Zone::Unknown,
     ): Receipt {
+        return $this->place($channel, $key, $request, $zone, false);
+    }
+
+    public function createConfirmed(
+        Channel $channel,
+        #[SensitiveParameter] string $key,
+        #[SensitiveParameter] string $request,
+        Zone $zone,
+    ): Receipt {
+        $channel->ownerEpoch();
+
+        return $this->place($channel, $key, $request, $zone, true);
+    }
+
+    private function place(Channel $channel, #[SensitiveParameter] string $key, #[SensitiveParameter] string $request, Zone $zone, bool $confirm): Receipt
+    {
         abort_if(strlen($request) > 32768, 422);
-        $reference = (new Operation)->run($channel->actor(), 'order.pending', $key, $request,
-            function (string $op) use ($channel, $request, $zone): string {
+        $reference = (new Operation)->run($channel->actor(), 'order.pending', $key, $confirm ? "confirm\0".$request : $request,
+            function (string $op) use ($channel, $request, $zone, $confirm): string {
+                abort_if($confirm && $zone === Zone::Unknown, 409, 'Agree delivery first');
                 $input = json_decode($request, true, 12);
                 abort_unless(is_array($input) && count($input) === 4 && ($input['agreed'] ?? null) === true
                     && is_array($input['items'] ?? null) && is_array($input['contact'] ?? null)
@@ -58,7 +75,7 @@ final readonly class PendingOrders
                     throw new Requote($quote);
                 }
 
-                return $this->persist($op, $channel, $quote, $contact);
+                return $this->persist($op, $channel, $quote, $contact, $confirm);
             }, $channel->authorize(...));
 
         // Only an encrypted reference is replayed by Operation. Never copy the bearer
@@ -70,31 +87,31 @@ final readonly class PendingOrders
         abort_unless($row !== null, 403);
 
         return new Receipt($reference, $row->total_min, $row->total_max, (bool) $row->delivery_agreed,
-            $this->secrets->recover('order:'.$reference.':1', $row->sealed, $row->verifier));
+            $this->secrets->recover('order:'.$reference.':1', $row->sealed, $row->verifier), $confirm ? 'confirmed' : 'pending');
     }
 
     /** @param array<string,string> $contact */
-    private function persist(string $op, Channel $channel, Quote $quote, #[SensitiveParameter] array $contact): string
+    private function persist(string $op, Channel $channel, Quote $quote, #[SensitiveParameter] array $contact, bool $confirm): string
     {
-        $phone = hash_hmac('sha256', "phone\0".$contact['phone'], Crypt::getKey());
-        $basket = array_column($quote->lines, 'quantity', 'sku_id');
-        $duplicateKey = hash_hmac('sha256', "pending\0".$phone.json_encode($basket, JSON_THROW_ON_ERROR), Crypt::getKey());
+        $protected = Snapshot::protect($contact);
+        $duplicateKey = Snapshot::duplicateKey($protected['phone_index'], $quote->lines);
         // Matching baskets already serialize on their SKUs. Use a current read after
         // those locks, even if discovery established an older repeatable-read view.
         $duplicate = DB::table('orders')->where('duplicate_key', $duplicateKey)->where('status', 'pending')
             ->whereRaw('created_at >= UTC_TIMESTAMP(6) - INTERVAL 24 HOUR')->sharedLock()->first(['id']);
         $reference = bin2hex(random_bytes(16));
         $id = DB::table('orders')->insertGetId([
-            'reference' => $reference, 'source' => $channel->source, 'revision' => 1, 'status' => 'pending',
+            'reference' => $reference, 'source' => $channel->source, 'revision' => null, 'status' => 'building',
             'duplicate_key' => $duplicateKey, 'possible_duplicate' => $duplicate !== null,
         ]);
-        $revision = DB::table('order_revisions')->insertGetId($quote->terms + [
-            'order_id' => $id, 'revision' => 1, 'operation_id' => $op, 'fingerprint' => $quote->fingerprint,
-            'phone_index' => $phone, 'contact' => Crypt::encryptString(json_encode($contact, JSON_THROW_ON_ERROR)),
-        ]);
-        DB::table('order_lines')->insert(array_map(fn ($line) => ['revision_id' => $revision] + $line, $quote->lines));
+        Snapshot::append($id, 1, $op, $quote->terms + $protected, $quote->lines, $quote->fingerprint);
+        DB::table('orders')->where('id', $id)->update(['status' => 'pending', 'revision' => 1]);
         DB::table('guest_credentials')->insert(['order_id' => $id, 'epoch' => 1] + $this->secrets->issue('order:'.$reference.':1'));
-        DB::table('outbox')->insert(['operation_id' => $op, 'topic' => 'order.pending']);
+        if ($confirm) {
+            Lifecycle::confirmNew($channel, $op, $reference);
+        } else {
+            DB::table('outbox')->insert(['operation_id' => $op, 'topic' => 'order.pending']);
+        }
 
         return $reference;
     }
@@ -103,7 +120,7 @@ final readonly class PendingOrders
      * @param  array<mixed>  $input
      * @return array<string,string>
      */
-    private static function contact(#[SensitiveParameter] array $input): array
+    public static function contact(#[SensitiveParameter] array $input): array
     {
         $limits = ['name' => 100, 'phone' => 32, 'district' => 80, 'area' => 120, 'address' => 500, 'note' => 500];
         abort_if(array_diff(array_keys($input), array_keys($limits)) !== [], 422);

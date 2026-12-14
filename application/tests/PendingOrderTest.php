@@ -4,15 +4,12 @@ declare(strict_types=1);
 
 namespace Tests;
 
-use App\Catalogue\Catalogue;
 use App\Catalogue\Piece;
 use App\Identity\GuestSecret;
-use App\Integrity\Operation;
 use App\Inventory\Inventory;
 use App\Models\User;
 use App\Orders\Channel;
 use App\Orders\PendingOrders;
-use App\Orders\Quote;
 use App\Orders\Receipt;
 use App\Orders\Requote;
 use App\Orders\Zone;
@@ -23,102 +20,10 @@ use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use OverflowException;
-use Symfony\Component\HttpKernel\Exception\HttpException;
 use Symfony\Component\Process\Process;
 
-final class PendingOrderTest extends OwnerTestCase
+final class PendingOrderTest extends OrderTestCase
 {
-    private PendingOrders $orders;
-
-    private Channel $web;
-
-    private Channel $manual;
-
-    private string $copy;
-
-    private string $proof;
-
-    private int $sku;
-
-    private int $product;
-
-    /** @var list<int> */
-    private array $fixtures = [];
-
-    /** @var list<array{sku:int,quantity:int}> */
-    private array $items;
-
-    protected function setUp(): void
-    {
-        parent::setUp();
-        DB::table('order_policy')->delete();
-        DB::table('order_policy')->insert(['id' => 1, 'version' => 1, 'terms' => 'Fixture policy']);
-        $this->orders = new PendingOrders($this->copy = random_bytes(32));
-        $this->web = Channel::website($this->proof = random_bytes(32));
-        $this->manual = Channel::instagram(User::query()->findOrFail(1), 1);
-        $this->sku = $this->piece(119000, 3);
-        $this->product = DB::table('skus')->find($this->sku)->product_id;
-        $this->items = [['sku' => $this->sku, 'quantity' => 1]];
-    }
-
-    protected function tearDown(): void
-    {
-        // These minimal price fixtures have no gallery. Keep them out of later shop tests.
-        DB::table('products')->whereIn('id', $this->fixtures)->update(['published' => null, 'archived' => true]);
-        DB::table('order_policy')->delete();
-        parent::tearDown();
-    }
-
-    // Minimal synthetic edition. PublicationTest covers the HTTP media and editorial gates.
-    private function piece(int $price, ?int $stock, string $kind = 'single'): int
-    {
-        $data = ['name' => 'Sample', 'verified' => true, 'kind' => $kind, 'variants' => [['size' => 'M', 'colour' => 'Wine']],
-            'gallery' => [], 'chart' => [], 'price' => $price];
-        $id = (int) (new Operation)->run('fixture', 'save', random_bytes(32), 'sample',
-            fn ($op) => (string) (new Catalogue)->save($data, $op));
-        $this->fixtures[] = $id;
-        $sku = DB::table('skus')->where('product_id', $id)->sole()->id;
-        if ($stock !== null) {
-            StockFixture::initialize($id, $sku, $stock);
-        }
-        $this->publish($id, $price);
-
-        return $sku;
-    }
-
-    private function publish(int $id, int $price, bool $retire = false): void
-    {
-        $product = DB::table('products')->find($id);
-        $data = json_decode($product->draft, true, flags: JSON_THROW_ON_ERROR);
-        $data['price'] = $price;
-        if ($retire) {
-            $data['variants'] = [];
-        }
-        $edition = DB::table('editions')->insertGetId(['product_id' => $id, 'revision' => $product->revision,
-            'content' => json_encode($data, JSON_THROW_ON_ERROR), 'price' => $price]);
-        DB::table('products')->where('id', $id)->update(['published' => $edition, 'revision' => $product->revision + 1]);
-    }
-
-    /** @param array<string,mixed> $changes */
-    private function body(Quote $quote, array $changes = []): string
-    {
-        return json_encode($changes + [
-            'items' => $this->items, 'fingerprint' => $quote->fingerprint, 'agreed' => true,
-            'contact' => ['name' => 'Fixture Guest', 'phone' => '01700-000 000', 'district' => 'Sample',
-                'area' => 'Example', 'address' => "  Test\n  Lane  ", 'note' => 'Private fixture'],
-        ], JSON_THROW_ON_ERROR);
-    }
-
-    private function denied(int $status, callable $action): void
-    {
-        try {
-            $action();
-            self::fail('Request was accepted');
-        } catch (HttpException $e) {
-            self::assertSame($status, $e->getStatusCode());
-        }
-    }
-
     private function revision(Receipt $receipt): object
     {
         $order = DB::table('orders')->where('reference', $receipt->reference)->sole();

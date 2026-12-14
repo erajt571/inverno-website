@@ -210,6 +210,8 @@ final class InventoryTest extends OwnerTestCase
     public function test_legacy_preflight_and_downgrade_guards_preserve_rows(): void
     {
         $migration = require database_path('migrations/2026_12_14_000008_inventory.php');
+        $fulfillment = require database_path('migrations/2026_12_14_000010_fulfillment.php');
+        $fulfillment->down();
         DB::table('stock_events')->truncate();
         DB::table('verified_stock')->delete();
         $migration->down();
@@ -226,6 +228,7 @@ final class InventoryTest extends OwnerTestCase
         } finally {
             DB::table('verified_stock')->delete();
             $migration->up();
+            $fulfillment->up();
         }
         $this->record($this->opening());
         try {

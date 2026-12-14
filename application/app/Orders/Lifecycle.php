@@ -1,0 +1,249 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Orders;
+
+use App\Integrity\Operation;
+use App\Inventory\Inventory;
+use DomainException;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
+use SensitiveParameter;
+use Symfony\Component\HttpKernel\Exception\HttpException;
+
+final class Lifecycle
+{
+    private const ACTIONS = [
+        'confirm' => [],
+        'edit' => ['items', 'zone', 'contact', 'agreed', 'fingerprint'],
+        'pack' => ['checked'],
+        'cancel' => [],
+        'dispatch' => ['handed_over', 'tracking', 'exception', 'exception_verified'],
+        'correct_tracking' => ['tracking'],
+    ];
+
+    /**
+     * @param  array<string,mixed>  $command
+     * @return array<string,mixed>
+     */
+    public function perform(Channel $channel, #[SensitiveParameter] string $key, #[SensitiveParameter] array $command): array
+    {
+        $channel->ownerEpoch();
+        abort_unless(DB::transactionLevel() === 0 && strlen($key) === 32, 422);
+        $bytes = json_encode($command, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+        $result = (new Operation)->run($channel->actor(), 'order.change', $key, $bytes,
+            fn (string $op) => json_encode(self::transition($channel, $command, $op), JSON_THROW_ON_ERROR),
+            $channel->authorize(...));
+
+        return json_decode($result, true, flags: JSON_THROW_ON_ERROR);
+    }
+
+    // Only inside the creating Instagram operation. No nested operation or pending commit.
+    public static function confirmNew(Channel $channel, string $op, string $reference): void
+    {
+        $channel->ownerEpoch();
+        abort_unless(DB::transactionLevel() === 1 && DB::table('order_revisions as r')
+            ->join('orders as o', 'o.id', 'r.order_id')->join('operations as p', 'p.id', 'r.operation_id')
+            ->where('o.source', 'instagram')->where('o.reference', $reference)->where('p.id', $op)
+            ->where('p.action', 'order.pending')->whereNull('p.result')->exists(), 403);
+        self::transition($channel, ['action' => 'confirm', 'reference' => $reference, 'revision' => 1, 'version' => 1], $op);
+    }
+
+    /**
+     * @param  array<string,mixed>  $command
+     * @return array<string,mixed>
+     */
+    public function preview(Channel $channel, #[SensitiveParameter] array $command): array
+    {
+        $channel->ownerEpoch();
+
+        return DB::transaction(function () use ($channel, $command) {
+            $channel->authorize();
+
+            return self::transition($channel, $command, null);
+        }, 3);
+    }
+
+    /**
+     * @param  array<string,mixed>  $input
+     * @return array<string,mixed>
+     */
+    private static function transition(Channel $channel, #[SensitiveParameter] array $input, ?string $op): array
+    {
+        $action = $input['action'] ?? null;
+        $reference = $input['reference'] ?? null;
+        abort_unless(is_string($action) && isset(self::ACTIONS[$action])
+            && is_string($reference) && preg_match('/\A[a-f0-9]{32}\z/', $reference)
+            && is_int($input['version'] ?? null) && is_int($input['revision'] ?? null)
+            && array_diff(array_keys($input), ['action', 'reference', 'revision', 'version'], self::ACTIONS[$action]) === [], 422);
+
+        // Discover immutable lines without holding an order lock across a stock wait.
+        $order = DB::table('orders')->where('reference', $reference)->first();
+        abort_unless($order && $order->version === $input['version'] && $order->revision === $input['revision'], 409, 'Stale order');
+        $revision = DB::table('order_revisions')->where('order_id', $order->id)->where('revision', $order->revision)->firstOrFail();
+        $lines = Snapshot::lines($revision->id);
+        $basket = Snapshot::quantities($lines);
+        $target = $basket;
+        $policy = null;
+        if ($action === 'edit') {
+            abort_unless(is_array($input['items'] ?? null), 422);
+            $target = Quote::basket($input['items']);
+            $policy = DB::table('order_policy')->where('id', 1)->sharedLock()->first();
+        }
+        $selection = Selection::lock(array_keys($basket + $target));
+        $current = DB::table('orders')->where('id', $order->id)->lockForUpdate()->firstOrFail();
+        abort_if($current->version !== $order->version || $current->revision !== $order->revision
+            || $current->status !== $order->status, 409, 'Stale order');
+        $allocation = Allocation::verify($current, $selection, $basket);
+        if (in_array($action, ['confirm', 'pack', 'dispatch'], true)) {
+            $selection->verifyIdentity($lines);
+        }
+        $from = $current->status;
+        $next = match (true) {
+            $action === 'confirm' && $from === 'pending' => 'confirmed',
+            $action === 'pack' && $from === 'confirmed' => 'packed',
+            $action === 'dispatch' && $from === 'packed', $action === 'correct_tracking' && $from === 'dispatched' => 'dispatched',
+            $action === 'cancel' && in_array($from, ['pending', 'confirmed', 'packed'], true) => 'cancelled',
+            $action === 'edit' && in_array($from, ['pending', 'confirmed', 'packed'], true) => $from === 'pending' ? 'pending' : 'confirmed',
+            default => abort(409, 'Invalid order state'),
+        };
+        // Only the no-receipts path is supported until the verified P4 ledger exists.
+        abort_if($current->payment_state !== 'none' && $action !== 'correct_tracking', 409, 'Payment review required');
+        $proposal = null;
+        $tracking = null;
+        $exception = null;
+        if ($action === 'edit') {
+            $proposal = Amendment::propose($current, $revision, $lines, $target, $selection, $policy, $input);
+        } elseif ($action === 'confirm') {
+            abort_unless($revision->delivery_agreed, 409, 'Agree delivery first');
+            if ($op === null) {
+                foreach ($basket as $sku => $quantity) {
+                    $selection->sale($sku, $quantity, price: false);
+                }
+            }
+        } elseif ($action === 'pack' || $action === 'dispatch') {
+            $allocation->packable();
+            abort_unless($revision->delivery_agreed, 409, 'Agree delivery first');
+        }
+        if ($op === null) {
+            $preview = ['reference' => $reference, 'version' => $order->version, 'revision' => $order->revision,
+                'status' => $from, 'lines' => $lines, 'total_min' => $revision->total_min, 'total_max' => $revision->total_max];
+            if ($proposal) {
+                $preview['proposal'] = ['lines' => $proposal->lines, 'terms' => $proposal->terms, 'fingerprint' => $proposal->fingerprint];
+            }
+
+            return $preview;
+        }
+
+        $number = $order->revision;
+        $changes = [];
+        if ($proposal) {
+            $changes['duplicate_key'] = $proposal->agree($current, $op, $input);
+            $number++;
+        }
+        if ($action === 'confirm' || ($action === 'edit' && $next === 'confirmed')) {
+            $allocation->replace($target, $number);
+        } elseif ($action === 'cancel') {
+            $allocation->release();
+        } elseif ($action === 'pack') {
+            abort_unless(($input['checked'] ?? null) === true, 422, 'Check packed items');
+        } elseif ($action === 'dispatch' || $action === 'correct_tracking') {
+            [$tracking, $exception] = self::tracking($input);
+            if ($action === 'dispatch') {
+                abort_unless(($input['handed_over'] ?? null) === true, 422, 'Confirm actual handover');
+                $allocation->dispatch($op, $channel->ownerEpoch());
+            }
+        }
+
+        $version = $order->version + 1;
+        $updated = DB::table('orders')->where('id', $order->id)->where('version', $order->version)
+            ->update($changes + ['revision' => $number, 'version' => $version, 'status' => $next]);
+        abort_unless($updated === 1, 409, 'Stale order');
+        DB::table('order_events')->insert([
+            'order_id' => $order->id, 'revision' => $number, 'version' => $version, 'operation_id' => $op,
+            'actor' => $channel->actor(), 'epoch' => $channel->ownerEpoch(), 'action' => $action,
+            'previous' => $from, 'status' => $next, 'tracking' => $tracking,
+        ]);
+        if ($action === 'dispatch') {
+            DB::table('parcels')->insert(['order_id' => $order->id, 'revision' => $number, 'operation_id' => $op,
+                'cod' => $revision->total_max, 'exception' => $exception]);
+        }
+        DB::table('outbox')->insert(['operation_id' => $op, 'topic' => 'order.'.$action]);
+
+        return ['reference' => $reference, 'version' => $version, 'revision' => $number, 'status' => $next];
+    }
+
+    /**
+     * @param  array<string,mixed>  $input
+     * @return array{?string,?string}
+     */
+    private static function tracking(#[SensitiveParameter] array $input): array
+    {
+        if (isset($input['tracking'])) {
+            abort_unless(! isset($input['exception']) && ! isset($input['exception_verified']) && is_string($input['tracking'])
+                && preg_match('/\A[A-Za-z0-9][A-Za-z0-9._-]{0,79}\z/', $input['tracking']), 422, 'Check tracking identifier');
+
+            return [Crypt::encryptString($input['tracking']), null];
+        }
+        $note = $input['exception'] ?? null;
+        abort_unless($input['action'] === 'dispatch' && ($input['exception_verified'] ?? null) === true
+            && is_string($note) && mb_strlen(trim($note)) >= 8 && mb_strlen($note) <= 255
+            && ! preg_match('/\p{C}/u', $note) && preg_match('/\p{L}/u', $note), 422, 'Tracking or verified exception required');
+
+        return [null, Crypt::encryptString(trim($note))];
+    }
+
+    /**
+     * Each row has its own random retry key. A failed row cannot roll back another.
+     *
+     * @param  array<mixed>  $rows
+     * @return list<array<string,mixed>>
+     */
+    public function batch(Channel $channel, string $action, #[SensitiveParameter] array $rows, bool $preview = false): array
+    {
+        $channel->ownerEpoch();
+        abort_unless(in_array($action, ['pack', 'dispatch'], true) && array_is_list($rows)
+            && count($rows) <= 100 && DB::transactionLevel() === 0, 422);
+        $results = [];
+        foreach ($rows as $row) {
+            try {
+                $command = $row['command'] ?? null;
+                abort_unless(is_array($command) && ($command['action'] ?? null) === $action && is_string($row['key'] ?? null), 422);
+                $result = $preview ? $this->preview($channel, $command) : $this->perform($channel, $row['key'], $command);
+                $results[] = ['ok' => true, 'result' => $result];
+            } catch (HttpException $error) {
+                $results[] = ['ok' => false, 'code' => $error->getStatusCode(), 'reason' => $error->getMessage() ?: 'Request declined'];
+            } catch (DomainException) {
+                $results[] = ['ok' => false, 'code' => 409, 'reason' => 'Retry key conflict'];
+            } catch (QueryException) {
+                $results[] = ['ok' => false, 'code' => 503, 'reason' => 'Retry this row with its original key'];
+            }
+        }
+
+        return $results;
+    }
+
+    /** @return list<array{sku:int,shortage:int,reference:string,quantity:int}> */
+    public function shortages(Channel $channel): array
+    {
+        $channel->ownerEpoch();
+
+        return DB::transaction(function () use ($channel) {
+            $channel->authorize();
+            $rows = DB::table('reservations as r')->join('orders as o', 'o.id', 'r.order_id')
+                ->orderBy('r.sku_id')->orderBy('r.order_id')->get(['r.sku_id', 'r.quantity', 'o.reference']);
+            $balances = Inventory::balances($rows->pluck('sku_id')->unique()->values()->all());
+            $affected = [];
+            foreach ($rows as $row) {
+                $shortage = $balances[$row->sku_id]->shortage ?? null;
+                if ($shortage > 0) {
+                    $affected[] = ['sku' => $row->sku_id, 'shortage' => $shortage, 'reference' => $row->reference, 'quantity' => $row->quantity];
+                }
+            }
+
+            return $affected;
+        }, 3);
+    }
+}

@@ -62,6 +62,10 @@ function revise() {
   agreement.value = false
   dirty.value = true
 }
+function removeItem(index: number) {
+  items.value.splice(index, 1)
+  revise()
+}
 function add() {
   if (!selection.value) return
   items.value.push({ sku: selection.value, quantity: 1 })
@@ -190,10 +194,7 @@ function submit(action: string) {
           <button
             type="button"
             :aria-label="'Remove ' + option(item.sku).name"
-            @click="
-              items.splice(i, 1)
-              revise()
-            "
+            @click="removeItem(i)"
           >
             ×
           </button>

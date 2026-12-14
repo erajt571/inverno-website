@@ -87,6 +87,11 @@ function ready() {
     },
   )
 }
+function deferRow(row: Choice) {
+  row.lines = []
+  validated.value = false
+  dirty.value = remaining.value.length > 0
+}
 function submit() {
   const saving = validated.value
   const active = remaining.value
@@ -199,10 +204,7 @@ function submit() {
         <button
           v-if="row.reason && row.lines.length"
           type="button"
-          @click="
-            row.lines = []
-            validated = false
-          "
+          @click="deferRow(row)"
         >
           Leave for later
         </button>

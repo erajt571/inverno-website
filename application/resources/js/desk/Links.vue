@@ -57,6 +57,10 @@ async function manage(action: string) {
     },
   )
 }
+function clearAccess() {
+  link.value = ''
+  verified.value = false
+}
 async function copy() {
   try {
     await navigator.clipboard.writeText(link.value)
@@ -71,10 +75,7 @@ async function copy() {
 <template>
   <details
     class="card"
-    @toggle="
-      link = ''
-      verified = false
-    "
+    @toggle="clearAccess"
   >
     <summary>
       Private customer link · {{ active ? 'Active' : 'Inactive' }}

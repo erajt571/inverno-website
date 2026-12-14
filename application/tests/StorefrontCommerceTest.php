@@ -15,7 +15,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
 use Symfony\Component\HttpFoundation\Response;
 
-final class GuestTest extends OrderTestCase
+final class StorefrontCommerceTest extends OrderTestCase
 {
     /** @var array<string,string> */
     private array $jar = [];

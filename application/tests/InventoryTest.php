@@ -15,6 +15,7 @@ use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use PHPUnit\Framework\Attributes\Group;
 use RuntimeException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Symfony\Component\Process\Process;
@@ -207,6 +208,7 @@ final class InventoryTest extends OwnerTestCase
         }
     }
 
+    #[Group('empty-order-history')]
     public function test_legacy_preflight_and_downgrade_guards_preserve_rows(): void
     {
         $migration = require database_path('migrations/2026_12_14_000008_inventory.php');

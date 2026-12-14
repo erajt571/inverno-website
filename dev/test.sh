@@ -10,4 +10,7 @@ npm run build
 php artisan migrate --no-interaction
 php artisan migrate:rollback --no-interaction
 php artisan migrate --no-interaction
-vendor/bin/phpunit --fail-on-warning --fail-on-risky --fail-on-skipped --fail-on-empty-test-suite --testdox tests
+# Exercise the offline downgrade before any durable order fixtures exist.
+set -- --fail-on-warning --fail-on-risky --fail-on-skipped --fail-on-empty-test-suite --testdox
+vendor/bin/phpunit "$@" --group empty-order-history tests
+vendor/bin/phpunit "$@" --exclude-group empty-order-history tests

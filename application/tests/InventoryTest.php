@@ -214,6 +214,8 @@ final class InventoryTest extends OwnerTestCase
         $migration = require database_path('migrations/2026_12_14_000008_inventory.php');
         $fulfillment = require database_path('migrations/2026_12_14_000010_fulfillment.php');
         $finance = require database_path('migrations/2026_12_14_000014_finance.php');
+        $delivery = require database_path('migrations/2026_12_14_000015_delivery.php');
+        $delivery->down();
         $finance->down();
         $fulfillment->down();
         DB::table('stock_events')->truncate();
@@ -234,6 +236,7 @@ final class InventoryTest extends OwnerTestCase
             $migration->up();
             $fulfillment->up();
             $finance->up();
+            $delivery->up();
         }
         $this->record($this->opening());
         try {

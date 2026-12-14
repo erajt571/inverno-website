@@ -15,6 +15,9 @@ final class Funds
     /** @var array<int,int> */
     private array $free = [];
 
+    /** @var array<int,int> */
+    private array $assigned = [];
+
     /** @var array<int,array<int,int>> */
     private array $refunds = [];
 
@@ -29,7 +32,18 @@ final class Funds
 
     public function available(int $entry): int
     {
-        return $this->free[$entry] ?? array_sum($this->refunds[$entry] ?? []);
+        return isset($this->free[$entry]) ? $this->free[$entry] + ($this->assigned[$entry] ?? 0) : array_sum($this->refunds[$entry] ?? []);
+    }
+
+    /** @return array<int,int> */
+    public function sources(): array
+    {
+        $active = [];
+        foreach ($this->free as $entry => $amount) {
+            $active[$entry] = $amount + ($this->assigned[$entry] ?? 0);
+        }
+
+        return $active;
     }
 
     public function receive(int $entry, int $amount): void
@@ -52,7 +66,24 @@ final class Funds
     /** @return array<int,int> */
     public function allocate(int $amount): array
     {
-        return self::take($this->free, $amount);
+        $parts = self::take($this->free, $amount);
+        foreach ($parts as $entry => $part) {
+            $this->assigned[$entry] = ($this->assigned[$entry] ?? 0) + $part;
+        }
+
+        return $parts;
+    }
+
+    /** @return array<int,int> */
+    public function release(): array
+    {
+        $parts = $this->assigned;
+        foreach ($parts as $entry => $part) {
+            $this->free[$entry] += $part;
+        }
+        $this->assigned = [];
+
+        return $parts;
     }
 
     /** @return array<int,int> */
@@ -60,6 +91,7 @@ final class Funds
     {
         abort_unless($amount > 0 && $amount <= $this->available($original), 409, 'Correction exceeds balance');
         if (isset($this->free[$original])) {
+            abort_if($amount > $this->free[$original], 409, 'Correction exceeds balance');
             $this->free[$original] -= $amount;
             $this->paid -= $amount;
 

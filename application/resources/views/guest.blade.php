@@ -85,21 +85,43 @@
 <button class="primary">View order ↗</button></form>
 @elseif($screen==='status')
 <span class="eyebrow">Private &nbsp; / &nbsp; Order status</span>
+@php($resolved = $delivery && $delivery['state'] !== 'pending')
+@if($resolved)
+<h1><i>{{ ['delivered'=>'Delivered', 'partial'=>'Partially delivered', 'failed'=>'Delivery unsuccessful'][$delivery['state']] }}.</i></h1>
+<p>{{ $delivery['day'] }} · {{ $delivery['state']==='failed'?'No pieces accepted.':'Accepted pieces are included in your current total.' }}</p>
+@else
 <h1><i>{{ ucfirst($state) }}.</i></h1>
 <p>{{ ['pending'=>'Awaiting confirmation. Stock isn’t reserved yet.', 'confirmed'=>'Your order is confirmed.', 'packed'=>'Packed and awaiting handover.', 'dispatched'=>'Your parcel has been handed to the courier.', 'cancelled'=>'Your order has been cancelled.'][$state] }}</p>
+@endif
 <p class="reference">Reference &nbsp; {{ $reference }}<br>Mobile &nbsp; ••• {{ $phone }}</p>
 @if($tracking!==null)<p>Tracking number &nbsp; <strong>{{ $tracking }}</strong></p>@endif
+@if($resolved)
+@foreach($lines as $i => $line)
+@php($part = $delivery['lines'][$i])
+<div class="sumRow"><span>{{ $line['name'] }} · {{ $part['accepted'] }} accepted
+<small>{{ implode(' · ',array_filter([$line['colour'],$line['size']])) }}</small>
+@if($part['returning'])<small>{{ $part['returning'] }} returning</small>@endif
+@if($part['missing'])<small>{{ $part['missing'] }} under review</small>@endif
+</span><span>{{ $money($part['net']) }}</span></div>
+@endforeach
+<div class="sumRow"><span>Agreed delivery</span><span>{{ $money($delivery['fee']) }}</span></div>
+<div class="sumRow total"><span>Current total</span><span>{{ $money($delivery['total']) }}</span></div>
+@else
 @foreach($lines as $line) @include('order-line') @endforeach
 @if($state==='cancelled')<p><strong>{{ !empty($balance['refund']) ? 'No payment due from you.' : 'No payment due.' }}</strong> No stock is held.</p>@endif
 <div class="sumRow total"><span>{{ $state==='cancelled'?'Previous ':'' }}{{ $estimated?'Estimated total':'Total' }}</span><span>{{ $range($min,$max) }}</span></div>
+@endif
 @if($balance === null)
 <p>Payment details are under review.</p>
 @else
 @if($balance['paid'])<div class="sumRow"><span>Payment received</span><span>{{ $money($balance['paid']) }}</span></div>@endif
 @if($balance['returned'])<div class="sumRow"><span>Refunded</span><span>{{ $money($balance['returned']) }}</span></div>@endif
+@if($resolved && !$delivery['verified'])<p>Courier payment is being verified. Please don’t pay again while we check.</p>@endif
 @if($balance['refund'])
 <div class="sumRow total"><span>Refund due to you</span><span>{{ $money($balance['refund']) }}</span></div>
-@elseif($balance['due'] !== null && $state !== 'cancelled')
+@elseif($resolved && $delivery['verified'])
+<div class="sumRow total"><span>Balance remaining</span><span>{{ $money($balance['due']) }}</span></div>
+@elseif(!$resolved && $balance['due'] !== null && $state !== 'cancelled')
 <div class="sumRow total"><span>Remaining on delivery</span><span>{{ $money($balance['due']) }}</span></div>
 @elseif($balance['due'] === null)
 <p>We’ll confirm the balance when delivery is agreed.</p>

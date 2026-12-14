@@ -125,6 +125,30 @@ final class WorkflowTest extends OrderTestCase
         self::assertSame($expected, explode(':', $peer->getOutput())[1]);
     }
 
+    public function test_delivery_collection_correction_and_refund_races_share_the_same_serialization(): void
+    {
+        $ref = $this->packed();
+        $this->runCommand($this->dispatch($ref));
+        $order = $this->order($ref);
+        $line = DB::table('order_lines')->where('revision_id', DB::table('order_revisions')->where('order_id', $order->id)->sole()->id)->sole();
+        $outcome = $this->command($ref, 'outcome', ['verified' => true, 'finance' => 0, 'day' => now('Asia/Dhaka')->toDateString(),
+            'fee' => 8000, 'lines' => [['line' => $line->id, 'accepted' => 1, 'returning' => 0, 'missing' => 0]]]);
+        $collection = $this->command($ref, 'collection', ['finance' => 0, 'verified' => true, 'amount' => 130000]);
+        $this->race(fn () => $this->runCommand($outcome), $collection);
+        $collection['finance'] = 1;
+        $late = $this->command($ref, 'receipt', ['method' => 'cash', 'verified' => true, 'reason' => 'late', 'amount' => 500, 'finance' => 1]);
+        $this->race(fn () => $this->runCommand($collection), $late);
+        $correction = ['finance' => 2, 'amount' => 128000, 'previous' => 4, 'reason' => 'correction'] + $collection;
+        $refund = $this->command($ref, 'refund', ['method' => 'bank', 'verified' => true, 'amount' => 1000, 'finance' => 2]);
+        $this->race(fn () => $this->runCommand($correction), $refund);
+        $refund['finance'] = 3;
+        $this->race(fn () => $this->runCommand($refund), $refund);
+        $this->assertBalance(2, 0);
+        self::assertSame(4, DB::table('parcel_reports')->where('order_id', $order->id)->count());
+        self::assertSame(1, DB::table('financial_events')->where('order_id', $order->id)->where('kind', 'refund')->count());
+        self::assertSame(127000, (new StudioRead)->page(['screen' => 'order', 'id' => $order->id])['order']->balance['net']);
+    }
+
     public function test_payment_races_invalidate_both_financial_and_fulfillment_previews(): void
     {
         $ref = $this->packed();

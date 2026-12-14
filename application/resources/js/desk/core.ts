@@ -51,6 +51,7 @@ export type Header = {
   possible_duplicate: boolean
 }
 export type Row = Header & {
+  delivery_state?: string
   refund_due: number
   name: string
   total_min: number
@@ -69,14 +70,48 @@ export type Payment = {
   created_at: string
 }
 export type Amounts = {
+  total: number | null
   paid: number
   returned: number
   net: number
   due: number | null
   refund: number
 }
+export type Delivery = {
+  state: 'pending' | 'delivered' | 'partial' | 'failed'
+  day: string | null
+  today: string
+  earliest: string
+  fee: number
+  shipped: number[]
+  lines: {
+    line: number
+    accepted: number
+    returning: number
+    missing: number
+    net: number
+  }[]
+  returning_units: number
+  missing_units: number
+  gross: number | null
+  expected: number
+  collection: number | null
+  outcome: number | null
+}
 export type Order = Header & {
-  balance: Amounts & { history: Payment[]; since?: string }
+  balance: Amounts & {
+    history: Payment[]
+    since?: string
+    delivery: Delivery | null
+    reports: {
+      entry: number
+      created_at: string
+      kind: string
+      state: string
+      amount: number | null
+      details: { previous?: number; day?: string }
+    }[]
+  }
   contact: Contact
   terms: Terms
   lines: Line[]
@@ -171,6 +206,14 @@ export const dirty = ref(false),
   notice = ref(''),
   locked = ref(false)
 export const problems: Record<string, string> = {
+  'Check outcome date': 'Choose the delivery date between handover and today.',
+  'Check delivery details':
+    'Check the agreed delivery charge and every shipped line.',
+  'Check shipped quantities': 'Account for every piece sent with this parcel.',
+  'Agree outcome first': 'Confirm the changed total with the customer.',
+  'Check correction': 'Check the latest record and confirm the correction.',
+  'Check gross collection':
+    'Enter a new verified courier total, including zero if confirmed.',
   'Stale payment': 'Payments changed. Refresh and check the balance first.',
   'Check amount': 'Check the exact amount, method and reference.',
   'Agree exact amount': 'Confirm the exact amount including poisha.',
@@ -357,4 +400,39 @@ export function save<T>(
   const operation = key(),
     snapshot = JSON.parse(JSON.stringify(data))
   return run(() => request<T>(task, snapshot, operation, zone), done, true)
+}
+
+export function poisha(text: string) {
+  const match = /^(\d{1,14})(?:\.(\d{1,2}))?$/.exec(text)
+  if (!match) return null
+  const n = Number(match[1] + (match[2] || '').padEnd(2, '0'))
+  return Number.isSafeInteger(n) ? n : null
+}
+
+export function financialChange(
+  order: Order,
+  command: object,
+  done: () => void,
+) {
+  if (locked.value) return
+  const operation = key()
+  const data = JSON.parse(JSON.stringify(command))
+  return run(
+    async () => {
+      const result = await request<{
+        reference: string
+        finance: number
+        entry: number
+      }>('change', data, operation)
+      if (
+        result.reference !== order.reference ||
+        result.finance !== order.finance + 1 ||
+        !Number.isSafeInteger(result.entry) ||
+        result.entry < 2
+      )
+        throw new Error()
+    },
+    done,
+    true,
+  )
 }

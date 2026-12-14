@@ -98,11 +98,13 @@ final readonly class GuestAccess
             $tracking = $row->status === 'dispatched' ? DB::table('order_events')->where('order_id', $row->order_id)
                 ->whereNotNull('tracking')->orderByDesc('version')->value('tracking') : null;
 
+            $ledger = $row->header->payment_state === 'none' ? Ledger::read($row->header) : null;
+
             return ['reference' => $row->reference, 'state' => $row->status,
                 'phone' => substr($contact['phone'], -3), 'tracking' => $tracking ? Crypt::decryptString($tracking) : null,
                 'lines' => Snapshot::lines($revision->id), 'min' => $revision->total_min, 'max' => $revision->total_max,
                 'estimated' => ! $revision->delivery_agreed,
-                'balance' => $row->header->payment_state === 'none' ? Ledger::read($row->header)->summary() : null];
+                'balance' => $ledger?->summary(), 'delivery' => $ledger?->customerDelivery()];
         }, 3);
     }
 

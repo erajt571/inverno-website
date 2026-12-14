@@ -26,6 +26,11 @@ final class Ledger
 
     private Funds $funds;
 
+    private ?Delivery $delivery = null;
+
+    /** @var list<array<string,mixed>> */
+    private array $reports = [];
+
     /** @var list<object> */
     private array $payments = [];
 
@@ -41,11 +46,25 @@ final class Ledger
         $ledger = new self($order->id);
         $facts = Obligations::history($order);
         $query = DB::table('financial_events')->where('order_id', $order->id)->orderBy('entry');
-        foreach (($lock ? $query->lockForUpdate() : $query)->get() as $row) {
+        $stream = ($lock ? $query->lockForUpdate() : $query)->get();
+        $reports = [];
+        if ($order->status === 'dispatched') {
+            $sources = DB::table('parcel_reports')->where('order_id', $order->id)->orderBy('entry');
+            $reports = ($lock ? $sources->lockForUpdate() : $sources)->get()->keyBy('entry')->all();
+        }
+        foreach ($stream as $row) {
             if (in_array($row->kind, ['terms', 'cancel', 'parcel'], true)) {
                 $fact = array_shift($facts);
                 abort_unless($fact !== null, 409, 'Payment review required');
                 $expected = $ledger->obligation($fact, (bool) $row->exact_agreed);
+            } elseif ($ledger->delivery !== null) {
+                $report = $reports[$row->entry] ?? abort(409, 'Payment review required');
+                unset($reports[$row->entry]);
+                [$expected, $source] = $ledger->post((array) $row, json_decode($report->details, true, flags: JSON_THROW_ON_ERROR));
+                self::check($source, $report);
+                if (in_array($row->kind, ['receipt', 'refund', 'reverse'], true)) {
+                    $ledger->payments[] = $row;
+                }
             } else {
                 $expected = $ledger->payment((array) $row);
                 $ledger->payments[] = $row;
@@ -56,29 +75,9 @@ final class Ledger
             abort_unless($lock && count($facts) === 1 && $facts[0]['operation_id'] === $append, 409, 'Payment review required');
             $ledger->insert($ledger->obligation(array_shift($facts), $exact));
         }
-        abort_unless($facts === [], 409, 'Payment review required');
+        abort_unless($reports === [] && $facts === [], 409, 'Payment review required');
 
         return $ledger;
-    }
-
-    // Offline P3 only. Replay a validated prefix after interrupted DDL/backfill.
-    public static function upgrade(object $order, bool $exists, bool $write): void
-    {
-        abort_unless($order->payment_state === 'none' && $order->status !== 'building'
-            && DB::table('order_revisions')->where('order_id', $order->id)->count() === $order->revision,
-            409, 'Payment review required');
-        $ledger = new self($order->id);
-        $rows = $exists ? DB::table('financial_events')->where('order_id', $order->id)->orderBy('entry')->get()->all() : [];
-        $facts = Obligations::history($order);
-        abort_unless(count($rows) <= count($facts), 409, 'Payment review required');
-        foreach ($facts as $i => $fact) {
-            $expected = $ledger->obligation($fact, false);
-            if (isset($rows[$i])) {
-                self::check($expected, $rows[$i]);
-            } elseif ($write) {
-                $ledger->insert($expected);
-            }
-        }
     }
 
     /** @param array<string,mixed> $expected */
@@ -115,6 +114,7 @@ final class Ledger
             abort_unless($this->due() === $fact['amount'], 409, 'Payment review required');
             $fact['allocation'] = ['version' => 1, 'receipts' => $this->funds->allocate($this->funds->net())];
             $this->closed = $kind;
+            $this->delivery = new Delivery($this->id, $this->entry + 1);
         }
 
         return $this->event($fact, $fact['allocation'] ?? [], $exact);
@@ -124,27 +124,106 @@ final class Ledger
      * @return array<string,mixed> */
     private function payment(array $input): array
     {
+        $parts = $this->applyPayment($input);
+
+        return $this->event($input, ['version' => 1, 'receipts' => $parts], (bool) $input['exact_agreed']);
+    }
+
+    /** @param array<string,mixed> $input
+     * @return array<int,int> */
+    private function applyPayment(array $input): array
+    {
         $amount = $input['amount'];
         $kind = $input['kind'];
         $original = $input['original'];
         $exact = (bool) $input['exact_agreed'];
-        abort_unless($this->revision > 0 && $this->closed !== 'parcel' && $input['actor'] === 'owner:1'
+        abort_unless($this->revision > 0 && $input['actor'] === 'owner:1'
             && $input['epoch'] > 0 && $amount > 0 && $amount <= Funds::MAX, 409, 'Payment review required');
         $next = $this->entry + 1;
         $parts = [];
         if ($kind === 'receipt') {
-            abort_if($this->closed !== null, 409, 'Payment review required');
+            abort_if($this->closed === 'cancel', 409, 'Payment review required');
             $this->funds->receive($next, $amount);
         } elseif ($kind === 'refund') {
             abort_if(($amount % 100 || $this->refund() % 100) && ! $exact, 422, 'Agree exact amount');
             $parts = $this->funds->refund($next, $amount, $this->refund());
         } else {
-            abort_unless($kind === 'reverse' && is_int($original), 422);
+            abort_unless($kind === 'reverse' && is_int($original) && ! $this->delivery?->courierCredit($original), 422);
             $parts = $this->funds->reverse($original, $amount);
         }
         $this->version++;
 
-        return $this->event($input, ['version' => 1, 'receipts' => $parts], $exact);
+        return $parts;
+    }
+
+    private function expected(): int
+    {
+        $direct = 0;
+        foreach ($this->funds->sources() as $entry => $amount) {
+            if (! $this->delivery?->courierCredit($entry)) {
+                $direct += $amount;
+            }
+        }
+
+        return max(0, (int) $this->total - $direct);
+    }
+
+    /** @return array<string,mixed>|null */
+    public function customerDelivery(): ?array
+    {
+        if (! $this->delivery) {
+            return null;
+        }
+        $status = $this->delivery->status();
+        $status['lines'] = array_map(fn ($line) => array_intersect_key($line, array_flip(['accepted', 'returning', 'missing', 'net'])), $status['lines']);
+
+        return $status + ['total' => $this->total, 'verified' => $this->delivery->gross !== null];
+    }
+
+    /**
+     * Each parcel adjustment releases only the previous live assignment and
+     * reassigns against the revised debt. Refunds consume only the surplus.
+     * Replay derives the split again and verifies both immutable records.
+     *
+     * @param  array<string,mixed>  $input
+     * @param  array<string,mixed>  $details
+     * @return array{array<string,mixed>,array<string,mixed>}
+     */
+    private function post(array $input, array $details): array
+    {
+        $delivery = $this->delivery ?? abort(409, 'Payment review required');
+        $kind = $input['kind'];
+        $next = $this->entry + 1;
+        $before = $this->total;
+        $released = $kind === 'refund' ? [] : $this->funds->release();
+        $parts = [];
+        if ($kind === 'outcome') {
+            abort_unless(is_bool($details['agreed'] ?? false), 422, 'Agree outcome first');
+            $this->total = $input['amount'] = $delivery->outcome($details, $next, $input['created_at']);
+            $this->version++;
+        } elseif ($kind === 'collection') {
+            abort_unless(($details['withdraw'] ?? false) === ($input['amount'] === null), 422, 'Check gross collection');
+            $parts = $delivery->collect($details, $next, $input['amount'], $this->funds);
+            $this->version++;
+        } else {
+            if ($kind !== 'refund') {
+                abort_unless(($details['reason'] ?? null) === ($kind === 'receipt' ? 'late' : 'correction'), 409, 'Check correction');
+            }
+            $parts = $this->applyPayment($input);
+        }
+        $assigned = $kind === 'refund' ? [] : $this->funds->allocate(min((int) $this->total, $this->funds->net()));
+        $allocation = ['version' => 2, 'parcel' => $delivery->handover, 'previous' => $next - 1,
+            'released' => $released, 'receipts' => $parts, 'assigned' => $assigned, 'obligation' => $this->total,
+            'adjustment' => $this->total - $before, 'source' => $details];
+        if ($kind === 'outcome') {
+            $allocation['accepted'] = $delivery->status()['lines'];
+        }
+        $event = $this->event($input, $allocation, (bool) $input['exact_agreed']);
+        $report = $delivery->report($event, $details, (int) $this->due(), $this->expected());
+        $this->reports[] = ['entry' => $next, 'kind' => $kind, 'created_at' => $input['created_at'],
+            'amount' => $input['amount'], 'details' => $details, 'state' => $delivery->state];
+
+        return [$event, $report];
     }
 
     /** @param array<string,mixed> $source
@@ -187,7 +266,7 @@ final class Ledger
     /** @return array<string,mixed> */
     public function summary(): array
     {
-        return ['paid' => $this->funds->paid, 'returned' => $this->funds->returned,
+        return ['total' => $this->total, 'paid' => $this->funds->paid, 'returned' => $this->funds->returned,
             'net' => $this->funds->net(), 'due' => $this->due(), 'refund' => $this->refund()];
     }
 
@@ -199,10 +278,10 @@ final class Ledger
             $history[] = ['entry' => $row->entry, 'kind' => $row->kind, 'amount' => $row->amount, 'method' => $row->method,
                 'proof' => $row->proof === null ? null : Crypt::decryptString($row->proof), 'original' => $row->original,
                 'created_at' => $row->created_at, 'revision' => $row->revision,
-                'available' => $this->closed === 'parcel' ? 0 : $this->funds->available($row->entry)];
+                'available' => $this->funds->available($row->entry)];
         }
 
-        return $this->summary() + ['history' => array_reverse($history), 'since' => $this->dueSince, 'version' => $this->version];
+        return $this->summary() + ['delivery' => $this->delivery?->studio($this->expected()), 'reports' => array_reverse($this->reports), 'history' => array_reverse($history), 'since' => $this->dueSince, 'version' => $this->version];
     }
 
     // Latest immutable projection only. Partial refunds keep the opening deadline.
@@ -223,20 +302,34 @@ final class Ledger
         $channel->authorize();
         $order = DB::table('orders')->where('reference', $input['reference'])->lockForUpdate()->first();
         abort_unless($order && $order->version === $input['version'] && $order->revision === $input['revision'], 409, 'Stale order');
-        abort_unless($order->payment_state === 'none' && $order->status !== 'dispatched', 409, 'Payment review required');
+        abort_unless($order->payment_state === 'none', 409, 'Payment review required');
         $ledger = self::read($order, true);
         $ledger->current($input['finance'] ?? null);
+        $kind = $input['action'];
         $amount = $input['amount'] ?? null;
         $proof = $input['proof'] ?? null;
         $method = $input['method'] ?? null;
-        abort_unless(($input['verified'] ?? null) === true && is_int($amount) && $amount > 0 && $amount <= Funds::MAX
-            && (is_null($proof) || (is_string($proof) && preg_match('/\A[\pL\pN._ \/-]{1,80}\z/u', $proof) && trim($proof) !== ''))
-            && ($input['action'] === 'reverse' ? is_int($input['original'] ?? null)
-                : in_array($method, ['bank', 'cash', 'bkash', 'other'], true)), 422, 'Check amount');
-        $event = $ledger->payment(['kind' => $input['action'], 'amount' => $amount, 'operation_id' => $op,
+        $delivery = in_array($kind, ['collection', 'outcome'], true);
+        abort_if($delivery && ! $ledger->delivery, 409, 'Invalid order state');
+        abort_unless(($input['verified'] ?? null) === true
+            && ($kind === 'outcome' || (is_int($amount) && $amount >= ($kind === 'collection' ? 0 : 1) && $amount <= Funds::MAX)
+                || ($kind === 'collection' && ($input['withdraw'] ?? false) === true && $amount === null))
+            && (is_null($proof) || (is_string($proof) && preg_match('/\\A[\\pL\\pN._ \\/-]{1,80}\\z/u', $proof) && trim($proof) !== ''))
+            && ($delivery || ($kind === 'reverse' ? is_int($input['original'] ?? null)
+                : in_array($method, ['bank', 'cash', 'bkash', 'other'], true))), 422, 'Check amount');
+        $data = ['kind' => $kind, 'amount' => $amount, 'operation_id' => $op,
             'original' => $input['original'] ?? null, 'method' => $method, 'actor' => $channel->actor(),
             'epoch' => $channel->ownerEpoch(), 'proof' => $proof === null ? null : Crypt::encryptString($proof),
-            'exact_agreed' => ($input['exact_agreed'] ?? false) === true, 'created_at' => DB::scalar('SELECT UTC_TIMESTAMP(6)')]);
+            'exact_agreed' => ($input['exact_agreed'] ?? false) === true, 'created_at' => DB::scalar('SELECT UTC_TIMESTAMP(6)')];
+        if ($ledger->delivery) {
+            $details = array_intersect_key($input, array_flip(['day', 'fee', 'lines', 'agreed', 'previous', 'reason', 'withdraw']));
+            [$event, $report] = $ledger->post($data, $details);
+            DB::table('parcel_reports')->insert($report);
+            self::check($report, DB::table('parcel_reports')->where('operation_id', $op)->lockForUpdate()->firstOrFail());
+        } else {
+            abort_if(isset($input['reason']), 422);
+            $event = $ledger->payment($data);
+        }
         $ledger->insert($event);
         DB::table('outbox')->insert(['operation_id' => $op, 'topic' => 'finance.'.$input['action']]);
 

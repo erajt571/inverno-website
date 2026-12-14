@@ -18,6 +18,7 @@ import Summary from './Summary.vue'
 import Handover from './Handover.vue'
 import Links from './Links.vue'
 import Payments from './Payments.vue'
+import Delivery from './Delivery.vue'
 const { order: o } = defineProps<{ order: Order }>()
 const emit = defineEmits<{ go: [string, string] }>()
 const entering = ref(false)
@@ -96,6 +97,28 @@ const booking = [
     ? 'Agree delivery first'
     : 'COD ' + money(o.balance.due),
 ].join('\n')
+function copyDelivery() {
+  const delivery = o.balance.delivery!
+  const rows = delivery.lines.map((part, i) => {
+    const line = o.lines[i]
+    return (
+      line.name + ' · ' + variant(line) + ' · ' + part.accepted + ' accepted'
+    )
+  })
+  void copy(
+    [
+      o.reference,
+      ...rows,
+      'Total ' + money(o.balance.total!),
+      ...(delivery.gross === null ? ['Courier payment under review'] : []),
+      ...(o.balance.refund
+        ? ['Refund due ' + money(o.balance.refund)]
+        : delivery.gross === null
+          ? []
+          : ['Remaining ' + money(o.balance.due!)]),
+    ].join('\n'),
+  )
+}
 </script>
 <template>
   <div class="heading">
@@ -105,8 +128,17 @@ const booking = [
         Order <span class="private">{{ short(o) }}</span>
       </h1>
     </div>
-    <strong class="pill">{{ o.status }}</strong>
+    <strong class="pill">{{
+      o.balance.delivery?.outcome ? o.balance.delivery.state : o.status
+    }}</strong>
   </div>
+  <a
+    v-if="o.balance.delivery && !entering"
+    class="jump"
+    :href="o.balance.refund ? '#payments' : '#nextAction'"
+  >
+    {{ o.balance.refund ? 'Review refund' : 'Check delivery & collection' }} ↓
+  </a>
   <a
     v-if="editable && !entering"
     class="jump"
@@ -140,6 +172,9 @@ const booking = [
         }}</a>
         <p class="private">{{ address }}</p>
         <p class="private" v-if="o.contact.note">{{ o.contact.note }}</p>
+        <p v-if="o.balance.delivery?.outcome">
+          <strong>Original agreement</strong>
+        </p>
         <Summary
           :lines="o.lines"
           :terms="o.terms"
@@ -149,7 +184,11 @@ const booking = [
         <details>
           <summary>Reference &amp; sharing</summary>
           <p class="private">{{ o.reference }}</p>
+          <button v-if="o.balance.delivery?.outcome" @click="copyDelivery">
+            Copy order summary
+          </button>
           <button
+            v-else
             @click="
               copy(
                 o.reference +
@@ -268,9 +307,19 @@ const booking = [
             <button class="primary full">Mark dispatched</button>
           </form>
         </template>
-        <template v-else-if="o.status === 'dispatched'"
-          ><h2>With REDX</h2>
-          <p>Parcel COD · {{ money(o.cod!) }}</p>
+        <template
+          v-else-if="
+            o.status === 'dispatched' &&
+            o.payment_state === 'none' &&
+            o.balance.delivery
+          "
+        >
+          <Delivery
+            :order="o"
+            :delivery="o.balance.delivery"
+            @go="(url, message) => emit('go', url, message)"
+          />
+          <p>Original parcel COD · {{ money(o.cod!) }}</p>
           <p v-if="o.tracking" class="private">{{ o.tracking }}</p>
           <p v-else class="private">Tracking exception · {{ o.exception }}</p>
           <button v-if="o.tracking" @click="copy(o.tracking)">

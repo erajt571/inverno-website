@@ -37,6 +37,8 @@ final class FinanceUpgradeTest extends OrderTestCase
         // Recreate the populated P3 schema only in this isolated, pre-payment group.
         self::assertFalse(DB::table('financial_events')->whereNotIn('kind', ['terms', 'parcel', 'cancel'])->exists());
         self::assertFalse(DB::table('outbox')->where('topic', 'like', 'finance.%')->exists());
+        $delivery = require database_path('migrations/2026_12_14_000015_delivery.php');
+        $delivery->down();
         Schema::drop('financial_events');
         $migration->up();
         self::assertEquals($expected, $rows());
@@ -80,5 +82,51 @@ final class FinanceUpgradeTest extends OrderTestCase
         }
         self::assertEquals($expected, $rows());
         self::assertEquals($before, $history());
+        $delivery->up();
+        // Exercise another offline transition with actual P4A payment history.
+        $third = $this->orders->createConfirmed($this->manual, random_bytes(32), $this->body($quote), Zone::Inside)->reference;
+        $header = ['revision' => 1, 'reference' => $third];
+        $flow->perform($this->manual, random_bytes(32), $header + ['action' => 'receipt', 'amount' => 12345,
+            'version' => 2, 'finance' => 0, 'method' => 'bank', 'verified' => true]);
+        $flow->perform($this->manual, random_bytes(32), $header + ['action' => 'pack', 'version' => 2, 'finance' => 1, 'checked' => true]);
+        $flow->perform($this->manual, random_bytes(32), $header + ['action' => 'dispatch', 'version' => 3,
+            'finance' => 1, 'tracking' => 'TEST2', 'handed_over' => true, 'exact_agreed' => true]);
+        $expected = $rows();
+        $before = $history();
+        $delivery->down();
+        self::assertFalse(Schema::hasTable('parcel_reports'));
+        $delivery->up();
+        DB::statement('DROP TRIGGER report_DELETE');
+        $delivery->up();
+        $delivery->up();
+        self::assertCount(3, DB::select("SHOW TRIGGERS WHERE `Table`='parcel_reports'"));
+        DB::statement('ALTER TABLE parcel_reports MODIFY state VARCHAR(13) NOT NULL');
+        try {
+            $delivery->up();
+            self::fail('Altered parcel definition accepted');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('schema', $e->getMessage());
+        }
+        DB::statement('ALTER TABLE parcel_reports MODIFY state VARCHAR(12) NOT NULL');
+        DB::statement('DROP TRIGGER report_UPDATE');
+        DB::unprepared('CREATE TRIGGER report_UPDATE BEFORE UPDATE ON parcel_reports FOR EACH ROW SET @dummy=1');
+        try {
+            $delivery->up();
+            self::fail('Invalid report guard accepted');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('trigger', $e->getMessage());
+        }
+        DB::statement('DROP TRIGGER report_UPDATE');
+        $delivery->up();
+        self::assertEquals($expected, $rows());
+        self::assertEquals($before, $history());
+        $flow->perform($this->manual, random_bytes(32), $header + ['action' => 'collection', 'version' => 4,
+            'finance' => 1, 'amount' => 114655, 'verified' => true]);
+        try {
+            $delivery->down();
+            self::fail('Destructive downgrade');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('Preserve delivery', $e->getMessage());
+        }
     }
 }

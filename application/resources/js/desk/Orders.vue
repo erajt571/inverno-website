@@ -204,16 +204,22 @@ function submit() {
               ></span
             >
             <span class="right"
-              ><strong class="pill">{{ row.status }}</strong
+              ><strong class="pill">{{
+                row.delivery_state && row.delivery_state !== 'pending'
+                  ? row.delivery_state
+                  : row.status
+              }}</strong
               ><em v-if="row.refund_due" class="risk"
                 >Refund {{ money(row.refund_due) }}</em
               ><em
                 >{{
-                  row.status === 'cancelled'
-                    ? 'Was '
-                    : row.delivery_agreed
-                      ? ''
-                      : 'Est. '
+                  row.delivery_state && row.delivery_state !== 'pending'
+                    ? 'Original '
+                    : row.status === 'cancelled'
+                      ? 'Was '
+                      : row.delivery_agreed
+                        ? ''
+                        : 'Est. '
                 }}{{ range(row.total_min, row.total_max) }}</em
               ></span
             ></a

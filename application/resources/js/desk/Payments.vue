@@ -5,10 +5,9 @@ import {
   command,
   dirty,
   money,
-  key,
+  poisha,
   locked,
-  request,
-  run,
+  financialChange,
   when,
   type Order,
   type Payment,
@@ -35,12 +34,7 @@ const amount = ref(''),
   proof = ref(''),
   agreed = ref(false)
 const field = ref<HTMLInputElement>()
-const value = computed(() => {
-  const match = /^(\d{1,14})(?:\.(\d{1,2}))?$/.exec(amount.value)
-  if (!match) return 0
-  const n = Number(match[1] + (match[2] || '').padEnd(2, '0'))
-  return Number.isSafeInteger(n) ? n : 0
-})
+const value = computed(() => poisha(amount.value) ?? 0)
 const limit = computed(
   () =>
     target.value?.available ??
@@ -85,35 +79,21 @@ function record() {
     ...command(order, kind),
     amount: value.value,
     verified: true,
+    ...(balance.delivery && kind !== 'refund'
+      ? { reason: kind === 'receipt' ? 'late' : 'correction' }
+      : {}),
     ...(target.value
       ? { original: target.value.entry }
       : { method: method.value }),
     ...(proof.value ? { proof: proof.value } : {}),
     ...(fractional.value ? { exact_agreed: agreed.value } : {}),
   }
-  const operation = key()
-  run(
-    async () => {
-      const result = await request<{
-        reference: string
-        finance: number
-        entry: number
-      }>('change', data, operation)
-      if (
-        result.reference !== order.reference ||
-        result.finance !== order.finance + 1 ||
-        !Number.isSafeInteger(result.entry) ||
-        result.entry < 2
-      )
-        throw new Error()
-    },
-    () =>
-      emit(
-        'go',
-        '/order/' + order.id,
-        titles[kind] + ' · ' + money(data.amount) + ' recorded.',
-      ),
-    true,
+  financialChange(order, data, () =>
+    emit(
+      'go',
+      '/order/' + order.id,
+      titles[kind] + ' · ' + money(data.amount) + ' recorded.',
+    ),
   )
 }
 </script>
@@ -134,7 +114,14 @@ function record() {
       Agree delivery to confirm the balance.
     </p>
     <div v-else-if="order.status !== 'cancelled'" class="split">
-      Remaining on delivery <strong>{{ money(balance.due) }}</strong>
+      {{
+        balance.delivery
+          ? balance.delivery.gross === null
+            ? 'Before courier verification'
+            : 'Balance remaining'
+          : 'Remaining on delivery'
+      }}
+      <strong>{{ money(balance.due) }}</strong>
     </div>
     <template v-if="!action">
       <button
@@ -144,11 +131,8 @@ function record() {
       >
         Record refund
       </button>
-      <button
-        v-if="!['cancelled', 'dispatched'].includes(order.status)"
-        @click="open('receipt')"
-      >
-        Record payment
+      <button v-if="order.status !== 'cancelled'" @click="open('receipt')">
+        {{ balance.delivery ? 'Record late direct payment' : 'Record payment' }}
       </button>
       <details v-if="balance.history.length">
         <summary>Payment history</summary>
@@ -180,6 +164,14 @@ function record() {
             : 'Send the refund manually first. Recording it here moves no money.'
         }}
       </p>
+      <label v-if="balance.delivery && action !== 'refund'">
+        <input type="checkbox" required />
+        {{
+          target
+            ? 'I verified the original entry was wrong.'
+            : 'I verified this direct payment separately from courier cash.'
+        }}
+      </label>
       <label
         >Amount in taka
         <input

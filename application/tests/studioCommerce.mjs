@@ -8,11 +8,14 @@ const studio = 'https://studio.inverno.test',
   shop = 'https://shop.inverno.test'
 const corrections = process.argv.includes('exit')
 const payments = process.argv.includes('payments')
-const dir = payments
-  ? 'local-only/p4a/'
-  : corrections
-    ? 'local-only/p3f/'
-    : 'local-only/p3e/'
+const deliveries = process.argv.includes('deliveries')
+const dir = deliveries
+  ? 'local-only/p4b1/'
+  : payments
+    ? 'local-only/p4a/'
+    : corrections
+      ? 'local-only/p3f/'
+      : 'local-only/p3e/'
 mkdirSync(dir, { recursive: true })
 const browser = await chromium.launch({
   channel: process.env.BROWSER_CHANNEL || 'msedge',
@@ -26,7 +29,7 @@ function cli(cmd, input) {
     [
       'exec',
       '-i',
-      corrections || payments ? 'fweb' : 'inverno-e-visual',
+      corrections || payments || deliveries ? 'fweb' : 'inverno-e-visual',
       'sh',
       '-c',
       '. /tmp/visual && ' + cmd,
@@ -243,7 +246,7 @@ async function website() {
   await other.close()
   console.log('lost response, second-tab recovery and unrelated bag passed')
 }
-async function manual(direct, index = 1, zone = 'inside') {
+async function manual(direct, index = 1, zone = 'inside', quantity = 1) {
   await p.goto(studio + '/edit')
   for (const [name, value] of Object.entries({
     'Full name': 'Sample Owner',
@@ -263,6 +266,7 @@ async function manual(direct, index = 1, zone = 'inside') {
     assert.match(choices, /Sample Recorded · One size/)
   }
   await p.getByLabel('Product and option').selectOption({ index })
+  if (quantity !== 1) await label('Qty').fill(String(quantity))
   await click('Review order')
   await wait('Review with customer')
   if (!direct && !corrections && !payments) await shot('03-instagram', true)
@@ -640,6 +644,65 @@ async function exitChecks() {
   )
 }
 
+async function deliveryChecks() {
+  await manual(true, 1, 'inside', 3)
+  await p.locator('#nextAction input[type=checkbox]').check()
+  await click('Mark packed')
+  await label('REDX tracking ID').fill('TEST-DELIVERY')
+  await p.getByLabel(/REDX has collected/).check()
+  await click('Mark dispatched')
+  await wait('With REDX')
+  const mode = p.getByRole('combobox', { name: 'Delivery outcome' })
+  assert.equal(await mode.inputValue(), 'delivered')
+  await mode.selectOption('partial')
+  await label('Accepted').fill('2')
+  await wait('1 returning')
+  await wait('Agreed total · ৳2,080')
+  await p.getByLabel(/customer agreed to these/).check()
+  await shot('partial', true)
+  await interrupt(p, '/desk/change', [429])
+  await click('Confirm verified outcome')
+  await click('Retry safely')
+  await p.getByText(/wait a minute/).waitFor()
+  await click('Retry safely')
+  await wait('Delivery outcome saved.')
+  await p.unroute('**/desk/change')
+  await wait('Amount unverified')
+  const detail = new URL(p.url()).pathname
+  await p.goto(studio + '/home')
+  await p.locator('main a[href="/deliveries"]').click()
+  await p
+    .locator('a[href="' + detail + '"]')
+    .filter({ hasText: 'Verify courier collection' })
+    .click()
+  await resize(320)
+  await label('Actual gross in taka').fill('0')
+  await click('Verify collection · ৳0')
+  await wait('Verified gross · ৳0')
+  await click('Correct collection')
+  await label('Actual gross in taka').fill('2080.01')
+  await interrupt(p, '/desk/change', [])
+  await click('Verify collection · ৳2,080.01')
+  await click('Retry safely')
+  await wait('Verified gross · ৳2,080.01')
+  await p.unroute('**/desk/change')
+  await wait('Refund due · ৳0.01')
+  await shot('gross', true)
+  await click('Record refund')
+  await p.getByRole('combobox', { name: 'Method' }).selectOption('cash')
+  await p.getByLabel(/Customer agreed to the exact/).check()
+  await click('I refunded ৳0.01')
+  await wait('Refund sent · ৳0.01 recorded.')
+  await wait('Original parcel COD · ৳3,080')
+  await p
+    .getByText(/1 returning · 0 unresolved. Stock stays unchanged/)
+    .waitFor()
+  assert.equal(await p.getByText('Record refund').count(), 0)
+  console.log(
+    'Delivery, quantity split, loss and identical retry, unknown, zero, corrected gross, refund and return task passed',
+  )
+}
+
 async function paymentChecks() {
   await manual(true)
   await click('Record payment')
@@ -705,7 +768,7 @@ async function paymentChecks() {
   await p.getByLabel(/customer agreed and the courier/).check()
   await shot('handover', true)
   await click('Mark dispatched')
-  await wait('Parcel COD · ৳979.99')
+  await wait('Original parcel COD · ৳979.99')
   assert.ok(
     !/100\.01|Fixture|Test lane/.test(
       await p.evaluate(() => JSON.stringify([localStorage, sessionStorage])),
@@ -720,7 +783,8 @@ try {
   await setup(p)
   await setup(guest)
   await enrol()
-  if (payments) await paymentChecks()
+  if (deliveries) await deliveryChecks()
+  else if (payments) await paymentChecks()
   else if (corrections) await exitChecks()
   else if (!process.argv.includes('ops')) {
     await website()
@@ -730,7 +794,7 @@ try {
     await click('Cancel order')
     await wait('Cancelled before dispatch. No stock held.')
   }
-  if (!corrections && !payments) await operations()
+  if (!corrections && !payments && !deliveries) await operations()
   assert.deepEqual(faults, [])
 } finally {
   await browser.close()

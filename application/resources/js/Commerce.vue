@@ -28,6 +28,18 @@ import {
 } from './desk/core'
 
 type Page = {
+  deliveries: number
+  parcels: {
+    id: number
+    reference: string
+    state: string | null
+    cod: number
+    gross: number | null
+    expected: number | null
+    returning_units: number
+    missing_units: number
+    due: number | null
+  }[]
   refunds: number
   tasks: {
     id: number
@@ -78,7 +90,7 @@ async function load(message = '') {
   const [, path, id] = location.pathname.split('/')
   screen.value = path || 'home'
   const params = new URLSearchParams(location.search)
-  if (path === 'payments')
+  if (path === 'payments' || path === 'deliveries')
     originList.value = location.pathname + location.search
   if (path === 'orders') {
     const f = filters.value
@@ -97,7 +109,9 @@ async function load(message = '') {
     const response = await request<Page>('read', {
       screen: screen.value,
       id: Number(id || 0),
-      ...(path === 'payments' ? { page: Number(params.get('page')) || 1 } : {}),
+      ...(path === 'payments' || path === 'deliveries'
+        ? { page: Number(params.get('page')) || 1 }
+        : {}),
       ...(path === 'orders' ? filters.value : {}),
     })
     if (ticket !== sequence) return
@@ -156,7 +170,9 @@ function follow(e: MouseEvent) {
     e.button ||
     a.target ||
     a.origin !== location.origin ||
-    !/^\/(home|orders|order|edit|item|stock|payments)(\/|$)/.test(a.pathname)
+    !/^\/(home|orders|order|edit|item|stock|payments|deliveries)(\/|$)/.test(
+      a.pathname,
+    )
   )
     return
   e.preventDefault()
@@ -207,7 +223,14 @@ onMounted(() => {
     <main class="desk" id="workspace" tabindex="-1">
       <header>
         <a v-if="screen === 'order'" :href="originList || '/orders'"
-          >← {{ originList.startsWith('/payments') ? 'Payments' : 'Orders' }}</a
+          >←
+          {{
+            originList.startsWith('/deliveries')
+              ? 'Deliveries'
+              : originList.startsWith('/payments')
+                ? 'Payments'
+                : 'Orders'
+          }}</a
         >
         <a v-else-if="screen === 'item'" :href="stockList">← Stock</a>
         <a
@@ -252,6 +275,14 @@ onMounted(() => {
               <section>
                 <h2>To do</h2>
                 <div class="card stack">
+                  <a v-if="data.deliveries" href="/deliveries" class="strip">
+                    <span
+                      >Check deliveries<em
+                        >Outcomes, returns &amp; courier cash</em
+                      ></span
+                    >
+                    <b>{{ data.deliveries }}</b> ↗
+                  </a>
                   <a v-if="data.refunds" href="/payments" class="strip risk">
                     <span>Refunds due<em>Record completed transfers</em></span>
                     <b>{{ data.refunds }}</b> ↗
@@ -291,12 +322,63 @@ onMounted(() => {
               </section>
             </div>
           </template>
+          <template v-if="screen === 'deliveries'">
+            <div class="heading">
+              <h1>Check deliveries</h1>
+              <a href="/orders?state=dispatched">All shipments</a>
+            </div>
+            <div class="card stack">
+              <p v-if="!data.parcels.length">No outstanding deliveries here.</p>
+              <a
+                class="strip"
+                v-for="p in data.parcels"
+                :key="p.id"
+                :href="'/order/' + p.id"
+              >
+                <span
+                  ><i class="private">{{ short(p) }}</i> ·
+                  {{
+                    !p.state || p.state === 'pending'
+                      ? 'Check outcome'
+                      : p.state
+                  }}
+                  <em v-if="p.returning_units"
+                    >{{ p.returning_units }} returning</em
+                  >
+                  <em v-if="p.missing_units"
+                    >{{ p.missing_units }} unresolved</em
+                  >
+                  <em v-if="p.gross === null">Verify courier collection</em>
+                  <em v-else-if="p.gross !== p.expected"
+                    >Collected {{ money(p.gross) }} · expected
+                    {{ money(p.expected!) }}</em
+                  >
+                  <em v-if="p.gross !== null && p.due"
+                    >Balance {{ money(p.due) }}</em
+                  > </span
+                >↗
+              </a>
+            </div>
+            <div class="split">
+              <a
+                v-if="data.page > 1"
+                :href="'/deliveries?page=' + (data.page - 1)"
+                >Previous</a
+              >
+              <a v-if="data.more" :href="'/deliveries?page=' + (data.page + 1)"
+                >Next</a
+              >
+            </div>
+          </template>
           <template v-if="screen === 'payments'">
             <div class="heading">
               <h1>Payments</h1>
               <a class="cta" href="/orders">Find an order</a>
             </div>
             <h2>Refunds due</h2>
+            <a href="/deliveries"
+              >Check deliveries &amp; courier collections ↗</a
+            >
             <div class="card stack">
               <p v-if="!data.tasks.length">No refunds on this page.</p>
               <a
@@ -328,6 +410,7 @@ onMounted(() => {
               <h1>Orders</h1>
               <a class="cta" href="/edit">＋ Instagram order</a>
             </div>
+            <a href="/deliveries">Check deliveries ↗</a>
             <form class="filters" @submit.prevent="filter()">
               <label
                 >Find an order<input

@@ -241,6 +241,38 @@ final class StorefrontCommerceTest extends OrderTestCase
         $this->shop('/order', '{"code":"invalid"}')->assertForbidden();
     }
 
+    public function test_private_delivery_shows_only_revised_customer_amounts_and_verification_state(): void
+    {
+        $this->shop('/checkout');
+        $this->items[0]['quantity'] = 2;
+        $q = $this->shop('/checkout/quote', json_encode(['items' => $this->items, 'district' => 'Sample', 'area' => 'Example'], JSON_THROW_ON_ERROR));
+        $body = $this->body($this->orders->quote($this->web, $this->items, Zone::Inside), ['fingerprint' => $q->json('fingerprint')]);
+        $this->shop('/checkout', $body)->assertNoContent();
+        $page = $this->shop('/receipt')->assertOk()->getContent();
+        self::assertSame(1, preg_match('~/order#([a-f0-9]{32}\\.[A-Za-z0-9_-]{43})~', (string) $page, $match));
+        $this->shop('/order', json_encode(['code' => $match[1]], JSON_THROW_ON_ERROR))->assertNoContent();
+        $ref = substr($match[1], 0, 32);
+        $id = DB::table('orders')->where('reference', $ref)->sole()->id;
+        $line = DB::table('order_lines')->where('revision_id', DB::table('order_revisions')->where('order_id', $id)->sole()->id)->sole();
+        $flow = new Lifecycle;
+        $header = ['reference' => $ref, 'revision' => 1];
+        $flow->perform($this->manual, random_bytes(32), $header + ['action' => 'confirm', 'version' => 1]);
+        $flow->perform($this->manual, random_bytes(32), $header + ['action' => 'pack', 'version' => 2, 'checked' => true]);
+        $flow->perform($this->manual, random_bytes(32), $header + ['action' => 'dispatch', 'version' => 3,
+            'handed_over' => true, 'tracking' => 'TEST']);
+        $header += ['version' => 4, 'verified' => true];
+        $flow->perform($this->manual, random_bytes(32), $header + ['action' => 'outcome', 'finance' => 0, 'fee' => 8000,
+            'agreed' => true, 'day' => now('Asia/Dhaka')->toDateString(),
+            'lines' => [['line' => $line->id, 'accepted' => 1, 'returning' => 1, 'missing' => 0]]]);
+        $this->shop('/order/status')->assertOk()->assertSee('Partially delivered')->assertSee('1 returning')
+            ->assertSee('1,270')->assertSee('being verified')->assertDontSee('Remaining on delivery')->assertDontSee('2,460');
+        $flow->perform($this->manual, random_bytes(32), $header + ['action' => 'collection', 'finance' => 1, 'amount' => 127001]);
+        $this->shop('/order/status')->assertSee('Refund due to you')->assertSee('৳0.01')->assertDontSee('being verified')
+            ->assertDontSee('Fixture Guest')->assertDontSee('1700000000')->assertDontSee('Test Lane')
+            ->assertDontSee('operation_id')->assertDontSee('parcel_reports')->assertDontSee($match[1]);
+        $this->shop('/receipt')->assertSee('2,460')->assertDontSee('1,270');
+    }
+
     public function test_private_balance_omits_payment_identifiers_and_keeps_exact_poisha(): void
     {
         $this->shop('/checkout');

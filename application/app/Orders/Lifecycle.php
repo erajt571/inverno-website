@@ -22,9 +22,11 @@ final class Lifecycle
         'pack' => ['checked'],
         'cancel' => [],
         'dispatch' => ['handed_over', 'tracking', 'exception', 'exception_verified', 'exact_agreed'],
-        'receipt' => ['amount', 'method', 'proof', 'verified'],
+        'receipt' => ['amount', 'method', 'proof', 'verified', 'reason'],
+        'outcome' => ['lines', 'day', 'fee', 'agreed', 'verified', 'reason', 'previous'],
+        'collection' => ['amount', 'verified', 'reason', 'previous', 'withdraw'],
         'refund' => ['amount', 'method', 'proof', 'verified', 'exact_agreed'],
-        'reverse' => ['amount', 'original', 'verified'],
+        'reverse' => ['amount', 'original', 'verified', 'reason'],
         'correct_tracking' => ['tracking'],
     ];
 
@@ -83,7 +85,7 @@ final class Lifecycle
             && is_int($input['version'] ?? null) && is_int($input['revision'] ?? null)
             && array_diff(array_keys($input), ['action', 'reference', 'revision', 'version', 'finance'], self::ACTIONS[$action]) === [], 422);
 
-        if (in_array($action, ['receipt', 'refund', 'reverse'], true)) {
+        if (in_array($action, ['receipt', 'refund', 'reverse', 'outcome', 'collection'], true)) {
             abort_unless($op !== null, 422);
 
             return Ledger::record($channel, $input, $op);

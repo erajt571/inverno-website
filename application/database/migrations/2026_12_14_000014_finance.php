@@ -1,6 +1,5 @@
 <?php
 
-use App\Finance\Ledger;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -8,7 +7,7 @@ use Illuminate\Support\Facades\Schema;
 return new class extends Migration
 {
     // Offline MariaDB 11.4. One atomic CREATE, then resumable immutable guards.
-    private const TABLE = <<<'SQL'
+    public const TABLE = <<<'SQL'
 CREATE TABLE `financial_events` (
   `order_id` bigint(20) unsigned NOT NULL,
   `entry` int(10) unsigned NOT NULL,
@@ -40,9 +39,9 @@ CREATE TABLE `financial_events` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 SQL;
 
-    private const GUARD = "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Immutable financial history'";
+    public const GUARD = "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Immutable financial history'";
 
-    private const SOURCE = <<<'SQL'
+    public const SOURCE = <<<'SQL'
 BEGIN
     IF NEW.kind IN ('receipt','refund','reverse') THEN
         IF NOT EXISTS (SELECT 1 FROM operations p JOIN orders o ON o.id=NEW.order_id
@@ -115,9 +114,101 @@ SQL;
         }
         DB::table('orders')->chunkById(100, function ($orders) use ($exists, $write) {
             foreach ($orders as $order) {
-                Ledger::upgrade($order, $exists, $write);
+                $this->upgrade($order, $exists, $write);
             }
         });
+    }
+
+    // Frozen P3-only replay. No application service, later allocation policy
+    // or later delivery event can change the bytes produced by this migration.
+    private function upgrade(object $order, bool $exists, bool $write): void
+    {
+        abort_unless($order->payment_state === 'none' && $order->status !== 'building'
+            && DB::table('order_revisions')->where('order_id', $order->id)->count() === $order->revision,
+            409, 'Payment review required');
+        $rows = $exists ? DB::table('financial_events')->where('order_id', $order->id)->orderBy('entry')->get()->all() : [];
+        $facts = self::history($order);
+        abort_unless(count($rows) <= count($facts), 409, 'Payment review required');
+        $total = null;
+        foreach ($facts as $i => $fact) {
+            if ($fact['kind'] === 'terms') {
+                $total = $fact['amount'];
+            } elseif ($fact['kind'] === 'parcel') {
+                abort_unless($total !== null && $total === $fact['amount'] && $total % 100 === 0, 409, 'Payment review required');
+                $fact['allocation'] = ['version' => 1, 'receipts' => []];
+            }
+            $fact['allocation'] = json_encode($fact['allocation'] ?? [], JSON_THROW_ON_ERROR);
+            $expected = $fact + ['order_id' => $order->id, 'entry' => $i + 1, 'original' => null, 'method' => null,
+                'proof' => null, 'exact_agreed' => 0, 'refund_due' => 0, 'due_since' => null];
+            if (! isset($rows[$i]) && $write) {
+                DB::table('financial_events')->insert($expected);
+                $rows[$i] = DB::table('financial_events')->where('order_id', $order->id)->where('entry', $i + 1)->firstOrFail();
+            }
+            if (isset($rows[$i])) {
+                $stored = (array) $rows[$i];
+                ksort($expected);
+                ksort($stored);
+                abort_unless($expected === $stored, 409, 'Payment review required');
+            }
+        }
+    }
+
+    /** @return list<array<string,mixed>> */
+    private static function history(object $order): array
+    {
+        $revisions = DB::table('order_revisions as r')->join('order_seals as s', fn ($join) => $join
+            ->on('r.order_id', 's.order_id')->on('r.revision', 's.revision'))
+            ->where('r.order_id', $order->id)->orderBy('r.revision')
+            ->get(['r.id', 'r.revision', 'r.pricing_version', 'r.operation_id', 'r.agreed_at', 'r.subtotal',
+                'r.total_min', 'r.total_max', 'r.fee_min', 'r.fee_max', 'r.delivery_agreed', 's.line_count']);
+        $lines = DB::table('order_lines')->whereIn('revision_id', $revisions->pluck('id'))->orderBy('id')
+            ->get(['id', 'revision_id', 'quantity', 'unit_price', 'line_total'])->groupBy('revision_id');
+        $events = DB::table('order_events')->where('order_id', $order->id)->orderBy('version')
+            ->get(['revision', 'action', 'status', 'operation_id', 'actor', 'epoch', 'created_at']);
+        $edits = $events->where('action', 'edit')->keyBy('revision');
+        abort_unless($order->revision === $revisions->count() && $order->revision > 0
+            && $order->revision === $edits->count() + 1 && $order->version === $events->count() + 1
+            && ($events->last()->status ?? 'pending') === $order->status, 409, 'Payment review required');
+
+        $facts = [];
+        foreach ($revisions as $r) {
+            $edit = $edits->get($r->revision);
+            abort_unless($r->revision === count($facts) + 1 && $r->pricing_version === 'bdt-whole-v1'
+                && ($r->revision === 1 || $edit?->operation_id === $r->operation_id)
+                && $r->total_max <= 9007199254740991 && $r->line_count > 0, 409, 'Payment review required');
+            $net = [];
+            $subtotal = 0;
+            foreach ($lines->get($r->id, []) as $line) {
+                abort_unless($line->line_total > 0 && $line->line_total <= 9007199254740991 - $subtotal
+                    && $line->line_total === $line->quantity * $line->unit_price, 409, 'Payment review required');
+                $net[$line->id] = $line->line_total;
+                $subtotal += $line->line_total;
+            }
+            abort_unless(count($net) === $r->line_count && $subtotal === $r->subtotal
+                && $r->total_max === $subtotal + $r->fee_max && $r->total_min === $subtotal + $r->fee_min
+                && (! $r->delivery_agreed || $r->total_min === $r->total_max), 409, 'Payment review required');
+            $facts[] = ['kind' => 'terms', 'revision' => $r->revision, 'operation_id' => $r->operation_id,
+                'actor' => $edit->actor ?? $order->source, 'epoch' => $edit->epoch ?? null, 'created_at' => $r->agreed_at,
+                'amount' => $r->delivery_agreed ? $r->total_max : null,
+                'allocation' => ['version' => 1, 'lines' => $net, 'delivery' => $r->delivery_agreed ? $r->fee_max : null]];
+        }
+        $parcel = DB::table('parcels')->where('order_id', $order->id)->first(['revision', 'operation_id', 'cod']);
+        $closing = $events->whereIn('action', ['cancel', 'dispatch']);
+        $closed = in_array($order->status, ['cancelled', 'dispatched'], true);
+        abort_unless(($parcel !== null) === ($order->status === 'dispatched') && $closing->count() === (int) $closed
+            && (in_array($order->status, ['pending', 'cancelled'], true) || $revisions->last()->delivery_agreed),
+            409, 'Payment review required');
+        if ($closed) {
+            $event = $closing->first();
+            abort_unless($event->revision === $order->revision && $event->status === $order->status
+                && ($parcel ? $event->action === 'dispatch' && $parcel->revision === $event->revision
+                    && $parcel->operation_id === $event->operation_id : $event->action === 'cancel'), 409, 'Payment review required');
+            $facts[] = ['kind' => $parcel ? 'parcel' : 'cancel', 'revision' => $event->revision,
+                'operation_id' => $event->operation_id, 'actor' => $event->actor, 'epoch' => $event->epoch,
+                'amount' => $parcel->cod ?? 0, 'created_at' => $event->created_at];
+        }
+
+        return $facts;
     }
 
     public function down(): void

@@ -8,6 +8,7 @@ use App\Catalogue\Piece;
 use App\Finance\Ledger;
 use App\Inventory\Inventory;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 
@@ -32,6 +33,7 @@ final class StudioRead
             'home' => $this->home(),
             'orders' => $this->orders($input),
             'payments' => $this->refunds($input['page'] ?? 1),
+            'deliveries' => $this->deliveries($input['page'] ?? 1),
             'order' => $this->order($id),
             'edit' => ['order' => $id ? $this->order($id)['order'] : null, 'choices' => $this->stock(sale: true)],
             'stock' => ['stock' => $this->stock()],
@@ -47,9 +49,31 @@ final class StudioRead
             ->selectRaw('status, COUNT(*) as count')->pluck('count', 'status');
         $stock = $this->stock();
 
-        return ['counts' => $queues, 'refunds' => Ledger::queue()->count(), 'issues' => count(array_filter($stock, fn ($v) => $v['issue'])),
+        return ['counts' => $queues, 'deliveries' => $this->pendingDeliveries()->count(), 'refunds' => Ledger::queue()->count(), 'issues' => count(array_filter($stock, fn ($v) => $v['issue'])),
             'unknown' => count(array_filter($stock, fn ($v) => ! $v['blocked'] && ! $v['balance'] && $v['active'])),
             'recent' => $this->orders(['state' => 'pending'], home: true)['rows']];
+    }
+
+    private function pendingDeliveries(): Builder
+    {
+        return DB::table('parcels as p')->join('orders as o', 'o.id', 'p.order_id')
+            ->leftJoin('parcel_reports as r', 'r.parcel', 'p.operation_id')
+            ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('parcel_reports as later')
+                ->whereColumn('later.parcel', 'p.operation_id')->whereColumn('later.entry', '>', 'r.entry'))
+            ->where(fn ($q) => $q->whereNull('r.gross')->orWhere('r.state', 'pending')
+                ->orWhere('r.returning_units', '>', 0)->orWhere('r.missing_units', '>', 0)
+                ->orWhere('r.due', '>', 0)->orWhereColumn('r.expected', '<>', 'r.gross'));
+    }
+
+    /** @return array<string,mixed> */
+    private function deliveries(mixed $page): array
+    {
+        abort_unless(is_int($page) && $page > 0 && $page < 10000000, 422);
+        $rows = $this->pendingDeliveries()->orderBy('p.handed_over_at')->orderBy('o.id')
+            ->offset(($page - 1) * 20)->limit(21)->get(['o.id', 'o.reference', 'p.cod', 'r.state',
+                'r.returning_units', 'r.missing_units', 'r.gross', 'r.expected', 'r.due']);
+
+        return ['parcels' => $rows->take(20)->values(), 'more' => $rows->count() > 20, 'page' => $page];
     }
 
     /** @return array<string,mixed> */
@@ -105,7 +129,9 @@ final class StudioRead
             $rows->addSelect('r.contact');
         }
         $rows = $rows->selectSub(DB::table('financial_events')->whereColumn('order_id', 'o.id')
-            ->whereIn('kind', ['receipt', 'refund', 'reverse'])->selectRaw('COUNT(*)'), 'finance')
+            ->whereIn('kind', ['receipt', 'refund', 'reverse', 'collection', 'outcome'])->selectRaw('COUNT(*)'), 'finance')
+            ->selectSub(DB::table('parcel_reports')->whereColumn('order_id', 'o.id')
+                ->orderByDesc('entry')->select('state')->limit(1), 'delivery_state')
             ->selectSub(DB::table('financial_events')->whereColumn('order_id', 'o.id')
                 ->orderByDesc('entry')->select('refund_due')->limit(1), 'refund_due')->get();
 

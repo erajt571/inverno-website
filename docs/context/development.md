@@ -228,3 +228,27 @@ Read and reconciled the seven live files at 5d9ebe0950147c3e249445934cb01dba72fb
 Stop for independent ChatGPT review. All 58 decisions retained. Synthetic tests only, test servers stopped. No new dependency, P3E Studio UI, P4, real data import, spending, production activation, deployment or merge. Outstanding gates include cold performance, physical iPhone and Instagram, actual host/load and field evidence, C06–08, key custody, restore rehearsal and expiry policy, rights, AUD-01, confirmed stock, zones, legal and commercial terms, and prior staging and launch gates.
 
 Planning snapshot: 5d9ebe0950147c3e249445934cb01dba72fb27de
+
+## 2026-12-14 — P3E Studio integration pushed · consolidated P3 exit review requested
+
+Explicit P3E-only authorization and same-session resumption. No scope change in the two later planning entries. Read the seven-file snapshot at 5607b80c526ff196032ca13a15e556fa1716c68d and reconciled at 9ec531468d144a2122190a0c8f422d5497784a14. Blobs at the latter revision, in protocol / planning / development / Studio / architecture / audit / baseline order
+
+    d3b8b9249baca4f45ea0c0a0ae2968b3ed6efc57
+    10257623242d8c83c3cafb4f925985aac0101f39
+    c89842e063a8262af2a2281563161de6d591010b
+    f400979ad796b54c13e8ec0f8e1c8287a94880ae
+    bc8774c5666a9941868aa41fe2aff02681874557
+    4bbd80c440ee56e067ceb629852cd9e9e5b86050
+    be3df407cce095b0d6de55522619feda55305eaa
+
+[Draft PR #8](https://github.com/erajt571/inverno-website/pull/8) remains open on codex/p3-core-commerce, base main 4cb11eb17aa24df7056a7d983e3963946a3e3870. [P3E changes](https://github.com/erajt571/inverno-website/compare/89e03f1a1768f3e1d9dbb3746fc90779e54d7fbe...ed449462ced001cd628a8d50f499d2f4c8c713af) from the reviewed P3D head. Final head ed449462ced001cd628a8d50f499d2f4c8c713af. [Reproduction and review guide](https://github.com/erajt571/inverno-website/blob/ed449462ced001cd628a8d50f499d2f4c8c713af/docs/p3e-review.md).
+
+- Integrated Studio navigation, real queues, filtered lists and private POST search by keyed exact name or word, normalized mobile and reference. Bounded contact reads. Both Instagram paths use the same quote and transaction services. Agreement comparison, reservation changes, repack, cancellation, packing checks, manual booking copy, actual dispatch, tracking history and per-order batch outcomes. Stock counts and blocked commitments link to affected orders and catalogue. No technical pool entry or inferred physical independence.
+- Migration 012 adds keyed name search, receipt bag revision and immutable link events. Fresh passkey and verified contact for disclosure and replacement, separate revocation, transactional owner and credential checks, no bearer in ordinary summaries or creation results. Explicit readiness versus final validation. Exact retries after dropped responses and separate one-day browser proof. An old receipt cannot clear a different marked bag. Existing checkout activation gate retained.
+- Targeted SQL/HTTP and local virtual-passkey Chromium checks with synthetic fixtures at 320/390/430/1440. Dropped checkout and Studio responses, second-tab receipt, unrelated bag preservation, customer status and tracking correction, link reveal/rotate/revoke, pending cancellation, direct confirmation, edit/repack, shortage introduced between batch preview and save, successful row preserved and blocked row retried after restock, tracked and verified-exception handover. Accumulated browser fixtures across runs ended with 5 dispatched, 1 cancelled, 5 parcels, 0 reservations and BDT 6,800 parcel COD, no collection inferred. No test contact or bearer markers found in local application/router log checks. Fixed rate-limit collision and same-page replacement-link redemption during verification.
+- [First run](https://github.com/erajt571/inverno-website/actions/runs/49259384089) caught three Vue expressions split by formatting after the browser exercises. The follow-up named the handlers. Local production build, type check, targeted PHPStan, Pint, staged Gitleaks and final browser checks of item removal, private access clearing and list return/search privacy passed. [Final pinned run](https://github.com/erajt571/inverno-website/actions/runs/49260101002/job/151551653491) at exact head and base — 105 tests and 4,129 assertions passed (1 / 9 migration preflight and 104 / 4,120 remaining). Includes migration up/down/up, strict SQL and HTTP tests, catalogue regression, dependency audits, build, Chrome virtual passkey, secret detection and both negative controls.
+- Consolidated private package returned locally to the owner as Inverno-P3-private.zip, SHA-256 1e875952bdc03f7216b140c32be58fc0d295eb5453552dd5b9cb5043e6c2efb1. All seven original P3D captures verified unchanged plus 12 masked P3E views, offline gallery, image checksums and functional evidence. Private media and test material outside Git. No unpushed implementation changes.
+
+Stop for ChatGPT consolidated P3 visual, workflow and integrity review. Later independent audit proposed, not performed. All 58 decisions and Edition II retained. No P4, merge, deployment, live commerce, real data import or purchases. Preserve P4 scope, C06–08, trigger/grant and partial DDL safeguards, restore and key custody, privacy/retention and upstream logging, physical Apple/Instagram, host/load and cold LCP, AUD-01, product rights, actual zones/terms, legal review, stock and cutover gates.
+
+Planning snapshot: 9ec531468d144a2122190a0c8f422d5497784a14

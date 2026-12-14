@@ -23,11 +23,23 @@ import {
   when,
   type Row,
   type Order,
+  stages,
   type Item,
   type Stock,
 } from './desk/core'
 
 type Page = {
+  cases: number
+  caseRows: {
+    id: number
+    reference: string
+    stage: string
+    case_no: number
+    shortage: boolean
+    deadline: string | null
+    refund: number
+    due: number
+  }[]
   deliveries: number
   parcels: {
     id: number
@@ -90,7 +102,7 @@ async function load(message = '') {
   const [, path, id] = location.pathname.split('/')
   screen.value = path || 'home'
   const params = new URLSearchParams(location.search)
-  if (path === 'payments' || path === 'deliveries')
+  if (path === 'payments' || path === 'deliveries' || path === 'cases')
     originList.value = location.pathname + location.search
   if (path === 'orders') {
     const f = filters.value
@@ -109,7 +121,7 @@ async function load(message = '') {
     const response = await request<Page>('read', {
       screen: screen.value,
       id: Number(id || 0),
-      ...(path === 'payments' || path === 'deliveries'
+      ...(path === 'payments' || path === 'deliveries' || path === 'cases'
         ? { page: Number(params.get('page')) || 1 }
         : {}),
       ...(path === 'orders' ? filters.value : {}),
@@ -118,6 +130,10 @@ async function load(message = '') {
     data.value = response
     revision.value++
     await nextTick()
+    if (location.hash === '#cases' && document.getElementById('cases')) {
+      document.getElementById('cases')?.focus()
+      return
+    }
     document
       .querySelector<HTMLElement>('#workspace')
       ?.focus({ preventScroll: true })
@@ -170,7 +186,7 @@ function follow(e: MouseEvent) {
     e.button ||
     a.target ||
     a.origin !== location.origin ||
-    !/^\/(home|orders|order|edit|item|stock|payments|deliveries)(\/|$)/.test(
+    !/^\/(home|orders|order|edit|item|stock|payments|deliveries|cases)(\/|$)/.test(
       a.pathname,
     )
   )
@@ -184,7 +200,7 @@ function follow(e: MouseEvent) {
     stockList.value = location.pathname + location.search
   if (a.pathname === '/orders' && !a.closest('header') && !a.closest('.save'))
     filters.value.search = ''
-  go(a.pathname + a.search)
+  go(a.pathname + a.search + a.hash)
 }
 function filter(page = 1) {
   const f = filters.value
@@ -225,11 +241,13 @@ onMounted(() => {
         <a v-if="screen === 'order'" :href="originList || '/orders'"
           >←
           {{
-            originList.startsWith('/deliveries')
-              ? 'Deliveries'
-              : originList.startsWith('/payments')
-                ? 'Payments'
-                : 'Orders'
+            originList.startsWith('/cases')
+              ? 'Returns'
+              : originList.startsWith('/deliveries')
+                ? 'Deliveries'
+                : originList.startsWith('/payments')
+                  ? 'Payments'
+                  : 'Orders'
           }}</a
         >
         <a v-else-if="screen === 'item'" :href="stockList">← Stock</a>
@@ -275,6 +293,13 @@ onMounted(() => {
               <section>
                 <h2>To do</h2>
                 <div class="card stack">
+                  <a v-if="data.cases" href="/cases" class="strip"
+                    ><span
+                      >Returns &amp; exchanges<em
+                        >Requests, inspections &amp; replacements</em
+                      ></span
+                    ><b>{{ data.cases }}</b> ↗</a
+                  >
                   <a v-if="data.deliveries" href="/deliveries" class="strip">
                     <span
                       >Check deliveries<em
@@ -320,6 +345,40 @@ onMounted(() => {
                 </div>
                 <Orders :rows="data.recent" compact />
               </section>
+            </div>
+          </template>
+          <template v-if="screen === 'cases'">
+            <div class="heading">
+              <h1>Returns &amp; exchanges</h1>
+              <a href="/orders?state=dispatched">Find a shipment</a>
+            </div>
+            <div class="card stack">
+              <p v-if="!data.caseRows.length">No open cases on this page.</p>
+              <a
+                v-for="c in data.caseRows"
+                class="strip"
+                :href="'/order/' + c.id + '#cases'"
+              >
+                <span
+                  ><i class="private">{{ short(c) }}</i> · Case {{ c.case_no
+                  }}<em>{{ stages[c.stage] }}</em>
+                  <em class="risk" v-if="c.shortage"
+                    >Replacement stock shortage</em
+                  >
+                  <em v-if="c.deadline" class="risk"
+                    >Refund {{ money(c.refund) }} by {{ when(c.deadline) }}</em
+                  >
+                  <em v-if="c.due">Due {{ money(c.due) }}</em></span
+                >↗
+              </a>
+            </div>
+            <div class="split">
+              <a v-if="data.page > 1" :href="'/cases?page=' + (data.page - 1)"
+                >Previous</a
+              >
+              <a v-if="data.more" :href="'/cases?page=' + (data.page + 1)"
+                >Next</a
+              >
             </div>
           </template>
           <template v-if="screen === 'deliveries'">
@@ -389,7 +448,7 @@ onMounted(() => {
               >
                 <span
                   ><i class="private">{{ short(task) }}</i> · {{ task.status }}
-                  <em>Due since {{ when(task.due_since) }}</em></span
+                  <em>Due by {{ when(task.due_since) }}</em></span
                 >
                 <strong>{{ money(task.refund_due) }} ↗</strong>
               </a>
@@ -410,7 +469,10 @@ onMounted(() => {
               <h1>Orders</h1>
               <a class="cta" href="/edit">＋ Instagram order</a>
             </div>
-            <a href="/deliveries">Check deliveries ↗</a>
+            <div class="split">
+              <a href="/deliveries">Check deliveries ↗</a
+              ><a href="/cases">Returns &amp; exchanges ↗</a>
+            </div>
             <form class="filters" @submit.prevent="filter()">
               <label
                 >Find an order<input

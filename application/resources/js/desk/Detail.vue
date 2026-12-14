@@ -17,6 +17,7 @@ import {
 import Summary from './Summary.vue'
 import Handover from './Handover.vue'
 import Links from './Links.vue'
+import Cases from './Cases.vue'
 import Payments from './Payments.vue'
 import Delivery from './Delivery.vue'
 const { order: o } = defineProps<{ order: Order }>()
@@ -99,6 +100,16 @@ const booking = [
 ].join('\n')
 function copyDelivery() {
   const delivery = o.balance.delivery!
+  if (o.balance.cases.length) {
+    return void copy(
+      [
+        o.reference,
+        'Current total ' + money(o.balance.total!),
+        ...(o.balance.refund ? ['Refund due ' + money(o.balance.refund)] : []),
+        'Check your private order page for delivery and return details.',
+      ].join('\n'),
+    )
+  }
   const rows = delivery.lines.map((part, i) => {
     const line = o.lines[i]
     return (
@@ -134,6 +145,7 @@ function copyDelivery() {
   </div>
   <a
     v-if="o.balance.delivery && !entering"
+    style="margin-right: 16px"
     class="jump"
     :href="o.balance.refund ? '#payments' : '#nextAction'"
   >
@@ -155,6 +167,9 @@ function copyDelivery() {
               : 'Review handover'
     }}
     ↓</a
+  >
+  <a v-if="o.balance.delivery?.outcome && !entering" class="jump" href="#cases"
+    >Returns &amp; exchanges ↓</a
   >
   <p v-if="o.possible_duplicate" class="risk">
     Another pending order has the same mobile and pieces. Check before
@@ -345,6 +360,13 @@ function copyDelivery() {
           }}
         </p>
       </section>
+      <Cases
+        v-if="
+          !entering && o.balance.delivery?.outcome && o.payment_state === 'none'
+        "
+        :order="o"
+        @go="(url, message) => emit('go', url, message)"
+      />
       <Links v-if="!entering" :order="o" />
       <details class="card">
         <summary>Order history</summary>

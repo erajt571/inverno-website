@@ -270,6 +270,17 @@ final class StorefrontCommerceTest extends OrderTestCase
         $this->shop('/order/status')->assertSee('Refund due to you')->assertSee('৳0.01')->assertDontSee('being verified')
             ->assertDontSee('Fixture Guest')->assertDontSee('1700000000')->assertDontSee('Test Lane')
             ->assertDontSee('operation_id')->assertDontSee('parcel_reports')->assertDontSee($match[1]);
+        $date = now('Asia/Dhaka')->format('Y-m-d\TH:i');
+        $request = $header + ['action' => 'case', 'step' => 'request', 'finance' => 2, 'payload' => ['reason' => 'defect', 'source' => 'accepted',
+            'received_at' => $date, 'requested_at' => $date, 'items' => [['line' => $line->id, 'quantity' => 1]]]];
+        $case = $flow->perform($this->manual, random_bytes(32), $request)['entry'];
+        $flow->perform($this->manual, random_bytes(32), ['case_no' => $case, 'finance' => 3, 'step' => 'approve', 'payload' => ['agreed' => true, 'fee' => 0]] + $request);
+        $flow->perform($this->manual, random_bytes(32), ['case_no' => $case, 'finance' => 4, 'step' => 'inspect', 'payload' => ['received' => true,
+            'approved' => true, 'items' => [['line' => $line->id, 'sellable' => 0, 'damaged' => 1, 'lost' => 0]]]] + $request);
+        $this->shop('/order/status')->assertOk()->assertSee('Returned items')->assertSee('1 received back')
+            ->assertSee('refund due by')->assertSee('৳1,190.01')->assertSee('৳80')
+            ->assertDontSee('defect')->assertDontSee('case_no')->assertDontSee('operation_id')
+            ->assertDontSee('Fixture Guest')->assertDontSee('Test Lane')->assertDontSee($match[1]);
         $this->shop('/receipt')->assertSee('2,460')->assertDontSee('1,270');
     }
 

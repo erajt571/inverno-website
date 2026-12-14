@@ -37,7 +37,9 @@ final class FinanceUpgradeTest extends OrderTestCase
         // Recreate the populated P3 schema only in this isolated, pre-payment group.
         self::assertFalse(DB::table('financial_events')->whereNotIn('kind', ['terms', 'parcel', 'cancel'])->exists());
         self::assertFalse(DB::table('outbox')->where('topic', 'like', 'finance.%')->exists());
+        $cases = require database_path('migrations/2026_12_15_000016_after_sales.php');
         $delivery = require database_path('migrations/2026_12_14_000015_delivery.php');
+        $cases->down();
         $delivery->down();
         Schema::drop('financial_events');
         $migration->up();
@@ -84,6 +86,7 @@ final class FinanceUpgradeTest extends OrderTestCase
         self::assertEquals($before, $history());
         $delivery->up();
         // Exercise another offline transition with actual P4A payment history.
+        $cases->up();
         $third = $this->orders->createConfirmed($this->manual, random_bytes(32), $this->body($quote), Zone::Inside)->reference;
         $header = ['revision' => 1, 'reference' => $third];
         $flow->perform($this->manual, random_bytes(32), $header + ['action' => 'receipt', 'amount' => 12345,
@@ -93,6 +96,7 @@ final class FinanceUpgradeTest extends OrderTestCase
             'finance' => 1, 'tracking' => 'TEST2', 'handed_over' => true, 'exact_agreed' => true]);
         $expected = $rows();
         $before = $history();
+        $cases->down();
         $delivery->down();
         self::assertFalse(Schema::hasTable('parcel_reports'));
         $delivery->up();
@@ -120,13 +124,43 @@ final class FinanceUpgradeTest extends OrderTestCase
         $delivery->up();
         self::assertEquals($expected, $rows());
         self::assertEquals($before, $history());
+        $cases->up();
         $flow->perform($this->manual, random_bytes(32), $header + ['action' => 'collection', 'version' => 4,
             'finance' => 1, 'amount' => 114655, 'verified' => true]);
+        $cases->down();
         try {
             $delivery->down();
             self::fail('Destructive downgrade');
         } catch (RuntimeException $e) {
             self::assertStringContainsString('Preserve delivery', $e->getMessage());
         }
+        $b1 = fn () => [$rows(), DB::table('parcel_reports')->orderBy('order_id')->orderBy('entry')->get()->all(), $history()];
+        $frozen = $b1();
+        self::assertFalse(Schema::hasTable('replacement_holds'));
+        $cases->up();
+        DB::statement('DROP TRIGGER task_DELETE');
+        Schema::drop('replacement_holds');
+        $cases->up();
+        $cases->up();
+        self::assertCount(3, DB::select("SHOW TRIGGERS WHERE `Table`='case_tasks'"));
+        DB::statement('ALTER TABLE case_tasks MODIFY stage VARCHAR(17) NOT NULL');
+        try {
+            $cases->up();
+            self::fail('Unexpected case definition accepted');
+        } catch (RuntimeException $error) {
+            self::assertStringContainsString('case_tasks', $error->getMessage());
+        }
+        DB::statement('ALTER TABLE case_tasks MODIFY stage VARCHAR(16) NOT NULL');
+        DB::statement('DROP TRIGGER hold_INSERT');
+        DB::unprepared('CREATE TRIGGER hold_INSERT BEFORE INSERT ON replacement_holds FOR EACH ROW SET @dummy=1');
+        try {
+            $cases->up();
+            self::fail('Unexpected hold trigger accepted');
+        } catch (RuntimeException $error) {
+            self::assertStringContainsString('trigger', $error->getMessage());
+        }
+        DB::statement('DROP TRIGGER hold_INSERT');
+        $cases->up();
+        self::assertEquals($frozen, $b1());
     }
 }

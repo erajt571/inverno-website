@@ -30,6 +30,18 @@ final class Funds
         return $this->paid - $this->returned;
     }
 
+    public function unassigned(): int
+    {
+        return array_sum($this->free);
+    }
+
+    public function assign(int $entry, int $amount): void
+    {
+        abort_unless($amount > 0 && $amount <= ($this->free[$entry] ?? 0), 409, 'Payment review required');
+        $this->free[$entry] -= $amount;
+        $this->assigned[$entry] = ($this->assigned[$entry] ?? 0) + $amount;
+    }
+
     public function available(int $entry): int
     {
         return isset($this->free[$entry]) ? $this->free[$entry] + ($this->assigned[$entry] ?? 0) : array_sum($this->refunds[$entry] ?? []);

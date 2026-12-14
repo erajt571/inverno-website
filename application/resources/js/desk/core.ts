@@ -91,6 +91,7 @@ export type Delivery = {
     missing: number
     net: number
   }[]
+  accounted?: number
   returning_units: number
   missing_units: number
   gross: number | null
@@ -98,8 +99,62 @@ export type Delivery = {
   collection: number | null
   outcome: number | null
 }
+export type ReturnItem = {
+  line: number
+  sku: number
+  quantity: number
+  received: number
+  sellable: number
+  damaged: number
+  lost: number
+}
+export type ServiceCase = {
+  history: { step: string; created_at: string; gross: number | null }[]
+  number: number
+  stage: string
+  reason: string
+  source: string
+  items: ReturnItem[]
+  back: ReturnItem[]
+  credit: number
+  charge: number
+  fee: number
+  line: Line | null
+  tracking: string | null
+  cod: number | null
+  shipment: number | null
+  delivery: Delivery | null
+  received_at: string
+  requested_at: string
+  window: string
+  late: boolean
+  exception: boolean
+  released: boolean
+  due: number
+  refund: number
+  deadline: string | null
+  inspected: boolean
+  back_complete: boolean
+}
+export const stages: Record<string, string> = {
+  requested: 'Review request',
+  approved: 'Check return',
+  reserved: 'Pack replacement',
+  packed: 'Handover',
+  shipped: 'Check replacement',
+  review: 'Review balance',
+  declined: 'Declined',
+  cancelled: 'Cancelled',
+  resolved: 'Resolved',
+}
 export type Order = Header & {
+  choices?: Stock[]
+  replacementBalances?: Record<number, Balance>
   balance: Amounts & {
+    ordinaryRefund: number
+    dependent: boolean
+    cases: ServiceCase[]
+    eligible: Record<number, Record<string, number>>
     history: Payment[]
     since?: string
     delivery: Delivery | null
@@ -131,6 +186,7 @@ export type Order = Header & {
   cod?: number
 }
 export type Stock = Variant & {
+  price: number
   sku: number
   product: number
   product_revision: number
@@ -206,6 +262,24 @@ export const dirty = ref(false),
   notice = ref(''),
   locked = ref(false)
 export const problems: Record<string, string> = {
+  'Check case dates': 'Use Dhaka time. Check the receipt day and request time.',
+  'Quantity already claimed':
+    'Check how many pieces are still eligible across all returns.',
+  'Check return request': 'Choose a valid reason and the pieces involved.',
+  'Check case stage': 'Review the latest case before continuing.',
+  'Check inspection': 'Check the received, inspected and outstanding counts.',
+  'Verify returned SKU':
+    'Identify the actual product received before restocking.',
+  'Agree case charges':
+    'Check the agreed charges. Inverno covers wrong or defective items.',
+  'Review rights':
+    'Review the request window and applicable rights before deciding.',
+  'Outstanding case work':
+    'Check remaining stock, collection and refund tasks before closing.',
+  'Case depends on outcome':
+    'This parcel has linked returns. Its earlier facts need separate review.',
+  'Check replacement COD':
+    'Verify the original collection, exact amount and actual replacement handover.',
   'Check outcome date': 'Choose the delivery date between handover and today.',
   'Check delivery details':
     'Check the agreed delivery charge and every shipped line.',

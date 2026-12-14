@@ -11,13 +11,22 @@ import {
   when,
   type Order,
   type Delivery,
+  type ServiceCase,
 } from './core'
 
-const { order, delivery: d } = defineProps<{
+const {
+  order,
+  delivery: d,
+  replacement,
+} = defineProps<{
   order: Order
   delivery: Delivery
+  replacement?: ServiceCase
 }>()
 const emit = defineEmits<{ go: [string, string] }>()
+const shipped = replacement?.line ? [replacement.line] : order.lines
+const originalFee = replacement?.fee ?? order.terms.fee_max
+const dependent = !replacement && order.balance.dependent
 const mode = ref(d.state === 'pending' ? 'delivered' : d.state)
 const day = ref(d.day || d.today)
 const charge = ref(decimal(d.fee))
@@ -31,7 +40,7 @@ const withdraw = ref(false)
 const amount = computed(() => poisha(gross.value))
 const fee = computed(() => poisha(charge.value))
 const quantities = ref(
-  order.lines.map((l, i) => ({
+  shipped.map((l, i) => ({
     accepted: d.lines[i]?.accepted ?? l.quantity,
     missing: d.lines[i]?.missing ?? 0,
   })),
@@ -41,14 +50,14 @@ const lines = computed(() =>
     line: d.shipped[i],
     accepted: part.accepted,
     missing: part.missing,
-    returning: order.lines[i].quantity - part.accepted - part.missing,
+    returning: shipped[i].quantity - part.accepted - part.missing,
   })),
 )
 const total = computed(() => {
   if (fee.value === null || fee.value % 100) return null
   let sum = fee.value,
     accepted = 0,
-    shipped = 0
+    shippedCount = 0
   for (const [i, line] of lines.value.entries()) {
     if (
       ![line.accepted, line.missing, line.returning].every(
@@ -56,26 +65,23 @@ const total = computed(() => {
       )
     )
       return null
-    sum += line.accepted * order.lines[i].unit_price
+    sum += line.accepted * shipped[i].unit_price
     accepted += line.accepted
-    shipped += order.lines[i].quantity
+    shippedCount += shipped[i].quantity
   }
-  if (mode.value === 'partial' && (!accepted || accepted === shipped))
+  if (mode.value === 'partial' && (!accepted || accepted === shippedCount))
     return null
   return Number.isSafeInteger(sum) ? sum : null
 })
 const changed = computed(
-  () =>
-    !!d.outcome ||
-    mode.value !== 'delivered' ||
-    fee.value !== order.terms.fee_max,
+  () => !!d.outcome || mode.value !== 'delivered' || fee.value !== originalFee,
 )
 function select() {
-  quantities.value = order.lines.map((l) => ({
+  quantities.value = shipped.map((l) => ({
     accepted: mode.value === 'failed' ? 0 : l.quantity,
     missing: 0,
   }))
-  charge.value = decimal(mode.value === 'failed' ? 0 : order.terms.fee_max)
+  charge.value = decimal(mode.value === 'failed' ? 0 : originalFee)
   agreed.value = false
 }
 function record(action: 'outcome' | 'collection') {
@@ -108,10 +114,21 @@ function record(action: 'outcome' | 'collection') {
   financialChange(
     order,
     {
-      ...command(order, action),
+      ...command(order, replacement ? 'case' : action),
       verified: true,
-      ...fields,
-      ...(previous ? { previous, reason: 'correction' } : {}),
+      ...(replacement
+        ? {
+            case_no: replacement.number,
+            step: action,
+            payload: {
+              ...fields,
+              ...(previous ? { previous, reason: 'correction' } : {}),
+            },
+          }
+        : {
+            ...fields,
+            ...(previous ? { previous, reason: 'correction' } : {}),
+          }),
     },
     () =>
       emit(
@@ -139,18 +156,28 @@ function record(action: 'outcome' | 'collection') {
     <p v-if="d.day">
       {{ d.day }} · Current total {{ money(order.balance.total!) }}
     </p>
-    <p v-if="d.returning_units || d.missing_units" class="risk">
+    <p v-if="d.accounted">
+      Of the pieces originally excluded, {{ d.accounted }} accounted for.
+    </p>
+    <p v-else-if="d.returning_units || d.missing_units" class="risk">
       {{ d.returning_units }} returning · {{ d.missing_units }} unresolved.
-      Stock stays unchanged.
+      Stock stays unchanged until inspection.
     </p>
     <template v-if="!editing">
       <p v-for="(part, i) in d.lines" :key="part.line">
-        {{ order.lines[i].name }} · {{ variant(order.lines[i]) }}<br />
-        {{ part.accepted }} accepted · {{ part.returning }} returning ·
-        {{ part.missing }} unresolved
+        {{ shipped[i].name }} · {{ variant(shipped[i]) }}<br />
+        {{ d.accounted ? 'At delivery · ' : '' }}{{ part.accepted }} accepted ·
+        {{ part.returning }} returning · {{ part.missing }} unresolved
       </p>
       <p>Agreed delivery · {{ money(d.fee) }}</p>
-      <button @click="editing = true">Correct outcome</button>
+      <button
+        v-if="
+          !dependent && !replacement?.back.some((b) => b.received || b.lost)
+        "
+        @click="editing = true"
+      >
+        Correct outcome
+      </button>
     </template>
     <form
       v-else
@@ -175,7 +202,7 @@ function record(action: 'outcome' | 'collection') {
           @input="agreed = false"
       /></label>
       <template v-if="mode !== 'delivered'">
-        <div v-for="(l, i) in order.lines" :key="d.shipped[i]" class="quantity">
+        <div v-for="(l, i) in shipped" :key="d.shipped[i]" class="quantity">
           <strong>{{ l.name }} · {{ variant(l) }} × {{ l.quantity }}</strong>
           <p>{{ money(l.unit_price) }} each</p>
           <label v-if="mode === 'partial'"
@@ -226,10 +253,10 @@ function record(action: 'outcome' | 'collection') {
         <p>
           <strong>Agreed total · {{ money(total) }}</strong>
         </p>
-        <p v-if="total < order.balance.net">
+        <p v-if="!replacement && total < order.balance.net">
           Refund due · {{ money(order.balance.net - total) }}
         </p>
-        <p v-else>
+        <p v-else-if="!replacement">
           After verified payments · {{ money(total - order.balance.net) }}
         </p>
       </template>
@@ -264,7 +291,10 @@ function record(action: 'outcome' | 'collection') {
         {{ d.expected > d.gross ? 'below' : 'above' }} expected
       </p>
     </template>
-    <button v-if="!collection" @click="collection = true">
+    <p v-if="dependent && d.collection">
+      Original receipt linked to return history.
+    </p>
+    <button v-else-if="!collection" @click="collection = true">
       {{ d.collection ? 'Correct collection' : 'Record collection separately' }}
     </button>
     <form
@@ -303,7 +333,7 @@ function record(action: 'outcome' | 'collection') {
         }}
       </button>
     </form>
-    <details v-if="order.balance.reports.length">
+    <details v-if="!replacement && order.balance.reports.length">
       <summary>Parcel history</summary>
       <p v-for="r in order.balance.reports" :key="r.entry">
         Entry {{ r.entry }} · {{ when(r.created_at) }}<br />

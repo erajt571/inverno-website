@@ -25,7 +25,8 @@ final class Lifecycle
         'receipt' => ['amount', 'method', 'proof', 'verified', 'reason'],
         'outcome' => ['lines', 'day', 'fee', 'agreed', 'verified', 'reason', 'previous'],
         'collection' => ['amount', 'verified', 'reason', 'previous', 'withdraw'],
-        'refund' => ['amount', 'method', 'proof', 'verified', 'exact_agreed'],
+        'refund' => ['amount', 'method', 'proof', 'verified', 'exact_agreed', 'case_no'],
+        'case' => ['step', 'case_no', 'payload', 'verified'],
         'reverse' => ['amount', 'original', 'verified', 'reason'],
         'correct_tracking' => ['tracking'],
     ];
@@ -85,7 +86,7 @@ final class Lifecycle
             && is_int($input['version'] ?? null) && is_int($input['revision'] ?? null)
             && array_diff(array_keys($input), ['action', 'reference', 'revision', 'version', 'finance'], self::ACTIONS[$action]) === [], 422);
 
-        if (in_array($action, ['receipt', 'refund', 'reverse', 'outcome', 'collection'], true)) {
+        if (in_array($action, ['receipt', 'refund', 'reverse', 'outcome', 'collection', 'case'], true)) {
             abort_unless($op !== null, 422);
 
             return Ledger::record($channel, $input, $op);
@@ -266,6 +267,8 @@ final class Lifecycle
             $channel->authorize();
             $rows = DB::table('reservations as r')->join('orders as o', 'o.id', 'r.order_id')
                 ->orderBy('r.sku_id')->orderBy('r.order_id')->get(['r.sku_id', 'r.quantity', 'o.reference']);
+            $rows = $rows->concat(DB::table('replacement_holds as r')->join('orders as o', 'o.id', 'r.order_id')
+                ->orderBy('r.sku_id')->orderBy('r.order_id')->get(['r.sku_id', 'r.quantity', 'o.reference']));
             $balances = Inventory::balances($rows->pluck('sku_id')->unique()->values()->all());
             $affected = [];
             foreach ($rows as $row) {

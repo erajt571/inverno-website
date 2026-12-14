@@ -33,6 +33,7 @@ final class StudioRead
             'home' => $this->home(),
             'orders' => $this->orders($input),
             'payments' => $this->refunds($input['page'] ?? 1),
+            'cases' => $this->cases($input['page'] ?? 1),
             'deliveries' => $this->deliveries($input['page'] ?? 1),
             'order' => $this->order($id),
             'edit' => ['order' => $id ? $this->order($id)['order'] : null, 'choices' => $this->stock(sale: true)],
@@ -49,9 +50,32 @@ final class StudioRead
             ->selectRaw('status, COUNT(*) as count')->pluck('count', 'status');
         $stock = $this->stock();
 
-        return ['counts' => $queues, 'deliveries' => $this->pendingDeliveries()->count(), 'refunds' => Ledger::queue()->count(), 'issues' => count(array_filter($stock, fn ($v) => $v['issue'])),
+        return ['counts' => $queues, 'cases' => $this->openCases()->count(), 'deliveries' => $this->pendingDeliveries()->count(), 'refunds' => Ledger::queue()->count(), 'issues' => count(array_filter($stock, fn ($v) => $v['issue'])),
             'unknown' => count(array_filter($stock, fn ($v) => ! $v['blocked'] && ! $v['balance'] && $v['active'])),
             'recent' => $this->orders(['state' => 'pending'], home: true)['rows']];
+    }
+
+    private function openCases(): Builder
+    {
+        return DB::table('case_tasks as c')->whereNotExists(fn ($q) => $q->selectRaw('1')->from('case_tasks as newer')
+            ->whereColumn('newer.order_id', 'c.order_id')->whereColumn('newer.case_no', 'c.case_no')->whereColumn('newer.entry', '>', 'c.entry'))
+            ->whereNotIn('c.stage', ['declined', 'cancelled', 'resolved']);
+    }
+
+    /** @return array<string,mixed> */
+    private function cases(mixed $page): array
+    {
+        abort_unless(is_int($page) && $page > 0 && $page < 10000000, 422);
+        $rows = $this->openCases()->join('orders as o', 'o.id', 'c.order_id')
+            ->orderByRaw('c.deadline IS NULL')->orderBy('c.deadline')->orderBy('c.order_id')->orderBy('c.case_no')
+            ->offset(($page - 1) * 20)->limit(21)->get(['o.id', 'o.reference', 'c.case_no', 'c.stage', 'c.due', 'c.refund', 'c.deadline', 'c.replacement_sku']);
+        $balances = Inventory::balances($rows->pluck('replacement_sku')->filter()->unique()->values()->all());
+        foreach ($rows as $row) {
+            $row->shortage = in_array($row->stage, ['approved', 'reserved', 'packed'], true) && $row->replacement_sku &&
+                (! isset($balances[$row->replacement_sku]) || $balances[$row->replacement_sku]->shortage);
+        }
+
+        return ['caseRows' => $rows->take(20)->values(), 'more' => $rows->count() > 20, 'page' => $page];
     }
 
     private function pendingDeliveries(): Builder
@@ -129,7 +153,7 @@ final class StudioRead
             $rows->addSelect('r.contact');
         }
         $rows = $rows->selectSub(DB::table('financial_events')->whereColumn('order_id', 'o.id')
-            ->whereIn('kind', ['receipt', 'refund', 'reverse', 'collection', 'outcome'])->selectRaw('COUNT(*)'), 'finance')
+            ->whereIn('kind', ['receipt', 'refund', 'reverse', 'collection', 'outcome', 'case'])->selectRaw('COUNT(*)'), 'finance')
             ->selectSub(DB::table('parcel_reports')->whereColumn('order_id', 'o.id')
                 ->orderByDesc('entry')->select('state')->limit(1), 'delivery_state')
             ->selectSub(DB::table('financial_events')->whereColumn('order_id', 'o.id')
@@ -152,6 +176,10 @@ final class StudioRead
         $order->terms = array_intersect_key((array) $r, array_flip(['terms', 'zone', 'subtotal', 'delivery_agreed', 'fee_min', 'fee_max', 'total_min', 'total_max']));
         $order->lines = Snapshot::lines($r->id);
         $order->balance = Ledger::read($order)->studio();
+        if ($order->balance['delivery']['outcome'] ?? null) {
+            $order->choices = $this->stock(sale: true);
+            $order->replacementBalances = Inventory::balances(array_values(array_filter(array_column(array_column($order->balance['cases'], 'line'), 'sku_id'))));
+        }
         $order->finance = $order->balance['version'];
         $order->balances = Inventory::balances(array_keys(Snapshot::quantities($order->lines)));
         $order->events = DB::table('order_events')->where('order_id', $id)->orderByDesc('version')
@@ -187,9 +215,11 @@ final class StudioRead
         if ($sale) {
             $q->where('p.archived', false)->whereNotNull('e.id');
         }
-        $rows = $q->get(['s.id', 's.product_id', 's.combination', 'p.revision', 'p.draft', 'p.archived', 'e.content', 'v.independent']);
+        $rows = $q->get(['s.id', 's.product_id', 's.combination', 'p.revision', 'p.draft', 'p.archived', 'e.content', 'e.price', 'v.independent']);
         $balances = Inventory::balances($rows->pluck('id')->all());
         $reserved = DB::table('reservations')->whereIn('sku_id', $rows->pluck('id'))->groupBy('sku_id')
+            ->selectRaw('sku_id, SUM(quantity) as units')->pluck('units', 'sku_id');
+        $replacements = DB::table('replacement_holds')->whereIn('sku_id', $rows->pluck('id'))->groupBy('sku_id')
             ->selectRaw('sku_id, SUM(quantity) as units')->pluck('units', 'sku_id');
         $result = [];
         foreach ($rows as $row) {
@@ -209,7 +239,7 @@ final class StudioRead
                     }
                 }
             }
-            $held = (int) ($reserved[$sku] ?? 0);
+            $held = (int) ($reserved[$sku] ?? 0) + (int) ($replacements[$sku] ?? 0);
             $balance = $balances[$sku] ?? null;
             if (! $variant) {
                 if ($sale || (! $held && ! $balance && $row->independent === null)) {
@@ -220,7 +250,7 @@ final class StudioRead
                 $data = $old ? $variant : json_decode($row->draft, true, flags: JSON_THROW_ON_ERROR);
             }
             $blocked = ! $balance && ($held > 0 || $row->independent !== null);
-            $result[] = ['sku' => $sku, 'product' => $row->product_id, 'product_revision' => $row->revision,
+            $result[] = ['sku' => $sku, 'price' => $row->price, 'product' => $row->product_id, 'product_revision' => $row->revision,
                 'name' => $data['name'], 'kind' => $data['kind'] ?? null, 'size' => $variant['size'] ?? null, 'colour' => $variant['colour'] ?? null,
                 'active' => $active, 'balance' => $balance, 'held' => $held, 'blocked' => $blocked,
                 'issue' => $held > 0 && ($blocked || $balance?->shortage > 0)];
@@ -235,8 +265,11 @@ final class StudioRead
         $item = $this->stock($id)[0] ?? abort(404);
         $item['commitments'] = DB::table('reservations as r')->join('orders as o', 'o.id', 'r.order_id')
             ->where('r.sku_id', $id)->orderBy('o.id')->get(['o.id', 'o.reference', 'o.status', 'r.quantity']);
+        $item['commitments'] = $item['commitments']->concat(DB::table('replacement_holds as r')->join('orders as o', 'o.id', 'r.order_id')
+            ->where('r.sku_id', $id)->selectRaw("o.id,o.reference,'replacement' as status,r.quantity")->get());
         $item['events'] = DB::table('stock_events as e')->leftJoin('parcels as p', 'p.operation_id', 'e.operation_id')
-            ->where('e.sku_id', $id)->orderByDesc('e.revision')->get(['e.action', 'e.physical', 'e.previous', 'e.note', 'e.created_at', 'p.order_id']);
+            ->leftJoin('parcel_reports as a', 'a.operation_id', 'e.operation_id')
+            ->where('e.sku_id', $id)->orderByDesc('e.revision')->get(['e.action', 'e.physical', 'e.previous', 'e.note', 'e.created_at', DB::raw('COALESCE(p.order_id,a.order_id) AS order_id')]);
 
         return ['item' => $item];
     }

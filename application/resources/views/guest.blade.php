@@ -88,7 +88,7 @@
 @php($resolved = $delivery && $delivery['state'] !== 'pending')
 @if($resolved)
 <h1><i>{{ ['delivered'=>'Delivered', 'partial'=>'Partially delivered', 'failed'=>'Delivery unsuccessful'][$delivery['state']] }}.</i></h1>
-<p>{{ $delivery['day'] }} · {{ $delivery['state']==='failed'?'No pieces accepted.':'Accepted pieces are included in your current total.' }}</p>
+<p>{{ $delivery['day'] }} · {{ $delivery['state']==='failed'?'No pieces accepted.':'Original delivery details are shown below.' }}</p>
 @else
 <h1><i>{{ ucfirst($state) }}.</i></h1>
 <p>{{ ['pending'=>'Awaiting confirmation. Stock isn’t reserved yet.', 'confirmed'=>'Your order is confirmed.', 'packed'=>'Packed and awaiting handover.', 'dispatched'=>'Your parcel has been handed to the courier.', 'cancelled'=>'Your order has been cancelled.'][$state] }}</p>
@@ -101,10 +101,22 @@
 <div class="sumRow"><span>{{ $line['name'] }} · {{ $part['accepted'] }} accepted
 <small>{{ implode(' · ',array_filter([$line['colour'],$line['size']])) }}</small>
 @if($part['returning'])<small>{{ $part['returning'] }} returning</small>@endif
+@if(!empty($part['accounted']))<small>{{ $part['accounted'] }} accounted for</small>@endif
 @if($part['missing'])<small>{{ $part['missing'] }} under review</small>@endif
 </span><span>{{ $money($part['net']) }}</span></div>
 @endforeach
 <div class="sumRow"><span>Agreed delivery</span><span>{{ $money($delivery['fee']) }}</span></div>
+@foreach($delivery['cases'] as $case)
+<section>
+<p><strong>{{ $case['replacement'] ? 'Exchange' : 'Return' }}</strong> · {{ $case['quantity'] }} {{ $case['quantity'] === 1 ? 'piece' : 'pieces' }} · {{ ['requested'=>'Requested','approved'=>'Approved','reserved'=>'Replacement reserved','packed'=>'Replacement packed','review'=>'Under review','resolved'=>'Resolved','cancelled'=>'Cancelled','declined'=>'Declined','shipped'=>'Replacement sent'][$case['stage']] }}</p>
+@if($case['received'])<p>{{ $case['received'] }} received back</p>@endif
+@if($case['credit'])<div class="sumRow"><span>Returned items</span><span>−{{ $money($case['credit']) }}</span></div>@endif
+@if($case['charge'])<div class="sumRow"><span>Agreed {{ $case['replacement'] ? 'replacement and delivery' : 'delivery' }}</span><span>{{ $money($case['charge']) }}</span></div>@endif
+@if($case['replacement'])<p>{{ $case['replacement'] }}</p>@endif
+@if($case['tracking'])<p>Replacement tracking · {{ $case['tracking'] }}<br>{{ ['pending'=>'With courier','delivered'=>'Delivered','partial'=>'Partially delivered','failed'=>'Delivery unsuccessful'][$case['outcome']] }}</p>@endif
+@if($case['deadline'])<p>{{ $money($case['refund']) }} refund due by {{ \Carbon\CarbonImmutable::parse($case['deadline'],'UTC')->setTimezone('Asia/Dhaka')->format('j M Y, g:i a') }} (Dhaka)</p>@endif
+</section>
+@endforeach
 <div class="sumRow total"><span>Current total</span><span>{{ $money($delivery['total']) }}</span></div>
 @else
 @foreach($lines as $line) @include('order-line') @endforeach

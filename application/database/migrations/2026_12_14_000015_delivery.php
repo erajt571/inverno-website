@@ -8,7 +8,7 @@ return new class extends Migration
 {
     // Offline MariaDB 11.4. A report is the immutable parcel source of exactly
     // one financial entry. Keep the original operation uniqueness and FK.
-    private const REPORTS = <<<'SQL'
+    public const REPORTS = <<<'SQL'
 CREATE TABLE `parcel_reports` (
   `order_id` bigint(20) unsigned NOT NULL,
   `entry` int(10) unsigned NOT NULL,
@@ -35,7 +35,7 @@ CREATE TABLE `parcel_reports` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 SQL;
 
-    private const SOURCE = <<<'SQL'
+    public const SOURCE = <<<'SQL'
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM parcels t JOIN orders o ON o.id=t.order_id
         JOIN operations p ON p.id=NEW.operation_id
@@ -49,7 +49,7 @@ BEGIN
 END
 SQL;
 
-    private const BRANCH = <<<'SQL'
+    public const BRANCH = <<<'SQL'
     IF NEW.kind IN ('collection','outcome') OR (NEW.kind IN ('receipt','refund','reverse')
         AND EXISTS (SELECT 1 FROM parcels t WHERE t.order_id=NEW.order_id)) THEN
         IF NOT EXISTS (SELECT 1 FROM parcel_reports r JOIN parcels t ON t.operation_id=r.parcel
@@ -62,7 +62,7 @@ SQL;
     ELSEIF NEW.kind IN ('receipt','refund','reverse') THEN
 SQL;
 
-    private const GUARD = "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Immutable parcel report'";
+    public const GUARD = "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Immutable parcel report'";
 
     public function up(): void
     {

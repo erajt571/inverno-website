@@ -42,8 +42,16 @@ final class Delivery
 
     private string $earliest;
 
-    public function __construct(int $id, public readonly int $handover)
+    /** @param array<string,mixed>|null $replacement */
+    public function __construct(int $id, public readonly int $handover, ?array $replacement = null)
     {
+        if ($replacement !== null) {
+            $this->originalFee = $this->delivery = $replacement['fee'];
+            $this->shipped = [$handover => (object) $replacement['line']];
+            $this->earliest = self::date($replacement['sent_at']);
+
+            return;
+        }
         $this->parcel = DB::table('parcels')->where('order_id', $id)->sole();
         $revision = DB::table('order_revisions')->where('order_id', $id)->where('revision', $this->parcel->revision)
             ->sole(['id', 'fee_max', 'pricing_version']);

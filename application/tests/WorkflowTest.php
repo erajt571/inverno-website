@@ -125,6 +125,29 @@ final class WorkflowTest extends OrderTestCase
         self::assertSame($expected, explode(':', $peer->getOutput())[1]);
     }
 
+    public function test_competing_return_requests_and_inspections_use_the_order_lock_and_version(): void
+    {
+        $ref = $this->packed();
+        $this->runCommand($this->dispatch($ref));
+        $order = $this->order($ref);
+        $line = DB::table('order_lines')->where('revision_id', DB::table('order_revisions')->where('order_id', $order->id)->sole()->id)->sole()->id;
+        $this->runCommand($this->command($ref, 'outcome', ['verified' => true, 'finance' => 0, 'day' => now('Asia/Dhaka')->toDateString(),
+            'fee' => 8000, 'lines' => [['line' => $line, 'accepted' => 1, 'returning' => 0, 'missing' => 0]]]));
+        $when = now('Asia/Dhaka')->format('Y-m-d\TH:i');
+        $request = $this->command($ref, 'case', ['step' => 'request', 'finance' => 1, 'verified' => true,
+            'payload' => ['source' => 'accepted', 'reason' => 'mind', 'requested_at' => $when, 'received_at' => $when,
+                'items' => [['line' => $line, 'quantity' => 1]]]]);
+        $this->race(fn () => $this->runCommand($request), $request);
+        $this->denied(409, fn () => $this->runCommand(['finance' => 2] + $request));
+        $approve = ['case_no' => 4, 'step' => 'approve', 'payload' => ['fee' => 0, 'agreed' => true], 'finance' => 2] + $request;
+        $this->runCommand($approve);
+        $inspect = ['step' => 'inspect', 'payload' => ['items' => [['line' => $line, 'sellable' => 1, 'damaged' => 0, 'lost' => 0]],
+            'received' => true, 'approved' => true], 'finance' => 3] + $approve;
+        $this->race(fn () => $this->runCommand($inspect), $inspect);
+        $this->assertBalance(3, 0);
+        self::assertSame(1, DB::table('stock_events')->where('sku_id', $this->sku)->where('action', 'restock')->count());
+    }
+
     public function test_delivery_collection_correction_and_refund_races_share_the_same_serialization(): void
     {
         $ref = $this->packed();

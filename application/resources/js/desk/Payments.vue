@@ -16,6 +16,13 @@ import {
 const { order } = defineProps<{ order: Order }>()
 const emit = defineEmits<{ go: [string, string]; editing: [boolean] }>()
 const balance = order.balance
+const caseNo = ref(0)
+const linked = computed(() =>
+  balance.cases.find((c) => c.number === caseNo.value),
+)
+const refundable = computed(
+  () => linked.value?.refund ?? balance.ordinaryRefund,
+)
 const methods = {
   cash: 'Cash',
   bank: 'Bank',
@@ -38,24 +45,26 @@ const value = computed(() => poisha(amount.value) ?? 0)
 const limit = computed(
   () =>
     target.value?.available ??
-    (action.value === 'refund' ? balance.refund : Number.MAX_SAFE_INTEGER),
+    (action.value === 'refund' ? refundable.value : Number.MAX_SAFE_INTEGER),
 )
 const fractional = computed(
   () =>
-    action.value === 'refund' && !!(balance.refund % 100 || value.value % 100),
+    action.value === 'refund' &&
+    !!(refundable.value % 100 || value.value % 100),
 )
-function open(kind?: Payment['kind'], event?: Payment) {
+function open(kind?: Payment['kind'], event?: Payment, number = 0) {
   if (
     kind &&
     dirty.value &&
     !confirm('Leave your other unsaved changes to record a payment?')
   )
     return
+  caseNo.value = number
   action.value = kind
   target.value = event
   amount.value =
     kind === 'refund'
-      ? decimal(balance.refund)
+      ? decimal(refundable.value)
       : event
         ? decimal(event.available)
         : ''
@@ -79,6 +88,7 @@ function record() {
     ...command(order, kind),
     amount: value.value,
     verified: true,
+    ...(kind === 'refund' && caseNo.value ? { case_no: caseNo.value } : {}),
     ...(balance.delivery && kind !== 'refund'
       ? { reason: kind === 'receipt' ? 'late' : 'correction' }
       : {}),
@@ -108,7 +118,7 @@ function record() {
     </div>
     <div v-if="balance.refund" class="risk">
       <strong>Refund due · {{ money(balance.refund) }}</strong>
-      <p v-if="balance.since">Due since {{ when(balance.since) }}</p>
+      <p v-if="balance.since">Due by {{ when(balance.since) }}</p>
     </div>
     <p v-else-if="balance.due === null">
       Agree delivery to confirm the balance.
@@ -125,11 +135,21 @@ function record() {
     </div>
     <template v-if="!action">
       <button
-        v-if="balance.refund"
+        v-for="c in balance.cases.filter((c) => c.refund)"
+        :key="c.number"
+        class="primary full"
+        @click="open('refund', undefined, c.number)"
+      >
+        Refund case {{ c.number }} · {{ money(c.refund) }}
+      </button>
+      <button
+        v-if="balance.ordinaryRefund"
         class="primary full"
         @click="open('refund')"
       >
-        Record refund
+        Record refund{{
+          balance.cases.length ? ' · ' + money(balance.ordinaryRefund) : ''
+        }}
       </button>
       <button v-if="order.status !== 'cancelled'" @click="open('receipt')">
         {{ balance.delivery ? 'Record late direct payment' : 'Record payment' }}
@@ -152,6 +172,9 @@ function record() {
       </details>
     </template>
     <form v-else @submit.prevent="record" autocomplete="off">
+      <p v-if="linked">
+        Case {{ linked.number }} · Due by {{ when(linked.deadline!) }}
+      </p>
       <p v-if="target">
         Correct entry {{ target.entry }} · {{ titles[target.kind] }}
         {{ money(target.amount) }}. Reverse only the amount recorded in error.
@@ -218,7 +241,7 @@ function record() {
       <label v-if="fractional"
         ><input type="checkbox" required v-model="agreed" /> Customer agreed to
         the exact refund and remaining balance of
-        {{ money(Math.max(0, balance.refund - value)) }}.
+        {{ money(Math.max(0, refundable - value)) }}.
       </label>
       <button class="primary full" :disabled="!value || value > limit">
         {{

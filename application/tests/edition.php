@@ -7,6 +7,7 @@ use App\Catalogue\Piece;
 use App\Integrity\Operation;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Support\Facades\DB;
+use Tests\StockFixture;
 
 if (PHP_SAPI !== 'cli' || getenv('APP_ENV') !== 'testing') {
     exit(2);
@@ -27,6 +28,11 @@ $pieces = [
 $dir = storage_path('app/prepared/');
 $manifest = json_decode(file_get_contents($dir.'sources.json'), true, flags: JSON_THROW_ON_ERROR);
 $service = new Catalogue;
+$commerce = in_array('--commerce', $argv, true);
+if ($commerce) {
+    DB::table('order_policy')->insert(['id' => 1, 'version' => 1, 'terms' => 'Payment on delivery.']);
+}
+DB::table('users')->insertOrIgnore(['id' => 1]);
 foreach ($pieces as $n => [$name,$refs]) {
     $photos = [];
     $variants = [];
@@ -61,14 +67,12 @@ foreach ($pieces as $n => [$name,$refs]) {
         }
     }
     $input = ['name' => $name, 'price' => (string) (1000 + 100 * $n), 'gallery' => $photos, 'variants' => $variants, 'chart' => $chart, 'category' => $set ? 'Coordinated' : 'Knitwear', 'kind' => $set ? 'set' : 'single', 'collection' => 'Line of sight', 'description' => 'Isolated visual fixture. Measurements, combinations and prices are test data.', 'basis' => 'garment', 'verified' => true];
-    (new Operation)->run('fixture', 'seed', hash('sha256', 'sample-'.$n, true), json_encode($input, JSON_THROW_ON_ERROR), function ($op) use ($service, $input) {
-        $id = $service->save(Piece::validate($input), $op);
-        foreach (DB::table('skus')->where('product_id', $id)->get() as $i => $row) {
-            DB::table('verified_stock')->insert(['sku_id' => $row->id, 'available' => $i === 1 ? 0 : 1, 'independent' => true]);
-        }
-        $service->change(['id' => $id, 'action' => 'publish', 'revision' => 1], $op);
-
-        return (string) $id;
-    });
+    $id = (int) (new Operation)->run('fixture', 'seed', hash('sha256', 'sample-'.$n, true), json_encode($input, JSON_THROW_ON_ERROR),
+        fn ($op) => (string) $service->save(Piece::validate($input), $op));
+    foreach (DB::table('skus')->where('product_id', $id)->orderBy('id')->get() as $i => $row) {
+        StockFixture::initialize($id, $row->id, $i === 1 ? 0 : ($commerce && $i === 0 ? 4 : 1));
+    }
+    (new Operation)->run('fixture', 'publish', hash('sha256', 'publish-'.$id, true), (string) $id,
+        fn ($op) => (string) $service->change(['id' => $id, 'action' => 'publish', 'revision' => 1], $op)['id']);
     echo $name.PHP_EOL;
 }

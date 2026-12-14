@@ -2,6 +2,7 @@
 
 namespace App\Catalogue;
 
+use App\Inventory\Inventory;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -29,17 +30,16 @@ final class Shop
             $items[] = $data + ['slug' => $row->slug, 'url' => '/products/'.$row->slug];
         }
         $media = DB::table('media')->whereIn('id', $assets)->get(['id', 'formats', 'provenance'])->keyBy('id');
-        $stocks = DB::table('verified_stock')->where('independent', true)->whereIn('sku_id', $skus)->pluck('available', 'sku_id');
+        $stocks = Inventory::balances($skus);
         foreach ($items as &$item) {
             $item['collectionSlug'] = Str::slug($item['collection'] ?? '');
             $item['available'] = false;
             $item['unknown'] = false;
             foreach ($item['variants'] as &$v) {
-                $qty = $stocks->get($v['id']);
+                $qty = $stocks[$v['id']]->available ?? null;
                 $v['status'] = $qty === null ? 'Unconfirmed' : ($qty > 0 ? 'Available' : 'Sold out');
                 $item['available'] = $item['available'] || $qty > 0;
                 $item['unknown'] = $item['unknown'] || $qty === null;
-                unset($v['id']);
             }
             foreach ($item['gallery'] as &$photo) {
                 $asset = $media->get($photo['asset']);

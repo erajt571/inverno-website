@@ -1,6 +1,8 @@
 import './edition.css'
 import './shop.css'
 import './company.css'
+import './shopping.css'
+import { shopping, panel, updateTools } from './shopping'
 
 type Frame = {
   alt: string
@@ -322,6 +324,16 @@ function product(root: HTMLElement) {
     shades = elements(root, '[data-shade]'),
     options = elements(root, '[data-option]')
   const chart = root.querySelector<HTMLElement>('#chartPlate')!
+  const purchase = shopping(root, showPanel)
+  const guide = root.querySelector<HTMLButtonElement>('[data-guide-link]')
+  if (guide) {
+    guide.hidden = false
+    guide.onclick = () => {
+      frame(active.length - 1)
+      plate.focus({ preventScroll: true })
+      plate.scrollIntoView({ block: 'center' })
+    }
+  }
   const parse = (el: HTMLElement): Frame | null => JSON.parse(el.dataset.frame!)
   let active: HTMLElement[] = [],
     current = 0
@@ -343,10 +355,13 @@ function product(root: HTMLElement) {
       b.hidden = b.dataset.option !== colour
       b.setAttribute('aria-pressed', 'false')
     })
-    root.querySelector('.status')!.textContent = ''
     elements(root, '[data-measure]').forEach((r) =>
       r.classList.remove('selected'),
     )
+    const choices = options.filter((b) => !b.hidden)
+    if (choices.length === 1 && choices[0].matches(':enabled'))
+      choices[0].click()
+    else purchase?.(colour)
     shades.forEach((b) =>
       b.setAttribute('aria-current', String(b.dataset.shade === colour)),
     )
@@ -387,13 +402,17 @@ function product(root: HTMLElement) {
   for (const b of options)
     b.onclick = () => {
       pressed(options, b)
-      root.querySelector('.status')!.textContent =
-        b.innerText.trim() + ' · Available'
+      purchase?.(b.dataset.option!, b)
       elements(root, '[data-measure]').forEach((r) =>
         r.classList.toggle('selected', r.dataset.measure === b.dataset.size),
       )
     }
   root.onkeydown = (e) => {
+    if (
+      !(e.target as Element).closest('.imagePlate, .frameStrip, .gbar') ||
+      (e.target as Element).closest('.compare')
+    )
+      return
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault()
       frame(current + (e.key === 'ArrowRight' ? 1 : -1))
@@ -408,6 +427,7 @@ function product(root: HTMLElement) {
   plate.ontouchend = (e) => {
     const dx = e.changedTouches[0].clientX - start
     if (
+      !(e.target as Element).closest('.compare') &&
       Math.abs(dx) > 40 &&
       Math.abs(dx) > Math.abs(e.changedTouches[0].clientY - y)
     )
@@ -415,11 +435,52 @@ function product(root: HTMLElement) {
   }
   select(root.dataset.colour || '', true)
 }
-const detail = document.querySelector<HTMLElement>('[data-piece-page]')
-if (detail) product(detail)
-let trigger: HTMLAnchorElement | null = null,
+let trigger: HTMLElement | null = null,
   scroll = 0,
   sequence = 0
+const detail = document.querySelector<HTMLElement>('[data-piece-page]')
+if (detail) product(detail)
+const tools = document.querySelector<HTMLElement>('.tools')
+if (tools) {
+  tools.hidden = false
+  updateTools()
+  for (const button of elements(tools, '[data-panel]'))
+    button.onclick = () => showPanel(button.dataset.panel!)
+  addEventListener('pageshow', updateTools)
+  if (location.hash === '#bag') {
+    history.replaceState(null, '', location.pathname + location.search)
+    showPanel('bag')
+  }
+  addEventListener('storage', () => {
+    updateTools()
+    if (drawer.open && history.state?.panel)
+      showPanel(history.state.panel, false)
+  })
+}
+function showPanel(name: string, push = true) {
+  const ticket = ++sequence
+  if (!drawer.open) {
+    trigger = document.activeElement as HTMLElement
+    scroll = scrollY
+  }
+  if (push) {
+    const url = drawer.open ? history.state.returnTo : location.href
+    const state = { panel: name, returnTo: url }
+    if (drawer.open) history.replaceState(state, '', url)
+    else history.pushState(state, '', url)
+  }
+  drawer.setAttribute(
+    'aria-label',
+    name === 'bag' ? 'Shopping bag' : 'Favourites',
+  )
+  const content = drawer.querySelector<HTMLElement>('.content')!
+  content.textContent = 'Checking the collection…'
+  drawer.showModal()
+  drawer.scrollTop = 0
+  drawer.querySelector<HTMLButtonElement>('.close')!.focus()
+  document.body.classList.add('locked')
+  void panel(content, name, () => ticket === sequence)
+}
 async function openPiece(url: string, push: boolean) {
   const ticket = ++sequence
   try {
@@ -434,7 +495,9 @@ async function openPiece(url: string, push: boolean) {
       template.content.querySelector<HTMLElement>('[data-piece-page]')
     if (!article) throw new Error()
     drawer.querySelector('.content')!.replaceChildren(article)
-    if (push) history.pushState({ piece: true }, '', url)
+    if (push)
+      history.pushState({ piece: true, returnTo: location.href }, '', url)
+    drawer.setAttribute('aria-label', 'Piece details')
     drawer.showModal()
     drawer.scrollTop = 0
     document.body.classList.add('locked')
@@ -473,8 +536,13 @@ window.addEventListener('popstate', () => {
     void openPiece(location.href, false)
     return
   }
+  if (history.state?.panel) {
+    showPanel(history.state.panel, false)
+    return
+  }
   if (!drawer.open) return
   drawer.close()
+  drawer.querySelector('.content')!.replaceChildren()
   document.body.classList.remove('locked')
   requestAnimationFrame(() => {
     scrollTo(0, scroll)

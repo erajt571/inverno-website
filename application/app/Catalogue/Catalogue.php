@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Catalogue;
 
+use App\Inventory\Inventory;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -80,7 +81,8 @@ final class Catalogue
         $edition = null;
         if ($action === 'publish') {
             $data = json_decode($old->draft, true, flags: JSON_THROW_ON_ERROR);
-            abort_if(Piece::needs($data, true) !== [] || ! MediaStore::complete(array_column($data['gallery'], 'asset')), 422);
+            $balances = Inventory::balances(array_column($data['variants'], 'id'), lock: true);
+            abort_if(Piece::needs($data, $balances) !== [] || ! MediaStore::complete(array_column($data['gallery'], 'asset')), 422);
             $edition = DB::table('editions')->insertGetId(['product_id' => $id, 'revision' => $revision, 'content' => $old->draft, 'price' => $data['price']]);
             foreach ($data['gallery'] as $photo) {
                 DB::table('edition_media')->insert(['edition_id' => $edition, 'media_id' => $photo['asset']]);

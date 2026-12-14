@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import './catalogue.css'
+import Nav from './desk/Nav.vue'
 
 type Draft = {
   name: string
@@ -346,11 +347,7 @@ function addRow() {
 
 <template>
   <div class="shell">
-    <nav aria-label="Studio">
-      <div class="brand">INVERNO<small>STUDIO</small></div>
-      <a href="/website" aria-current="page">Website</a
-      ><a href="/session">Account</a>
-    </nav>
+    <Nav active="website"/>
     <main>
       <header>
         <strong>Inverno Studio</strong><a href="/website">All products</a>
@@ -516,8 +513,9 @@ function addRow() {
               <summary>Sizes & colours · {{ form.variants.length }}</summary>
               <p>
                 One row per combination you sell. Leave size or colour blank if
-                it doesn’t apply. A set counts as one. Leave unknown counts
-                blank.
+                it doesn’t apply. A set counts as one. Proposed counts are notes only.
+                Save changes before counting physical stock.
+                <a v-if="current?.id" :href="'/stock?product='+current.id">Manage stock ↗</a>
               </p>
               <div class="row" v-for="(v, i) in form.variants">
                 <label

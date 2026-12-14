@@ -1,0 +1,199 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Orders;
+
+use App\Catalogue\Piece;
+use App\Inventory\Inventory;
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
+
+// Called inside an owner-authorized transaction. Return display fields only,
+// never persist contacts in Inertia history or include search text in a URL.
+final class StudioRead
+{
+    // The stored flag describes creation only. Compare the current basket on each read.
+    private const DUPLICATE = "o.status = 'pending' AND o.created_at >= UTC_TIMESTAMP(6) - INTERVAL 24 HOUR
+        AND EXISTS (SELECT 1 FROM orders AS other WHERE other.duplicate_key = o.duplicate_key
+            AND other.id <> o.id AND other.status = 'pending'
+            AND other.created_at >= UTC_TIMESTAMP(6) - INTERVAL 24 HOUR) AS possible_duplicate";
+
+    /** @param array<string,mixed> $input
+     * @return array<string,mixed> */
+    public function page(array $input): array
+    {
+        $id = $input['id'] ?? 0;
+        abort_unless(is_int($id) && $id >= 0, 422);
+
+        return match ($input['screen'] ?? null) {
+            'home' => $this->home(),
+            'orders' => $this->orders($input),
+            'order' => $this->order($id),
+            'edit' => ['order' => $id ? $this->order($id)['order'] : null, 'choices' => $this->stock(sale: true)],
+            'stock' => ['stock' => $this->stock()],
+            'item' => $this->item($id),
+            default => abort(422),
+        };
+    }
+
+    /** @return array<string,mixed> */
+    private function home(): array
+    {
+        $queues = DB::table('orders')->whereIn('status', ['pending', 'confirmed', 'packed'])->groupBy('status')
+            ->selectRaw('status, COUNT(*) as count')->pluck('count', 'status');
+        $stock = $this->stock();
+
+        return ['counts' => $queues, 'issues' => count(array_filter($stock, fn ($v) => $v['issue'])),
+            'unknown' => count(array_filter($stock, fn ($v) => ! $v['blocked'] && ! $v['balance'] && $v['active'])),
+            'recent' => $this->orders(['state' => 'pending'], home: true)['rows']];
+    }
+
+    /** @param array<string,mixed> $filters
+     * @return array<string,mixed> */
+    private function orders(array $filters, bool $home = false): array
+    {
+        $size = $home ? 4 : 20;
+        $q = DB::table('orders as o')->join('order_revisions as r', fn ($join) => $join->on('r.order_id', 'o.id')->on('r.revision', 'o.revision'));
+        foreach (['state' => 'status', 'source' => 'source'] as $key => $column) {
+            $value = $filters[$key] ?? '';
+            abort_unless(is_string($value) && strlen($value) < 24, 422);
+            if ($value !== '') {
+                $q->where('o.'.$column, $value);
+            }
+        }
+        $day = $filters['day'] ?? '';
+        if ($day !== '') {
+            abort_unless(is_string($day) && CarbonImmutable::canBeCreatedFromFormat($day, 'Y-m-d'), 422);
+            $start = CarbonImmutable::parse($day, 'Asia/Dhaka')->startOfDay()->utc();
+            $q->where('o.created_at', '>=', $start)->where('o.created_at', '<', $start->addDay());
+        }
+        $term = $filters['search'] ?? '';
+        abort_unless(is_string($term) && mb_strlen($term) <= 100, 422);
+        $term = trim($term);
+        if ($term !== '') {
+            if (preg_match('/^#?[a-fA-F0-9]{8,32}$/D', $term) && (str_starts_with($term, '#') || strlen($term) === 32 || ! preg_match('/^01\d{9}$/D', $term))) {
+                $q->where('o.reference', 'like', strtolower(ltrim($term, '#')).'%');
+            } elseif (preg_match('/^[+0-9 ()-]+$/D', $term)) {
+                $q->where('r.phone_index', Snapshot::phoneKey(PendingOrders::phone($term)));
+            } else {
+                $q->join('order_names as n', 'n.revision_id', 'r.id')->where('n.digest', Snapshot::nameKey($term));
+            }
+        }
+        $page = $filters['page'] ?? 1;
+        abort_unless(is_int($page) && $page > 0 && $page < 10000000, 422);
+        $rows = $q->orderByDesc('o.id')->offset(($page - 1) * $size)->limit($size + 1)
+            ->select(['o.id', 'o.reference', 'o.status', 'o.revision', 'o.version', 'o.source', 'o.created_at', 'r.total_min', 'r.total_max', 'r.delivery_agreed'])->selectRaw(self::DUPLICATE);
+        // Home shows pieces instead of customer details, even on a shared screen.
+        if ($home) {
+            $rows->selectSub(DB::table('order_lines')->whereColumn('revision_id', 'r.id')->orderBy('id')->select('name')->limit(1), 'piece');
+        } else {
+            $rows->addSelect('r.contact');
+        }
+        $rows = $rows->get();
+
+        return ['more' => $rows->count() > $size, 'rows' => $rows->take($size)->map(function ($row) {
+            $row->name = $row->piece ?? json_decode(Crypt::decryptString($row->contact), true, flags: JSON_THROW_ON_ERROR)['name'];
+            unset($row->contact);
+
+            return $row;
+        })->values()];
+    }
+
+    /** @return array<string,mixed> */
+    private function order(int $id): array
+    {
+        $order = DB::table('orders as o')->select(['id', 'reference', 'revision', 'version', 'source', 'status', 'created_at', 'payment_state'])->selectRaw(self::DUPLICATE)->find($id) ?? abort(404);
+        $r = DB::table('order_revisions')->where('order_id', $id)->where('revision', $order->revision)->firstOrFail();
+        $order->contact = json_decode(Crypt::decryptString($r->contact), true, flags: JSON_THROW_ON_ERROR);
+        $order->terms = array_intersect_key((array) $r, array_flip(['terms', 'zone', 'subtotal', 'delivery_agreed', 'fee_min', 'fee_max', 'total_min', 'total_max']));
+        $order->lines = Snapshot::lines($r->id);
+        $order->balances = Inventory::balances(array_keys(Snapshot::quantities($order->lines)));
+        $order->events = DB::table('order_events')->where('order_id', $id)->orderByDesc('version')
+            ->get(['action', 'tracking', 'revision', 'created_at'])->map(function ($event) {
+                if ($event->tracking !== null) {
+                    $event->tracking = Crypt::decryptString($event->tracking);
+                }
+
+                return $event;
+            });
+        $order->tracking = $order->events->firstWhere('tracking', '!=', null)?->tracking;
+        $parcel = DB::table('parcels')->where('order_id', $id)->first(['cod', 'exception']);
+        $order->cod = $parcel->cod ?? null;
+        $order->exception = isset($parcel->exception) ? Crypt::decryptString($parcel->exception) : null;
+        $credential = DB::table('guest_credentials')->where('order_id', $id)->firstOrFail(['epoch', 'expires_at', 'restore_epoch', 'revoked_at']);
+        $order->epoch = $credential->epoch;
+        $order->linkActive = ! $credential->revoked_at && $credential->restore_epoch === GuestAccess::restoreEpoch()
+            && (! $credential->expires_at || now()->lt($credential->expires_at));
+        $order->links = DB::table('link_events')->where('order_id', $id)->orderByDesc('id')->get(['action', 'created_at', 'contact_verified']);
+
+        return ['order' => $order];
+    }
+
+    /** @return list<array<string,mixed>> */
+    private function stock(?int $id = null, bool $sale = false): array
+    {
+        $q = DB::table('skus as s')->join('products as p', 'p.id', 's.product_id')
+            ->leftJoin('editions as e', 'e.id', 'p.published')->leftJoin('verified_stock as v', 'v.sku_id', 's.id')
+            ->orderBy('p.id')->orderBy('s.id');
+        if ($id !== null) {
+            $q->where('s.id', $id);
+        }
+        if ($sale) {
+            $q->where('p.archived', false)->whereNotNull('e.id');
+        }
+        $rows = $q->get(['s.id', 's.product_id', 's.combination', 'p.revision', 'p.draft', 'p.archived', 'e.content', 'v.independent']);
+        $balances = Inventory::balances($rows->pluck('id')->all());
+        $reserved = DB::table('reservations')->whereIn('sku_id', $rows->pluck('id'))->groupBy('sku_id')
+            ->selectRaw('sku_id, SUM(quantity) as units')->pluck('units', 'sku_id');
+        $result = [];
+        foreach ($rows as $row) {
+            $sku = $row->id;
+            $variant = null;
+            $active = false;
+            foreach (array_filter([$row->content, $sale ? null : $row->draft]) as $json) {
+                $data = json_decode($json, true, flags: JSON_THROW_ON_ERROR);
+                if (! in_array($data['kind'] ?? null, ['single', 'set'], true)) {
+                    continue;
+                }
+                foreach ($data['variants'] as $v) {
+                    if (($v['id'] ?? null) === $sku && Piece::combination($v['size'] ?? null, $v['colour'] ?? null, $data['kind']) === $row->combination) {
+                        $variant = $v;
+                        $active = ! $row->archived;
+                        break 2;
+                    }
+                }
+            }
+            $held = (int) ($reserved[$sku] ?? 0);
+            $balance = $balances[$sku] ?? null;
+            if (! $variant) {
+                if ($sale || (! $held && ! $balance && $row->independent === null)) {
+                    continue;
+                }
+                $old = DB::table('order_lines')->where('sku_id', $sku)->orderByDesc('id')->first(['name', 'kind', 'size', 'colour']);
+                $variant = (array) $old;
+                $data = $old ? $variant : json_decode($row->draft, true, flags: JSON_THROW_ON_ERROR);
+            }
+            $blocked = ! $balance && ($held > 0 || $row->independent !== null);
+            $result[] = ['sku' => $sku, 'product' => $row->product_id, 'product_revision' => $row->revision,
+                'name' => $data['name'], 'kind' => $data['kind'] ?? null, 'size' => $variant['size'] ?? null, 'colour' => $variant['colour'] ?? null,
+                'active' => $active, 'balance' => $balance, 'held' => $held, 'blocked' => $blocked,
+                'issue' => $held > 0 && ($blocked || $balance?->shortage > 0)];
+        }
+
+        return $result;
+    }
+
+    /** @return array<string,mixed> */
+    private function item(int $id): array
+    {
+        $item = $this->stock($id)[0] ?? abort(404);
+        $item['commitments'] = DB::table('reservations as r')->join('orders as o', 'o.id', 'r.order_id')
+            ->where('r.sku_id', $id)->orderBy('o.id')->get(['o.id', 'o.reference', 'o.status', 'r.quantity']);
+        $item['events'] = DB::table('stock_events as e')->leftJoin('parcels as p', 'p.operation_id', 'e.operation_id')
+            ->where('e.sku_id', $id)->orderByDesc('e.revision')->get(['e.action', 'e.physical', 'e.previous', 'e.note', 'e.created_at', 'p.order_id']);
+
+        return ['item' => $item];
+    }
+}

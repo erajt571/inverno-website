@@ -15,7 +15,7 @@ final class BoundaryTest extends AppTestCase
         self::assertSame([], $page->headers->getCookies());
         $page->assertDontSee('studio-');
         foreach (['https://studio.inverno.test/health', 'http://shop.inverno.test/health',
-            'https://unknown.test/health', 'https://shop.inverno.test/checkout'] as $url) {
+            'https://unknown.test/health', 'https://studio.inverno.test/checkout'] as $url) {
             $this->get($url)->assertNotFound()->assertHeader('Referrer-Policy', 'no-referrer')
                 ->assertHeader('X-Robots-Tag', 'noindex, nofollow')->assertDontSee('Exception');
         }

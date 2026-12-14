@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Catalogue;
 
 use App\Integrity\Poisha;
+use App\Inventory\Balance;
+use App\Inventory\Inventory;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Normalizer;
@@ -67,8 +69,9 @@ final class Piece
     }
 
     /** @param array<string,mixed> $data
+     * @param  array<int,Balance>|null  $balances
      * @return list<string> */
-    public static function needs(array $data, bool $lock = false): array
+    public static function needs(array $data, ?array $balances = null): array
     {
         $needs = [];
         if (empty($data['category']) || empty($data['kind']) || empty($data['description'])) {
@@ -84,11 +87,8 @@ final class Piece
             $needs[] = 'Check the product facts, measurements and photo permissions.';
         }
         $ids = array_column($data['variants'], 'id');
-        $q = DB::table('verified_stock')->whereIn('sku_id', $ids)->where('independent', true)->orderBy('sku_id');
-        if ($lock) {
-            $q->lockForUpdate();
-        }
-        if (count($ids) !== count($data['variants']) || $q->get()->count() !== count($ids)) {
+        $balances ??= Inventory::balances($ids);
+        if (count(array_intersect_key($balances, array_flip($ids))) !== count($data['variants'])) {
             $needs[] = 'Stock and separate stock allocation must be verified at cutover. Starting counts are suggestions only.';
         }
         $photos = $data['gallery'];

@@ -12,6 +12,11 @@ use InvalidArgumentException;
 
 final class Operation
 {
+    public static function identity(string $actor, string $action, #[\SensitiveParameter] string $key): string
+    {
+        return hash('sha256', $action."\0".$actor.$key);
+    }
+
     /**
      * Authorize first. Pass stable actor or browser proof, a random 32-byte key
      * and canonical request bytes. Lock affected records in order in $write.
@@ -25,7 +30,7 @@ final class Operation
             throw new InvalidArgumentException('Invalid operation scope.');
         }
 
-        $id = hash('sha256', $action."\0".$actor.$key);
+        $id = self::identity($actor, $action, $key);
         $digest = hash_hmac('sha256', $request, $key);
 
         return DB::transaction(function () use ($id, $digest, $action, $write, $authorize): string {

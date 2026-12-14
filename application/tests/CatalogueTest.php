@@ -6,19 +6,14 @@ use App\Catalogue\Catalogue;
 use App\Catalogue\Piece;
 use App\Catalogue\Worksheet;
 use App\Integrity\Operation;
+use App\Inventory\Inventory;
+use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
 final class CatalogueTest extends AppTestCase
 {
-    protected function setUp(): void
-    {
-        parent::setUp();
-        DB::table('products')->update(['published' => null]);
-        foreach (['photo_clearances', 'catalogue_events', 'edition_media', 'editions', 'verified_stock', 'skus', 'products'] as $table) {
-            DB::table($table)->delete();
-        }
-    }
+    use DatabaseTransactions;
 
     private function sample(): string
     {
@@ -39,6 +34,23 @@ final class CatalogueTest extends AppTestCase
         return implode("\n", $rows);
     }
 
+    public function test_reimport_updates_only_the_proposal_for_a_counted_set(): void
+    {
+        $rows = explode("\n", $this->sample());
+        $rows[6] .= 'Set';
+        $text = implode("\n", $rows);
+        $sheet = new Worksheet;
+        $this->transfer($text, Worksheet::digest($sheet->preview($text)));
+        DB::table('users')->insertOrIgnore(['id' => 1]);
+        $sku = DB::table('skus')->where('product_id', DB::table('products')->where('source', 'P01')->value('id'))->where('proposed', 7)->firstOrFail();
+        StockFixture::initialize($sku->product_id, $sku->id, 2);
+        $changed = str_replace('Rose S=7', 'Rose S=88', $text);
+        self::assertSame(1, $this->transfer($changed, Worksheet::digest($sheet->preview($changed))));
+        self::assertSame(88, DB::table('skus')->find($sku->id)->proposed);
+        self::assertSame(2, Inventory::balances([$sku->id])[$sku->id]->physical);
+        self::assertSame(1, DB::table('stock_events')->where('sku_id', $sku->id)->count());
+    }
+
     private function transfer(string $text, string $hash): int
     {
         return (int) (new Operation)->run('fixture', 'import', random_bytes(32), $text, fn ($id) => (string) (new Worksheet)->apply($text, $hash, $id)['saved']);
@@ -46,6 +58,9 @@ final class CatalogueTest extends AppTestCase
 
     public function test_worksheet_preview_is_non_mutating_and_import_is_conditional(): void
     {
+        $products = DB::table('products')->count();
+        $skus = DB::table('skus')->count();
+        $stock = DB::table('verified_stock')->count();
         $text = $this->sample();
         $sheet = new Worksheet;
         $folders = $sheet->preview('');
@@ -54,7 +69,7 @@ final class CatalogueTest extends AppTestCase
         self::assertNull($folders[1]['data']['price']);
         $preview = $sheet->preview($text);
         self::assertCount(12, $preview);
-        self::assertSame(0, DB::table('products')->count());
+        self::assertSame($products, DB::table('products')->count());
         self::assertSame(129909, $preview[0]['data']['price']);
         self::assertSame([0, null, 7], array_column($preview[0]['data']['variants'], 'count'));
         foreach ([1, 2, 3, 4, 5, 6, 7, 9] as $i) {
@@ -67,7 +82,7 @@ final class CatalogueTest extends AppTestCase
         self::assertNull($preview[11]['data']['price']);
         self::assertSame(12, $this->transfer($text, Worksheet::digest($preview)));
         self::assertSame(0, $this->transfer($text, Worksheet::digest($sheet->preview($text))));
-        self::assertSame(0, DB::table('verified_stock')->count());
+        self::assertSame($stock, DB::table('verified_stock')->count());
         $row = DB::table('products')->where('source', 'P01')->firstOrFail();
         $catalogue = new Catalogue;
         $data = $catalogue->editor($row)['data'];
@@ -87,12 +102,13 @@ final class CatalogueTest extends AppTestCase
         $edited = $catalogue->editor(DB::table('products')->find($row->id))['data'];
         self::assertSame('Edited', $edited['name']);
         self::assertSame($original, $edited['variants'][2]['id']);
-        self::assertSame(3, DB::table('skus')->count());
+        self::assertSame($skus + 3, DB::table('skus')->count());
     }
 
     public function test_multiline_prefill_keeps_unclear_charts_and_counts_separate(): void
     {
         $rows = explode("\n", $this->sample());
+        $stock = DB::table('verified_stock')->count();
         foreach ([5, 26, 68, 110, 194] as $n) {
             $rows[$n + 1] .= $n === 26 ? 'Set' : 'Single';
             $rows[$n + 6] .= 'S, M';
@@ -132,7 +148,7 @@ final class CatalogueTest extends AppTestCase
         self::assertSame(0, $this->transfer($text, Worksheet::digest($sheet->preview($text))));
         $stored = (new Catalogue)->editor(DB::table('products')->where('source', 'P02')->firstOrFail());
         self::assertSame($set['chart'], $stored['data']['chart']);
-        self::assertSame(0, DB::table('verified_stock')->count());
+        self::assertSame($stock, DB::table('verified_stock')->count());
     }
 
     public function test_only_unambiguous_registered_pending_photos_prefill_the_corresponding_folder(): void

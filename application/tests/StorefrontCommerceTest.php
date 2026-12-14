@@ -1,0 +1,315 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests;
+
+use App\Identity\GuestSecret;
+use App\Models\User;
+use App\Orders\Checkout;
+use App\Orders\GuestAccess;
+use App\Orders\Lifecycle;
+use App\Orders\Zone;
+use Illuminate\Contracts\Encryption\DecryptException;
+use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Testing\TestResponse;
+use Symfony\Component\HttpFoundation\Response;
+
+final class StorefrontCommerceTest extends OrderTestCase
+{
+    /** @var array<string,string> */
+    private array $jar = [];
+
+    private string $token = '';
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config(['commerce.key' => 'base64:'.base64_encode($this->copy), 'commerce.enabled' => true,
+            'commerce.zones' => ['sample' => ['example' => 'inside', 'other' => 'outside']], 'app.index_shop' => true]);
+    }
+
+    /** @return TestResponse<Response> */
+    private function shop(string $path, ?string $bytes = null, string $origin = 'https://shop.inverno.test'): TestResponse
+    {
+        $response = $this->call($bytes === null ? 'GET' : 'POST', 'https://shop.inverno.test'.$path, [], $this->jar, [], [
+            'HTTP_ORIGIN' => $origin, 'HTTP_X_CSRF_TOKEN' => $this->token,
+            'HTTP_X_FORWARDED_FOR' => '192.0.2.'.random_int(1, 250),
+            'CONTENT_TYPE' => 'application/json', 'HTTP_ACCEPT' => 'application/json',
+        ], $bytes);
+        $response->assertHeader('Referrer-Policy', 'no-referrer')->assertHeader('X-Robots-Tag', 'noindex, nofollow');
+        self::assertTrue($response->headers->hasCacheControlDirective('no-store'));
+        foreach ($response->headers->getCookies() as $cookie) {
+            self::assertTrue($cookie->isSecure() && $cookie->isHttpOnly());
+            self::assertNull($cookie->getDomain());
+            self::assertSame('lax', $cookie->getSameSite());
+            $this->jar[$cookie->getName()] = (string) $cookie->getValue();
+        }
+        if (preg_match('/name="csrf-token" content="([^"]+)"/', (string) $response->getContent(), $m)) {
+            $this->token = $m[1];
+        }
+
+        return $response;
+    }
+
+    public function test_activation_csrf_proof_and_forwarded_header_limits(): void
+    {
+        $this->shop('/checkout', '{}')->assertStatus(419);
+        foreach (['enabled' => false, 'zones' => null, 'key' => null, 'restore_epoch' => 0] as $name => $off) {
+            $original = config('commerce.'.$name);
+            config(['commerce.'.$name => $off]);
+            $this->shop('/checkout')->assertSee('Checkout is');
+            $this->shop('/checkout/check', '{}')->assertStatus(503)->assertJsonPath('paused', true);
+            $this->shop('/checkout/quote', '{}')->assertStatus(503);
+            $this->shop('/checkout', $this->body($this->orders->quote($this->web, $this->items)))->assertStatus(503);
+            config(['commerce.'.$name => $original]);
+        }
+        $token = $this->token;
+        $this->token = 'wrong';
+        $this->shop('/order', '{}')->assertStatus(419);
+        $this->token = $token;
+        $this->shop('/checkout', '{}', 'https://studio.inverno.test')->assertForbidden();
+        $this->shop('/order', '{}', 'null')->assertForbidden();
+        $this->shop('/order?code=not-a-token')->assertBadRequest();
+        for ($i = 0; $i < 20; $i++) {
+            if ($i % 5 === 0) {
+                $this->jar = [];
+                $this->shop('/order')->assertOk();
+            }
+            $this->shop('/order', '{"code":"invalid"}')->assertForbidden();
+        }
+        $this->shop('/order', '{"code":"invalid"}')->assertStatus(429);
+    }
+
+    public function test_http_stale_quote_loss_recovery_switch_and_private_status(): void
+    {
+        $this->shop('/checkout')->assertOk()->assertSee('Delivery');
+        $payload = json_encode(['items' => $this->items, 'district' => 'Sample', 'area' => 'Example'], JSON_THROW_ON_ERROR);
+        $this->shop('/checkout/quote', json_encode(['items' => $this->items], JSON_THROW_ON_ERROR))->assertJsonPath('terms.fee_max', 12000);
+        $q = $this->shop('/checkout/quote', $payload)->assertOk()->assertJsonPath('terms.fee_max', 8000);
+        $body = $this->body($this->orders->quote($this->web, $this->items), ['fingerprint' => $q->json('fingerprint')]);
+        $count = DB::table('orders')->count();
+        $this->publish($this->product, 130000);
+        $update = $this->shop('/checkout', $body)->assertConflict()->assertJsonPath('quote.terms.total_min', 138000);
+        self::assertSame($count, DB::table('orders')->count());
+        $body = str_replace($q->json('fingerprint'), $update->json('quote.fingerprint'), $body);
+        $this->shop('/checkout/check', '{}')->assertNoContent();
+        $this->shop('/checkout', $body)->assertNoContent();
+        $this->shop('/checkout/check', '{}')->assertConflict()->assertJsonPath('committed', true);
+        $initial = $this->jar;
+        $csrf = $this->token;
+        config(['commerce.enabled' => false]);
+        DB::table('order_policy')->delete();
+        $this->shop('/checkout', $body)->assertNoContent();
+        $this->shop('/checkout', $body.' ')->assertConflict();
+        $result = $this->shop('/checkout')->assertOk()->assertSee('Original submission');
+        self::assertSame(1, preg_match('~/order#([a-f0-9]{32}\.[A-Za-z0-9_-]{43})~', (string) $result->getContent(), $m));
+        $code = $m[1];
+        $this->jar = [];
+        $this->shop('/receipt')->assertNotFound()->assertDontSee($code);
+        $this->shop('/checkout', $body)->assertStatus(503);
+        $this->shop('/order/status')->assertForbidden();
+        $this->shop('/order', json_encode(compact('code'), JSON_THROW_ON_ERROR))->assertNoContent();
+        $this->shop('/order/status')->assertOk()->assertSee('Pending')->assertSee('1,380')->assertDontSee($code)
+            ->assertDontSee('Fixture Guest')->assertDontSee('Test Lane')->assertDontSee('1700000000')->assertDontSee('Private fixture');
+        $this->jar = $initial;
+        $this->token = $csrf;
+        $this->shop('/order/status')->assertForbidden();
+        $this->shop('/receipt')->assertOk()->assertSee($code);
+        $this->shop('/checkout/next', '{}')->assertNoContent();
+        $this->shop('/receipt')->assertNotFound();
+        self::assertSame($count + 1, DB::table('orders')->count());
+    }
+
+    public function test_stale_tab_and_day_old_proof_never_submit_a_second_order(): void
+    {
+        $this->shop('/checkout');
+        $quote = $this->shop('/checkout/quote', json_encode(['items' => $this->items, 'district' => 'Sample', 'area' => 'Example'], JSON_THROW_ON_ERROR))->assertOk();
+        $id = 'eafcfbd2-f375-4b91-b7ad-207203751680';
+        $bytes = $this->body($this->orders->quote($this->web, $this->items), ['fingerprint' => $quote->json('fingerprint'), 'bagRevision' => $id]);
+        $count = DB::table('orders')->count();
+        $this->shop('/checkout', $bytes)->assertNoContent();
+        $this->shop('/checkout', $bytes)->assertNoContent();
+        $this->shop('/checkout', str_replace($id, 'ebfcfbd2-f375-4b91-b7ad-207203751680', $bytes))->assertConflict();
+        $this->travel(1439)->minutes();
+        $this->shop('/receipt')->assertOk()->assertSee($id);
+        $this->travel(2)->minutes();
+        $this->shop('/checkout', $bytes)->assertStatus(419);
+        $this->shop('/receipt')->assertNotFound()->assertDontSee($id);
+        $this->travelBack();
+        self::assertSame($count + 1, DB::table('orders')->count());
+    }
+
+    public function test_verified_recovery_rotation_revoke_and_expiry(): void
+    {
+        $access = new GuestAccess(new GuestSecret($this->copy));
+        $key = random_bytes(32);
+        $body = $this->body($this->orders->quote($this->web, $this->items));
+        $receipt = $this->orders->submit($this->web, $key, $body);
+        $ref = $receipt->reference;
+        $code = $ref.'.'.$receipt->privateToken();
+        $session = $access->redeem($code);
+        self::assertSame($ref, GuestAccess::status($session)['reference']);
+        $request = Request::create('/');
+        $request->setUserResolver(fn () => User::query()->findOrFail(1));
+        $request->setLaravelSession(app('session.store'));
+        $request->session()->put(['epoch' => 1, 'verified' => now()->timestamp - 300]);
+        $op = random_bytes(32);
+        $replace = fn () => $access->manage($request, $op, $ref, 1, 'replace', true);
+        $this->denied(403, $replace);
+        $request->session()->put('verified', now()->timestamp);
+        $this->denied(403, fn () => $access->manage($request, $op, $ref, 1, 'replace', false));
+        $new = $replace();
+        self::assertIsString($new);
+        self::assertSame($new, $replace());
+        $this->denied(403, fn () => GuestAccess::status($session));
+        $this->denied(403, fn () => $access->redeem($code));
+        $this->denied(403, fn () => $this->orders->submit($this->web, $key, $body));
+        foreach (['replace', 'revoke'] as $action) {
+            $this->denied(409, fn () => $access->manage($request, random_bytes(32), $ref, 1, $action, true));
+        }
+        $session = $access->redeem($new);
+        $this->travel(16)->minutes();
+        $this->denied(403, fn () => GuestAccess::status($session));
+        $this->travelBack();
+        $access->manage($request, random_bytes(32), $ref, 2, 'revoke', false);
+        $this->denied(403, $replace);
+        $this->denied(403, fn () => $access->redeem($new));
+        $this->denied(403, fn () => GuestAccess::status($session));
+    }
+
+    public function test_status_tracks_current_handover_and_restore_epoch(): void
+    {
+        $access = new GuestAccess(new GuestSecret($this->copy));
+        $receipt = $this->orders->createConfirmed($this->manual, random_bytes(32),
+            $this->body($this->orders->quote($this->manual, $this->items, Zone::Inside)), Zone::Inside);
+        $ref = $receipt->reference;
+        $code = $ref.'.'.$receipt->privateToken();
+        $session = $access->redeem($code);
+        self::assertNull(GuestAccess::status($session)['tracking']);
+        $version = 2;
+        foreach (['pack' => ['checked' => true], 'dispatch' => ['tracking' => 'SAMPLE1', 'handed_over' => true], 'correct_tracking' => ['tracking' => 'SAMPLE2']] as $action => $extra) {
+            (new Lifecycle)->perform($this->manual, random_bytes(32), ['reference' => $ref, 'action' => $action, 'version' => $version++, 'revision' => 1] + $extra);
+            self::assertSame($extra['tracking'] ?? null, GuestAccess::status($session)['tracking']);
+        }
+        config(['commerce.restore_epoch' => 2]);
+        $this->denied(403, fn () => GuestAccess::status($session));
+        $this->denied(403, fn () => $access->redeem($code));
+        config(['commerce.restore_epoch' => 1]);
+        DB::table('guest_credentials')->where('order_id', DB::table('orders')->where('reference', $ref)->value('id'))->update(['expires_at' => now()]);
+        $this->denied(403, fn () => $access->redeem($code));
+    }
+
+    public function test_peer_revokes_owner_or_guest_between_commit_and_receipt_read(): void
+    {
+        $peer = DB::build(config('database.connections.mariadb'));
+        foreach ([$this->web, $this->manual] as $channel) {
+            $body = $this->body($this->orders->quote($channel, $this->items));
+            $key = random_bytes(32);
+            $receipt = $this->orders->submit($channel, $key, $body);
+            $id = DB::table('orders')->where('reference', $receipt->reference)->value('id');
+            $caught = new class
+            {
+                public bool $done = false;
+            };
+            DB::listen(function (QueryExecuted $event) use ($channel, $peer, $id, $caught) {
+                if (! $caught->done && str_starts_with(str_replace(chr(96), '', $event->sql), 'select result from operations')) {
+                    $caught->done = true;
+                    if ($channel->source === 'website') {
+                        $peer->table('guest_credentials')->where('order_id', $id)->increment('epoch');
+                    } else {
+                        $peer->table('users')->where('id', 1)->increment('epoch');
+                    }
+                }
+            });
+            $this->denied(403, fn () => $this->orders->submit($channel, $key, $body));
+            self::assertTrue($caught->done);
+        }
+    }
+
+    public function test_per_proof_limit_is_independent_of_ip(): void
+    {
+        $this->shop('/order');
+        for ($i = 0; $i < 6; $i++) {
+            $this->shop('/order', '{"code":"invalid"}')->assertForbidden();
+        }
+        $this->shop('/order', '{"code":"invalid"}')->assertStatus(429);
+        $this->jar = [];
+        $this->shop('/order');
+        $this->shop('/order', '{"code":"invalid"}')->assertForbidden();
+    }
+
+    public function test_current_status_and_historical_receipt_after_edit_and_cancel(): void
+    {
+        $this->shop('/checkout');
+        $q = $this->shop('/checkout/quote', json_encode(['items' => $this->items, 'district' => 'Sample', 'area' => 'Example'], JSON_THROW_ON_ERROR));
+        $body = $this->body($this->orders->quote($this->web, $this->items), ['fingerprint' => $q->json('fingerprint')]);
+        $this->shop('/checkout', $body)->assertNoContent();
+        $html = $this->shop('/receipt')->assertOk()->getContent();
+        self::assertSame(1, preg_match('~/order#([a-f0-9]{32}\\.[A-Za-z0-9_-]{43})~', (string) $html, $match));
+        $this->shop('/order', json_encode(['code' => $match[1]], JSON_THROW_ON_ERROR))->assertNoContent();
+        $ref = substr($match[1], 0, 32);
+        $flow = new Lifecycle;
+        $edit = ['reference' => $ref, 'revision' => 1, 'version' => 1, 'action' => 'edit', 'zone' => 'outside',
+            'items' => [['sku' => $this->sku, 'quantity' => 2]]];
+        $proposal = $flow->preview($this->manual, $edit)['proposal'];
+        $flow->perform($this->manual, random_bytes(32), $edit + ['agreed' => true, 'fingerprint' => $proposal['fingerprint']]);
+        $this->shop('/order/status')->assertOk()->assertSee('2,380')->assertSee('2,500')->assertDontSee('1,270');
+        $flow->perform($this->manual, random_bytes(32), ['reference' => $ref, 'revision' => 2, 'version' => 2, 'action' => 'cancel']);
+        $this->shop('/order/status')->assertOk()->assertSee('Cancelled')->assertSee('No payment due')->assertSee('2,500');
+        $this->shop('/receipt')->assertOk()->assertSee('Original submission')->assertSee('1,270')->assertDontSee('awaiting confirmation');
+        config(['commerce.key' => 'base64:'.base64_encode(random_bytes(32))]);
+        $credential = DB::table('guest_credentials')->where('order_id', DB::table('orders')->where('reference', $ref)->value('id'))->sole();
+        try {
+            (new GuestSecret(Checkout::key()))->recover("order:$ref:1", $credential->sealed, $credential->verifier);
+            self::fail('Wrong copy key accepted');
+        } catch (DecryptException) {
+            self::assertSame(1, $credential->epoch);
+        }
+        $this->shop('/receipt')->assertForbidden()->assertSee('latest link')->assertDontSee($match[1]);
+        $this->shop('/checkout', $body)->assertForbidden()->assertJsonPath('withdrawn', true);
+        config(['commerce.key' => null]);
+        $this->shop('/receipt')->assertForbidden()->assertSee('latest link');
+        $this->shop('/checkout', $body)->assertForbidden()->assertJsonPath('withdrawn', true);
+    }
+
+    public function test_near_expiry_refuses_a_new_write_but_keeps_the_same_proof(): void
+    {
+        $this->shop('/checkout');
+        $initial = $this->jar;
+        $count = DB::table('orders')->count();
+        $this->travel(1439)->minutes();
+        $this->shop('/checkout')->assertStatus(419)->assertSee('expiring');
+        $this->shop('/checkout/check', '{}')->assertStatus(419)->assertJsonPath('expiring', true);
+        $this->shop('/checkout', $this->body($this->orders->quote($this->web, $this->items)))
+            ->assertStatus(419)->assertJsonPath('expiring', true);
+        self::assertSame($initial, $this->jar);
+        self::assertSame($count, DB::table('orders')->count());
+        $this->travelBack();
+    }
+
+    public function test_stock_is_private_and_quantity_is_validated_on_quote_and_submit(): void
+    {
+        $sku = $this->piece(100000, 37);
+        $variant = fn () => $this->shop('/bag')->assertOk()->collect('pieces')->pluck('variants')->collapse()->firstWhere('sku', $sku);
+        $available = $variant();
+        self::assertSame('Available', $available['status']);
+        self::assertArrayNotHasKey('limit', $available);
+        $this->shop('/checkout')->assertOk();
+        $quote = fn ($quantity) => $this->shop('/checkout/quote', json_encode([
+            'items' => [['sku' => $sku, 'quantity' => $quantity]], 'district' => 'Sample', 'area' => 'Example',
+        ], JSON_THROW_ON_ERROR));
+        $quote(38)->assertConflict()->assertDontSee('37');
+        $q = $quote(12)->assertOk()->assertJsonPath('lines.0.quantity', 12)->assertJsonMissingPath('lines.0.available');
+        $submit = fn ($quantity) => $this->shop('/checkout', json_encode([
+            'items' => [['sku' => $sku, 'quantity' => $quantity]], 'fingerprint' => $q->json('fingerprint'), 'agreed' => true,
+            'contact' => ['name' => 'Fixture', 'phone' => '01700000000', 'district' => 'Sample', 'area' => 'Example', 'address' => 'Test lane'],
+        ], JSON_THROW_ON_ERROR));
+        $submit(38)->assertConflict()->assertJsonPath('unavailable', true)->assertDontSee('37');
+        $submit(12)->assertNoContent();
+        DB::table('verified_stock')->where('sku_id', $sku)->update(['independent' => false]);
+        self::assertSame('Unconfirmed', $variant()['status']);
+    }
+}

@@ -1,0 +1,347 @@
+<script setup lang="ts">
+import { computed, ref, nextTick, onMounted } from 'vue'
+import './catalogue.css'
+import './desk/style.css'
+import Nav from './desk/Nav.vue'
+import Orders from './desk/Orders.vue'
+import Detail from './desk/Detail.vue'
+import Editor from './desk/Editor.vue'
+import StockList from './desk/StockList.vue'
+import Count from './desk/Count.vue'
+import {
+  dirty,
+  busy,
+  locked,
+  error,
+  notice,
+  retryLast,
+  signIn,
+  request,
+  warn,
+  type Row,
+  type Order,
+  type Item,
+  type Stock,
+} from './desk/core'
+
+type Page = {
+  counts: Record<string, number>
+  unknown: number
+  issues: number
+  recent: Row[]
+  rows: Row[]
+  more: boolean
+  order: Order
+  item: Item
+  choices: Stock[]
+  stock: Stock[]
+}
+const data = ref<Page>(),
+  screen = ref(''),
+  loading = ref(true),
+  revision = ref(0)
+const stockQuery = ref('')
+const filters = ref({ state: '', source: '', day: '', page: 1, search: '' })
+const active = computed(() =>
+  ['stock', 'item'].includes(screen.value)
+    ? 'stock'
+    : screen.value === 'home'
+      ? 'home'
+      : 'orders',
+)
+const originList = ref(''),
+  stockList = ref('/stock')
+const queues = [
+  ['pending', 'Review new orders', 'Agree details & reserve'],
+  ['confirmed', 'Ready to pack', 'Check pieces & quantities'],
+  ['packed', 'Handover', 'Record collection by REDX'],
+]
+let current = location.href,
+  sequence = 0
+async function load(message = '') {
+  const ticket = ++sequence
+  current = location.href
+  const [, path, id] = location.pathname.split('/')
+  screen.value = path || 'home'
+  const params = new URLSearchParams(location.search)
+  if (path === 'orders') {
+    const f = filters.value
+    f.state = params.get('state') || ''
+    f.source = params.get('source') || ''
+    f.day = params.get('day') || ''
+    f.page = Number(params.get('page')) || 1
+    originList.value = location.pathname + location.search
+  }
+  if (path === 'stock') stockList.value = location.pathname + location.search
+  error.value = ''
+  notice.value = message
+  loading.value = true
+  data.value = undefined
+  try {
+    const response = await request<Page>('read', {
+      screen: screen.value,
+      id: Number(id || 0),
+      ...(path === 'orders' ? filters.value : {}),
+    })
+    if (ticket !== sequence) return
+    data.value = response
+    revision.value++
+    await nextTick()
+    document
+      .querySelector<HTMLElement>('#workspace')
+      ?.focus({ preventScroll: true })
+  } catch (e) {
+    if (ticket === sequence)
+      warn(
+        e instanceof Error && e.message && !e.message.includes('fetch')
+          ? e.message
+          : 'Couldn’t open this view. Please retry.',
+      )
+  } finally {
+    if (ticket === sequence) loading.value = false
+  }
+}
+function leave() {
+  return (
+    !busy.value &&
+    ((!dirty.value && !locked.value) ||
+      confirm(
+        locked.value
+          ? 'The result is uncertain. Leave and check the saved record?'
+          : 'Discard unsaved changes?',
+      ))
+  )
+}
+function go(url: string, message = '') {
+  if (message) {
+    dirty.value = false
+  } else if (!leave()) return
+  dirty.value = false
+  if (locked.value) {
+    location.assign(url)
+    return
+  }
+  if (url !== location.pathname + location.search)
+    history.pushState(null, '', url)
+  window.scrollTo(0, 0)
+  void load(message)
+}
+function refresh() {
+  go(location.pathname + location.search)
+}
+function follow(e: MouseEvent) {
+  const a = (e.target as HTMLElement).closest('a')
+  if (
+    !a ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.shiftKey ||
+    e.button ||
+    a.target ||
+    a.origin !== location.origin ||
+    !/^\/(home|orders|order|edit|item|stock)(\/|$)/.test(a.pathname)
+  )
+    return
+  e.preventDefault()
+  if (a.hash && a.pathname === location.pathname) {
+    document.getElementById(a.hash.slice(1))?.focus()
+    return
+  }
+  if (screen.value === 'stock')
+    stockList.value = location.pathname + location.search
+  if (a.pathname === '/orders' && !a.closest('header') && !a.closest('.save'))
+    filters.value.search = ''
+  go(a.pathname + a.search)
+}
+function filter(page = 1) {
+  const f = filters.value
+  const params = new URLSearchParams()
+  if (f.day) params.set('day', f.day)
+  if (f.source) params.set('source', f.source)
+  if (f.state) params.set('state', f.state)
+  if (page > 1) params.set('page', String(page))
+  go('/orders' + (params.size ? '?' + params : ''))
+}
+onMounted(() => {
+  window.addEventListener('beforeunload', (e) => {
+    if (dirty.value || locked.value || busy.value) {
+      e.preventDefault()
+      e.returnValue = true
+    }
+  })
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) location.reload()
+  })
+  window.addEventListener('popstate', () => {
+    if (!leave()) {
+      history.pushState(null, '', current)
+      return
+    }
+    if (locked.value) return location.reload()
+    dirty.value = false
+    void load()
+  })
+  void load()
+})
+</script>
+<template>
+  <div class="shell" @click="follow">
+    <Nav :active="active" />
+    <main class="desk" id="workspace" tabindex="-1">
+      <header>
+        <a v-if="screen === 'order'" :href="originList || '/orders'"
+          >← Orders</a
+        >
+        <a v-else-if="screen === 'item'" :href="stockList">← Stock</a>
+        <a
+          v-else-if="screen === 'edit'"
+          :href="
+            data?.order ? '/order/' + data.order.id : originList || '/orders'
+          "
+          >← Back</a
+        >
+        <strong v-else>Inverno Studio</strong>
+        <a href="/session">Account ↗</a>
+      </header>
+      <div class="work">
+        <div v-if="error" role="alert" tabindex="-1" id="deskError">
+          {{ error }}
+          <button v-if="locked" @click="retryLast" :disabled="busy">
+            {{ signIn ? 'Sign in & retry safely' : 'Retry safely' }}
+          </button>
+          <a v-else-if="error.includes('Sign in')" href="/sign-in">Sign in</a>
+          <button v-else @click="refresh">Refresh</button>
+        </div>
+        <p role="status" v-if="loading || busy || notice" class="notice">
+          {{ loading ? 'Opening Studio…' : busy ? 'Checking…' : notice }}
+        </p>
+        <fieldset v-if="data" :key="revision" :disabled="busy || locked">
+          <template v-if="screen === 'home'">
+            <div class="heading welcome">
+              <div>
+                <small>{{
+                  new Date().toLocaleDateString('en-GB', {
+                    weekday: 'long',
+                    day: 'numeric',
+                    month: 'long',
+                    timeZone: 'Asia/Dhaka',
+                  })
+                }}</small>
+                <h1>Today in Studio</h1>
+              </div>
+              <a class="cta" href="/edit">＋ Instagram order</a>
+            </div>
+            <div class="columns">
+              <section>
+                <h2>To do</h2>
+                <div class="card stack">
+                  <a
+                    v-if="data.issues"
+                    href="/stock?show=issues"
+                    class="strip risk"
+                    ><span
+                      >Stock needs attention<em
+                        >Review affected orders</em
+                      ></span
+                    ><b>{{ data.issues }}</b> ↗</a
+                  >
+                  <a
+                    v-for="[state, title, sub] in queues"
+                    :key="state"
+                    :href="'/orders?state=' + state"
+                    class="strip"
+                    ><span
+                      >{{ title }}<em>{{ sub }}</em></span
+                    ><b>{{ data.counts[state] || 0 }}</b> ↗</a
+                  >
+                </div>
+                <a v-if="data.unknown" href="/stock?show=unknown" class="strip"
+                  >{{ data.unknown }} options need a first count ↗</a
+                >
+                <a href="/website">Website · Manage products</a>
+              </section>
+              <section>
+                <div class="split">
+                  <h2>Latest requests</h2>
+                  <a href="/orders?state=pending">See all</a>
+                </div>
+                <Orders :rows="data.recent" compact />
+              </section>
+            </div>
+          </template>
+          <template v-if="screen === 'orders'">
+            <div class="heading">
+              <h1>Orders</h1>
+              <a class="cta" href="/edit">＋ Instagram order</a>
+            </div>
+            <form class="filters" @submit.prevent="filter()">
+              <label
+                >Find an order<input
+                  type="search"
+                  v-model.trim="filters.search"
+                  placeholder="Reference, name or full mobile"
+                  autocomplete="off"
+                  maxlength="100"
+              /></label>
+              <label
+                >Stage<select v-model="filters.state" @change="filter()">
+                  <option value="">All stages</option>
+                  <option
+                    v-for="s in [
+                      'pending',
+                      'confirmed',
+                      'packed',
+                      'dispatched',
+                      'cancelled',
+                    ]"
+                    :value="s"
+                  >
+                    {{ s }}
+                  </option>
+                </select></label
+              >
+              <label
+                >Source<select v-model="filters.source" @change="filter()">
+                  <option value="">Both</option>
+                  <option value="website">Website</option>
+                  <option value="instagram">Instagram</option>
+                </select></label
+              >
+              <label
+                >Order date<input type="date" v-model="filters.day" /></label
+              ><button>Search</button>
+            </form>
+            <Orders :rows="data.rows" :stage="filters.state" />
+            <div class="split" v-if="filters.page > 1 || data.more">
+              <button
+                :disabled="filters.page <= 1"
+                @click="filter(filters.page - 1)"
+              >
+                Previous</button
+              >Page {{ filters.page
+              }}<button
+                :disabled="!data.more"
+                @click="filter(filters.page + 1)"
+              >
+                Next
+              </button>
+            </div>
+          </template>
+          <Detail v-if="screen === 'order'" :order="data.order" @go="go" />
+          <Editor
+            v-if="screen === 'edit'"
+            :order="data.order"
+            :choices="data.choices"
+            @go="go"
+          />
+          <StockList
+            v-if="screen === 'stock'"
+            :rows="data.stock"
+            v-model:query="stockQuery"
+          />
+          <Count v-if="screen === 'item'" :item="data.item" @go="go" />
+        </fieldset>
+      </div>
+    </main>
+  </div>
+</template>

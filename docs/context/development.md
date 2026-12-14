@@ -355,3 +355,27 @@ Verified draft #10, local and remote P4A head 53fa2592e78f97a501efc5406e5a24c330
 Limitations. Original parcel and gross v1 allocations only. Gross reports are successive totals, never sum them. Settlement must use the active chain and correction slices. Returning and unresolved units stay visible for later inspection. No case management, restock, replacement, settlement, promotion, automation, real imports, spending, activation, deployment or merge. All staging and launch gates retained including device, channel precision, rights/legal, C06–08, keys and restore, hosting, concurrency, proxy, performance, stock/AUD-01 and cutover. No uncommitted or unpushed implementation. Clean local and remote B1 checkpoint verified. Completing the interrupted synchronization before authorized P4B2 only.
 
 Planning snapshot: 9d381cd009cc0f02a012371df64fda20a5b61cdd
+
+## 2026-12-15 01:34 +06:00 — P4B2 returns, exchanges and replacement fulfilment · independent review requested
+
+Read all seven at 9d381cd009cc0f02a012371df64fda20a5b61cdd. Verified the clean B1 dependency, existing hosted success and [completed its missing report](https://github.com/erajt571/inverno-website/commit/2c96f0b25a643d93e9e30ba66252ef48c6d979bf) without a B1 rerun. Only development changed from 9579212b49c001c64dafaedd67f4e045ff1ce5d2. Reconciled the independent review and explicit P4B2 authorization with v1.2.2, S06, 58 selections and D1–D3. Later preparation remains proposals. Rechecked 2c96f0b25a643d93e9e30ba66252ef48c6d979bf. Protocol, planning, development, Studio, architecture, audit and baseline blobs respectively
+
+    d3b8b9249baca4f45ea0c0a0ae2968b3ed6efc57
+    d595982ef20e6e969295334e228d6120311e5a30
+    3e38c792b195b07f4d73a7555c9b60d5ec818ad8
+    f400979ad796b54c13e8ec0f8e1c8287a94880ae
+    bc8774c5666a9941868aa41fe2aff02681874557
+    4bbd80c440ee56e067ceb629852cd9e9e5b86050
+    e934e815e8b5e2c375f1de3d63c57de8159ee419
+
+Pushed [86b30acd18a36abb3f94e326894908a5272d8fea](https://github.com/erajt571/inverno-website/commit/86b30acd18a36abb3f94e326894908a5272d8fea) directly following 2039447948759b5a18d781a74295cff8ad85eaa2 on codex/p4-business-operations, [draft PR #10](https://github.com/erajt571/inverno-website/pull/10). [Review guide](https://github.com/erajt571/inverno-website/blob/86b30acd18a36abb3f94e326894908a5272d8fea/docs/p4b2-review.md).
+
+- Linked request, review, decline, approval, release, cancellation and resolution. Original rejected units remain distinct from later returns. Recorded receipt, inspection, disposition and once-only sellable restock. Approval reserves replacement stock. Packing checks shortages. Handover consumes stock and seals the replacement line, tracking and COD. Independent outcome and verified gross history per shipment.
+- Migration 016 extends the existing source guards, retains the original parcel and adds replacement holds and immutable task snapshots. One financial stream with version 3 allocation slices. No repeat use of advances. BDT 1,280 paid less 1,200 returned plus 1,000 replacement and 80 agreed additional charge gives total 1,160 and refund 120. Advisory 72-hour review with rights exceptions, fault-based fees, discretionary refusal recovery, 48-hour deadlines after inspection and approval, immediate free prepaid cancellation unchanged. Studio queues and private status updated.
+- Synthetic pinned PHP 8.4.28, MariaDB 11.4.14 and Node 24.24. Empty migration cycle and isolated upgrade groups passed (inventory 9, Studio 14, finance 28 assertions), including populated P3/P4A/B1, partial DDL and immutable history. Focused SQL/HTTP group passed 13 tests / 250 assertions including eligibility and inspection races, atomic rollback, replay, charge and timing exceptions, shortage, multiple parcels, correction barriers, fractional refunds and private status. Fixed the historical test rollback order and paginated the shortage assertion for a populated queue. Pint, PHPStan, typecheck, build and staged Gitleaks passed.
+- Loopback mobile Chromium at 390/320 CSS px with Windows Node driver passed exchange, lost inspection response, throttled retry, handover, collection, defect and partial refund with one poisha remaining then paid. Masked evidence local only.
+- [Hosted checkpoint](https://github.com/erajt571/inverno-website/actions/runs/49373500394/job/151952399398) passed 148 tests / 5,301 assertions (145 / 5,250 plus 3 upgrade tests / 51), locked build, static checks, secret scan, negative controls and Chrome virtual passkey session. Verified PR test checkout c62dc5d58d65c926082d1278102cbaf6ff23b318 has parents 9cac7cdb529b033b77dfae83b3826c97b6d901c9 and 86b30acd18a36abb3f94e326894908a5272d8fea and the same tree as the head.
+
+Limits for review. Use separate cases for different source groups or replacement SKUs. Original outcome and existing gross corrections are blocked with dependent cases. Check courier bookings manually after changes. Future settlement must follow each active gross chain. No uncommitted or unpushed implementation. Stopped for independent ChatGPT review. No P4C–G, bank settlement, promotion work, automated transfers, external integrations, real imports, activation, spending, deployment or merge. Edition II, budget and all staging and launch gates retained including legal, physical device, channel precision, host, restore, proxy, concurrency, performance, C06–08, actual stock/AUD-01 and cutover.
+
+Planning snapshot: 2c96f0b25a643d93e9e30ba66252ef48c6d979bf

@@ -1,5 +1,6 @@
 import {
   bag,
+  maxUnits,
   saveBag,
   store,
   read,
@@ -61,25 +62,25 @@ export function shopping(root: HTMLElement, open: (name: string) => void) {
     full.href = productUrl(url, colour)
     status.textContent = ''
     const sync = () => {
-      const inBag = bag().find((r) => r.sku === sku)?.quantity || 0
-      const available = Number(selected?.dataset.limit || 0) - inBag
+      const remaining =
+        maxUnits - bag().reduce((sum, row) => sum + row.quantity, 0)
       const has = saved().some(same)
       save.textContent = has ? 'Remove from favourites' : 'Save to favourites'
       save.setAttribute('aria-pressed', String(has))
       minus.disabled = quantity <= 1
-      plus.disabled = quantity >= available
-      add.disabled = !selected || quantity > available
+      plus.disabled = !selected || quantity >= remaining
+      add.disabled = !selected || quantity > remaining
       box.querySelector('output')!.textContent = String(quantity)
       add.textContent = selected
-        ? available < 1
-          ? 'All available pieces in bag'
+        ? remaining < 1
+          ? 'Bag is full'
           : 'Add to bag'
         : root.querySelector('[data-option]:not([hidden]):enabled')
           ? 'Choose an option'
           : 'Unavailable'
       if (selected)
         status.textContent =
-          available <= quantity ? 'Available quantity reached.' : ''
+          quantity > remaining ? 'Reduce the quantity or edit your bag.' : ''
     }
     sync()
     minus.onclick = () => {
@@ -181,6 +182,7 @@ export async function panel(
         'note',
       ),
     )
+    const full = items.reduce((sum, row) => sum + row.quantity, 0) >= maxUnits
     let subtotal = 0,
       valid = true
     const controls: HTMLElement[] = []
@@ -244,11 +246,11 @@ export async function panel(
           piece.variants.forEach((v: Variant) => {
             const option = node(
               'option',
-              choice(v) + (v.limit ? '' : ' · ' + v.status),
+              choice(v) + (v.status === 'Available' ? '' : ' · ' + v.status),
             )
             option.value = String(v.sku)
             option.selected = v.sku === variant.sku
-            option.disabled = !v.limit
+            option.disabled = v.status !== 'Available'
             select.append(option)
           })
           select.onchange = () => edit(i, 'select', Number(select.value), count)
@@ -268,19 +270,17 @@ export async function panel(
           less.id = 'minus-' + i
           more.id = 'plus-' + i
           less.disabled = count <= 1
-          more.disabled = count >= variant.limit
+          more.disabled = full || variant.status !== 'Available'
           step.append(less, node('output', String(count)), more)
           info.append(step)
-          if (count > variant.limit || piece.price % 100) {
+          if (variant.status !== 'Available' || piece.price % 100) {
             valid = false
             info.append(
               node(
                 'p',
-                !variant.limit
+                variant.status !== 'Available'
                   ? variant.status
-                  : piece.price % 100
-                    ? 'Price needs review'
-                    : 'Only ' + variant.limit + ' available',
+                  : 'Price needs review',
                 'warning',
               ),
             )
@@ -293,7 +293,8 @@ export async function panel(
               [
                 variant.colour,
                 piece.variants.some(
-                  (v) => v.colour === variant.colour && v.limit,
+                  (v) =>
+                    v.colour === variant.colour && v.status === 'Available',
                 )
                   ? 'View piece ↗'
                   : 'Unavailable',

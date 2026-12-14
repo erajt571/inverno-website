@@ -222,7 +222,12 @@ final class PublicationTest extends OwnerTestCase
         $product = DB::table('products')->find($id);
         $edition = $product->published;
         $url = self::SHOP.'/products/'.$product->slug;
-        $this->get($url.'?colour=Green')->assertOk()->assertSee('Sample knit')->assertSee('100.09')->assertSee('Garment', false)->assertSee('data-colour="Green"', false)->assertSee('application/ld+json')->assertSee($url, false);
+        $this->get($url.'?colour=Green')->assertOk()->assertSee('Sample knit')->assertDontSee('data-limit')->assertSee('100.09')->assertSee('Garment', false)->assertSee('data-colour="Green"', false)->assertSee('application/ld+json')->assertSee($url, false);
+        $variants = $this->getJson(self::SHOP.'/bag')->assertOk()->collect('pieces')->firstWhere('name', 'Sample knit')['variants'];
+        self::assertSame(['Sold out', 'Available'], array_column($variants, 'status'));
+        foreach ($variants as $variant) {
+            self::assertSame(['sku', 'colour', 'size', 'status', 'photo'], array_keys($variant));
+        }
         $this->get(self::SHOP.'/shop?colour=Berry&size=M')->assertOk()->assertDontSee('Sample knit');
         $this->get(self::SHOP.'/shop?colour=Berry&size=S&available=1')->assertOk()->assertDontSee('Sample knit');
         $this->get(self::SHOP.'/shop?q=sample&size=M&available=1&sort=low')->assertOk()->assertSee('/products/'.$product->slug);

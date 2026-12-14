@@ -4,7 +4,6 @@ export type Variant = {
   colour: string
   size: string
   photo: string
-  limit: number
   status: string
 }
 export type Piece = {
@@ -14,6 +13,8 @@ export type Piece = {
   variants: Variant[]
 }
 export type Collection = { pieces: Piece[]; fees: number[]; open: boolean }
+// Existing basket validation bound, independent of inventory.
+export const maxUnits = 9999
 const bagKey = 'inverno.bag'
 export function read<T>(key: string, valid: (v: T) => boolean): T[] {
   try {
@@ -38,13 +39,13 @@ export function bag() {
       v.sku > 0 &&
       Number.isInteger(v.quantity) &&
       v.quantity > 0 &&
-      v.quantity <= 9999,
+      v.quantity <= maxUnits,
   )
 }
 export function saveBag(rows: Item[], submitted?: string) {
   return (
     rows.length <= 100 &&
-    rows.reduce((n, v) => n + v.quantity, 0) <= 9999 &&
+    rows.reduce((n, v) => n + v.quantity, 0) <= maxUnits &&
     store(
       bagKey,
       rows.map(({ sku, quantity }) => ({ sku, quantity, submitted })),

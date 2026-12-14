@@ -40,7 +40,6 @@ final class Shop
                 $v['status'] = $qty === null ? 'Unconfirmed' : ($qty > 0 ? 'Available' : 'Sold out');
                 $item['available'] = $item['available'] || $qty > 0;
                 $item['unknown'] = $item['unknown'] || $qty === null;
-                $v['limit'] = min($qty ?? 0, 9999);
             }
             foreach ($item['gallery'] as &$photo) {
                 $asset = $media->get($photo['asset']);

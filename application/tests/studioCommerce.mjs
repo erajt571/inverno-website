@@ -475,7 +475,8 @@ async function dimensions() {
   ]) {
     const item = pieces.find((v) => v.name === name)
     assert.ok(item)
-    const v = item.variants.find((x) => x.limit)
+    assert.ok(item.variants.every((x) => !('limit' in x)))
+    const v = item.variants.find((x) => x.status === 'Available')
     await guest.goto(shop + item.url)
     const button = guest.locator('[data-add]')
     await button.waitFor()

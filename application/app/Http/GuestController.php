@@ -40,7 +40,7 @@ final class GuestController
             foreach ($piece['variants'] as $variant) {
                 $variants[] = [
                     'sku' => $variant['id'], 'colour' => $variant['colour'] ?? '', 'size' => $variant['size'] ?? '',
-                    'limit' => $variant['limit'], 'status' => $variant['status'],
+                    'status' => $variant['status'],
                     'photo' => $photos[$variant['colour'] ?? ''] ?? $photos[''] ?? null,
                 ];
             }

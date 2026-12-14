@@ -125,7 +125,10 @@ async function shop() {
   await p.locator('.bagLine').waitFor()
   assert.equal(await p.locator('.bagLine output').textContent(), '2')
   await p.locator('#select-0').selectOption({ index: 2 })
-  assert.equal(await p.locator('.bagFoot a').count(), 0)
+  // The bag no longer discloses the one remaining unit. The server checks the requested two.
+  assert.equal(await p.locator('.bagFoot a').count(), 1)
+  assert.equal(await p.locator('.bagLine output').textContent(), '2')
+  assert.ok(await p.locator('#plus-0').isEnabled())
   await p.locator('#select-0').selectOption({ index: 0 })
   await p.locator('#minus-0').click()
   await p.locator('#plus-0').click()

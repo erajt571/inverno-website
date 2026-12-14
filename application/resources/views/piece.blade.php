@@ -31,7 +31,7 @@
 <div class="flex"><p class="micro">{{ $hasSize ? 'Size' : 'Option' }}</p>@if($item['chart'])<button class="textAction" data-guide-link hidden>{{ $hasSize ? 'Size guide' : 'Measurements' }} ↗</button>@endif</div>
 <div class="choices">
 @foreach($item['variants'] as $v)
-<button type="button" data-option="{{ $v['colour']??'' }}" data-size="{{ $v['size']??'' }}" data-sku="{{ $v['id'] }}" data-limit="{{ $v['limit'] }}" aria-pressed="false" @disabled($v['status']!=='Available')>
+<button type="button" data-option="{{ $v['colour']??'' }}" data-size="{{ $v['size']??'' }}" data-sku="{{ $v['id'] }}" aria-pressed="false" @disabled($v['status']!=='Available')>
 <span class="shadeLabel">{{ $v['colour']??'' }}</span> {{ $v['size']??($hasSize?'No size':$v['status']) }}{{ $v['status']==='Available'||!$hasSize?'':' · '.$v['status'] }}
 </button>
 @endforeach

@@ -289,4 +289,27 @@ final class StorefrontCommerceTest extends OrderTestCase
         self::assertSame($count, DB::table('orders')->count());
         $this->travelBack();
     }
+
+    public function test_stock_is_private_and_quantity_is_validated_on_quote_and_submit(): void
+    {
+        $sku = $this->piece(100000, 37);
+        $variant = fn () => $this->shop('/bag')->assertOk()->collect('pieces')->pluck('variants')->collapse()->firstWhere('sku', $sku);
+        $available = $variant();
+        self::assertSame('Available', $available['status']);
+        self::assertArrayNotHasKey('limit', $available);
+        $this->shop('/checkout')->assertOk();
+        $quote = fn ($quantity) => $this->shop('/checkout/quote', json_encode([
+            'items' => [['sku' => $sku, 'quantity' => $quantity]], 'district' => 'Sample', 'area' => 'Example',
+        ], JSON_THROW_ON_ERROR));
+        $quote(38)->assertConflict()->assertDontSee('37');
+        $q = $quote(12)->assertOk()->assertJsonPath('lines.0.quantity', 12)->assertJsonMissingPath('lines.0.available');
+        $submit = fn ($quantity) => $this->shop('/checkout', json_encode([
+            'items' => [['sku' => $sku, 'quantity' => $quantity]], 'fingerprint' => $q->json('fingerprint'), 'agreed' => true,
+            'contact' => ['name' => 'Fixture', 'phone' => '01700000000', 'district' => 'Sample', 'area' => 'Example', 'address' => 'Test lane'],
+        ], JSON_THROW_ON_ERROR));
+        $submit(38)->assertConflict()->assertJsonPath('unavailable', true)->assertDontSee('37');
+        $submit(12)->assertNoContent();
+        DB::table('verified_stock')->where('sku_id', $sku)->update(['independent' => false]);
+        self::assertSame('Unconfirmed', $variant()['status']);
+    }
 }

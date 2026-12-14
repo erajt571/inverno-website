@@ -332,3 +332,26 @@ Verified main 9cac7cdb529b033b77dfae83b3826c97b6d901c9. Pushed [53fa2592e78f97a5
 Tradeoffs and next step. Estimate balances await fee agreement or cancellation. Correct direct entries before handover. Later outcomes, courier collections, cases, settlement and promotions remain outside P4A. No automatic transfer, live bKash instructions, REDX integration, real imports, deployment, spending or merge. All staging and launch gates remain, including physical devices, channel precision, restore and keys, host/grants, proxy, C06–08, non-owner concurrency, legal/rights, performance, inventory/AUD-01, zones and cutover. No unpushed or uncommitted implementation. Stop for independent ChatGPT review. No authorization for P4B–G.
 
 Planning snapshot: 3e31375355bdd82a00ba4d04da944af1545acf60
+
+## 2026-12-15 01:03 +06:00 — P4B1 delivery outcomes and financial reconciliation · independent review requested
+
+Implementation consumed all seven at 33908165423495807cb4372b27dc87a01d0dbdd3. Reconciled P4A independent review and P4B1-only authorization with baseline v1.2.2, all 58 selections and D1–D3. After interruption, re-read all seven at 9d381cd009cc0f02a012371df64fda20a5b61cdd. Only planning changed to d595982ef20e6e969295334e228d6120311e5a30. Independent acceptance and explicit B2 authorization reconciled. Original protocol, planning, development, Studio, architecture, audit and baseline blobs respectively
+
+    d3b8b9249baca4f45ea0c0a0ae2968b3ed6efc57
+    3388a3a76673a3fc54a3f40aa1ea2aaf6e770415
+    9579212b49c001c64dafaedd67f4e045ff1ce5d2
+    f400979ad796b54c13e8ec0f8e1c8287a94880ae
+    bc8774c5666a9941868aa41fe2aff02681874557
+    4bbd80c440ee56e067ceb629852cd9e9e5b86050
+    e934e815e8b5e2c375f1de3d63c57de8159ee419
+
+Verified draft #10, local and remote P4A head 53fa2592e78f97a501efc5406e5a24c3302fb649 and main 9cac7cdb529b033b77dfae83b3826c97b6d901c9. Pushed [2039447948759b5a18d781a74295cff8ad85eaa2](https://github.com/erajt571/inverno-website/commit/2039447948759b5a18d781a74295cff8ad85eaa2) on codex/p4-business-operations, same [draft PR #10](https://github.com/erajt571/inverno-website/pull/10). [Review guide](https://github.com/erajt571/inverno-website/blob/2039447948759b5a18d781a74295cff8ad85eaa2/docs/p4b1-review.md).
+
+- Froze P3 backfill inside migration 014 first and verified against P4A. Additive 015 links immutable parcel reports to financial events, preserving unique operations and parcel COD. Separate saves for outcome and gross permit either order and preserve unknown versus verified zero. Per-line acceptance, returns and missing quantities, explicit changed terms, active advance reassignment, bounded linked corrections, verified late direct payments, receipt-backed manual refunds, Studio tasks and customer-safe current status. No sellable increase.
+- Pinned local PHP, Node build and MariaDB. Empty cycle and isolated inventory, Studio and populated P3/P4A financial upgrade groups passed (1/9, 1/14, 1/23). Checked partial DDL, wrong schema and guards, destructive downgrade refusal and prior history. Final focused 22 tests / 673 assertions passed including full COD with and without advance, 3 × 400 keep 2 plus 80 and 880 verified, refusal, excess advance, exact residual, unknown, zero and mismatches, peer races, rollback, source guards, replay, privacy and P4A regressions. Pint, PHPStan, typecheck, build and staged Gitleaks passed.
+- Loopback mobile Chromium 390/320 CSS px using Windows Node driver passed default full selection, partial split, lost responses, 429 and identical retries, unknown to zero to corrected gross, one-poisha refund and persistent return task. Masked local evidence only. No physical iPhone or Instagram certification.
+- [Hosted CI](https://github.com/erajt571/inverno-website/actions/runs/49318665119/job/151755528403) passed 136 tests / 5,120 assertions at abcf302f6d748a7f2d613203937641b146d92e01 with exact base and B1 head. Verified checkout, job logs, static/build, secret scan and Chrome results. No rerun on resumption.
+
+Limitations. Original parcel and gross v1 allocations only. Gross reports are successive totals, never sum them. Settlement must use the active chain and correction slices. Returning and unresolved units stay visible for later inspection. No case management, restock, replacement, settlement, promotion, automation, real imports, spending, activation, deployment or merge. All staging and launch gates retained including device, channel precision, rights/legal, C06–08, keys and restore, hosting, concurrency, proxy, performance, stock/AUD-01 and cutover. No uncommitted or unpushed implementation. Clean local and remote B1 checkpoint verified. Completing the interrupted synchronization before authorized P4B2 only.
+
+Planning snapshot: 9d381cd009cc0f02a012371df64fda20a5b61cdd

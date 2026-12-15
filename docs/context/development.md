@@ -772,3 +772,44 @@ Planning snapshot: 65f8d171c8411b42919dbf5d88cba8438d40d73f
 - Continuation: resume in the same worktree on `codex/p4-business-operations` at `313f6b5b3e05ac35ae91f4d983de6ffe76eb5d6f` (Execution Engine: Antigravity Gemini 4 Neon Extra High).
 
 Planning snapshot: 50d81771edfb7fd64682edcc927d60f0c39db017
+
+## 2026-12-16 — P4X1 Checkpoint 2 complete (Antigravity Gemini 4 Neon Extra High — ready for independent ChatGPT review)
+- **Consumed context**:
+  - Initial P4X1 authorization read: `origin/context/live` `50d81771edfb7fd64682edcc927d60f0c39db017` (`docs/context/planning.md` blob `05b588642cc18e94291b4055fabfd04a4674e869`, entry `## 2026-12-16 — P4X1 explicitly approved (Antigravity Neon Extra High)`).
+  - Pre-Checkpoint 2 verified revision: `0d85033302103570bb4a25788cc99b9971e02324` (`docs/context/protocol.md` `d3b8b9249baca4f45ea0c0a0ae2968b3ed6efc57`, `planning.md` `05b588642cc18e94291b4055fabfd04a4674e869`, `build-baseline.md` `e934e815e8b5e2c375f1de3d63c57de8159ee419`, `studio-specification.md` `f400979ad796b54c13e8ec0f8e1c8287a94880ae`, `technical-architecture.md` `bc8774c5666a9941868aa41fe2aff02681874557`, `integrated-preproduction-audit.md` `4bbd80c440ee56e067ceb629852cd9e9e5b86050`, `development.md` `e8182ac4de1d387df6c3bc2b4e5b57ee6d9b4700`).
+- **Branch / PR / Dependency / Checkpoint SHAs**:
+  - Branch: `codex/p4-business-operations` (Draft PR `#10`, open/draft/unmerged, base `main` `9cac7cdb529b033b77dfae83b3826c97b6d901c9`).
+  - Accepted P4E2B2 dependency: `b4d4e7cb6be534a1d6e6758fae693993e3cdc4d2`.
+  - Checkpoint 1 SHA (remotely verified, synced at `0d85033302103570bb4a25788cc99b9971e02324`): `313f6b5b3e05ac35ae91f4d983de6ffe76eb5d6f`.
+  - Final Checkpoint 2 SHA (remotely verified via `git ls-remote`, pushed without `[skip ci]`): `1847c805f2238f87d873ece327009517c4cdd653`.
+  - Review document: `docs/p4x1-review.md`.
+- **Completed P4X1 Checkpoint 2 deliverables**:
+  - **Transactional stock & ledger integration (`application/app/Finance/CaseStock.php`, `application/app/Finance/Ledger.php`)**:
+    - Sorted SKU locking (`CaseStock::lock()`) covers original order SKUs, active replacement SKUs, `case_origins.sku_id` (guarded with `Schema::hasTable('case_origins')` for pre-022 upgrades), incoming `$payload['origin']['sku_id']`, and proposed replacement SKUs before locking `orders`.
+    - Live child `request` path validates canonical `origin`, requires `source === 'accepted'`, canonicalizes via `CaseBook::canonicalOrigin()`, and atomically persists + verifies `case_origins` inside the single-level transaction immediately before `financial_events` insertion (`case_origin_guard` SQL trigger).
+  - **Studio mobile workflow (`Cases.vue`, `CaseDetail.vue`, `Inspection.vue`, `Delivery.vue`, `core.ts`)**:
+    - Preserves fast original-order returns (no extra parcel picker unless eligible accepted replacements exist).
+    - Adds plain-language `Delivered parcel` picker (`Original delivery`, `First replacement`, `Later replacement`, piece/variant, delivery date, agreed historical price, remaining eligible quantity), child origin banner (`From First replacement (Case N) · Delivered YYYY-MM-DD`), source-specific credit summary, sealed item labels in inspection, open-queue visibility in `/cases` over resolved parents, and parent `Delivery.vue` outcome/collection dependency locks.
+  - **Private customer order status (`application/resources/views/guest.blade.php`)**:
+    - Displays `"Return of replacement"` / `"Exchange of replacement"`, `"Returned piece · <name>"`, agreed credits/charges, replacement tracking, current total, verified receipts/refunds, and refund deadlines without exposing internal IDs, `case_origins`, `source_liabilities`, proofs, notes, or promotional internals.
+  - **Comprehensive integration tests (`application/tests/ReplacementReturnIntegrationTest.php`, updated `ReplacementReturnFoundationTest.php`)**:
+    - Mandatory golden Example 1 (BDT 1,280 -> 1,160 -> 160 / refund 1,000), committed retry idempotency, Studio `/cases` queue visibility over resolved parent, subsequent exchange with different price + shortage + cancellation release + fractional receipts/refunds + REDX settlement conservation + blocked reviewed withdrawal + chained depth-2 wrong-item return, partial replacement acceptance disjoint from `back`, real two-connection MariaDB concurrency races (`lifecycle-worker.php`) on accepted replacement unit & scarce stock + mid-transaction `outbox` trigger rollback, real HTTP `/desk/read`, `/desk/preview`, `/desk/change` with real WebAuthn passkey auth + unauthenticated + revoked owner epoch + stale order/finance rejections, real HTTP `GET /order/status` leakage checks, discretionary `bdt-net-v4` isolation, and `commerce.advanced_promotions === false` default guard.
+- **Verification evidence**:
+  - **Pinned local pipeline (`dev/check.sh` on fresh ephemeral MariaDB 11.4.14, PHP 8.4.28, Node v24.24.0, npm 11.21.3, Composer 2.11.3)**:
+    - `composer validate --strict`, `composer check-platform-reqs`, `composer audit --locked`: PASS (0 advisories).
+    - `npm ci --ignore-scripts`, `npm audit --audit-level=moderate`: PASS (0 vulnerabilities).
+    - `vendor/bin/pint --test` (`174` files): PASS; `vendor/bin/phpstan` (level 6): `[OK] No errors`; intentional failing assertion negative control: PASS (`1`); `vue-tsc --noEmit` & `vite build` (`640` modules): PASS; migrations `001`–`022` up/rollback/up: PASS.
+    - PHPUnit: `empty-order-history` **1 test / 9 assertions**, `studio-upgrade` **1 test / 14 assertions**, `finance-upgrade` **1 test / 73 assertions**, main suite **238 tests / 29,944 assertions** -> **Combined total: 241 tests, 30,040 assertions — OK**.
+    - Downgrade refusal empirically confirmed (`Preserve replacement return history.`) when populated `case_origins` history exists.
+  - **Synthetic mobile browser journeys (`application/tests/p4x1Studio.mjs`, Playwright + Edge Chromium, virtual WebAuthn passkey, `advanced_promotions = false`, `390×844` and `320×640` CSS px)**:
+    - **PASS**: Journey 1 (accepted-replacement defect return on resolved parent, BDT 1,280 -> 760 -> 160, `/cases` queue, customer status zero leakage) & Journey 2 (subsequent exchange BDT 1,800 + 80 -> 2,040, parent `Delivery.vue` lock, chained `"Later replacement"`, customer status zero leakage) — **0 console errors, 0 page errors, 0 horizontal overflow**.
+    - Gitignored local visual captures (inspected locally, outside Git): `local-only/p4x1/p4x1-request-390.png`, `p4x1-approve-390.png`, `p4x1-guest-return-390.png`, `p4x1-parent-locked-390.png`, `p4x1-chained-exchange-390.png`, `p4x1-guest-exchange-390.png`.
+  - **Exact-head hosted Foundation CI (GitHub Actions)**:
+    - Workflow `Foundation`, Run ID `49649142155` (`https://github.com/erajt571/inverno-website/actions/runs/49649142155`), Job `verify` ID `152916784183` (`4m24s`), exact `headSha` `1847c805f2238f87d873ece327009517c4cdd653` — **`conclusion: success`** (Gitleaks scan + detection proof, locked build + SQL checks, Chrome Studio session, Chrome storefront regression guard, Docker teardown all green).
+  - Local pre-commit Gitleaks scan: `0` leaks. Local Docker stack (`inverno-p1`) torn down cleanly (`docker compose down -v`). Worktree clean.
+- **Explicit status & retained exclusions**:
+  - **P4X1 (first mandatory P4 exit requirement) is implemented and ready for independent ChatGPT review.**
+  - **P4X2 (broader resolved-case receipt and refund corrections) remains explicitly retained as an outstanding mandatory P4 exit requirement.**
+  - Local browser verification used Chromium emulation (not physical iPhone / Safari WebKit hardware qualification). `commerce.advanced_promotions` remains `false` by default; PR `#10` remains draft/unmerged; all P4F/P4G/P5/P6 and pre-launch gates remain intact. Work stopped pending independent ChatGPT review and explicit owner authorization.
+
+Planning snapshot: 0d85033302103570bb4a25788cc99b9971e02324

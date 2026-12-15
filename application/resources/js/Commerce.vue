@@ -2,7 +2,7 @@
 import { computed, ref, nextTick, onMounted } from 'vue'
 import './catalogue.css'
 import './desk/style.css'
-import Offers, {type Offer} from './desk/Offers.vue'
+import Offers, { type Offer, type CompatibilityInfo } from './desk/Offers.vue'
 import Nav from './desk/Nav.vue'
 import Orders from './desk/Orders.vue'
 import Detail from './desk/Detail.vue'
@@ -32,6 +32,9 @@ import {
 
 type Page = {
   offers: Offer[]
+  advanced?: boolean
+  compatibility?: CompatibilityInfo | null
+  overrides_enabled?: boolean
   redx: RedxPage
   settlements: number
   cases: number
@@ -447,7 +450,14 @@ onMounted(() => {
               >
             </div>
           </template>
-          <Offers v-if="screen === 'offers'" :offers="data.offers" :choices="data.choices" @go="go" />
+          <Offers
+            v-if="screen === 'offers'"
+            :offers="data.offers"
+            :choices="data.choices"
+            :advanced="!!data.advanced"
+            :compatibility="data.compatibility ?? null"
+            @go="go"
+          />
           <Settlements
             v-if="screen === 'settlements'"
             :page="data.redx"
@@ -563,6 +573,7 @@ onMounted(() => {
             v-if="screen === 'edit'"
             :order="data.order"
             :choices="data.choices"
+            :overrides-enabled="!!data.overrides_enabled"
             @go="go"
           />
           <StockList

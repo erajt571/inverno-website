@@ -30,8 +30,174 @@ export type Terms = {
   fee_max: number
   total_min: number
   total_max: number
+  pricing_version?: string
 }
-export type Quote = { price: import('../bag').Scenario[]; lines: Line[]; terms: Terms; fingerprint: string }
+export type SafeScenarioDetail = {
+  merchandise_discount: number
+  delivery_benefit: number
+  fee: number
+  merchandise_net: number
+  total: number
+  campaigns: number[]
+  selected: import('../bag').SelectedOffer[]
+}
+export type OverrideComparisonRow = {
+  gross_fee: number
+  merchandise_subtotal: number
+  automatic: SafeScenarioDetail
+  proposed?: SafeScenarioDetail
+  agreed?: SafeScenarioDetail
+  payable_delta: number
+  higher_payable: boolean
+  removes_delivery_benefit: boolean
+  delivery_benefit_lost: number
+}
+export type PriorComparisonRow = {
+  gross_fee: number
+  prior_total: number
+  proposed_total: number
+  payable_delta: number
+  higher_payable: boolean
+}
+export type OverrideSummary = {
+  is_preserved: boolean
+  provenance_kind: string
+  selection_mode: string
+  mode: 'alternative' | 'discretionary'
+  campaigns: number[]
+  discretionary_discount: number | null
+  reason_code: string
+  reason_detail: string | null
+  comparison?: OverrideComparisonRow[]
+  requires_higher_payable_acknowledgment: boolean
+  requires_delivery_benefit_loss_acknowledgment: boolean
+  attestation: {
+    kind: string
+    actor: string
+    epoch: number
+    recorded_at: string | null
+    customer_agreed?: boolean
+    higher_payable_agreed?: boolean
+    delivery_benefit_loss_agreed?: boolean
+  }
+  attestation_notice: string
+  provenance?: {
+    kind: string
+    origin_revision: number
+    prior_revision: number
+    origin_attestation?: {
+      kind: string
+      actor: string
+      epoch: number
+      recorded_at: string
+      customer_agreed: boolean
+      higher_payable_agreed: boolean
+      delivery_benefit_loss_agreed: boolean
+    }
+    amendment_attestation?: {
+      kind: string
+      actor: string
+      epoch: number
+      recorded_at: string | null
+      commercial_terms_changed: boolean
+      renewed_agreement_recorded: boolean
+    }
+  }
+  origin_comparison?: {
+    origin_revision: number
+    origin_gross: number
+    origin_applicable_campaigns: number[]
+    comparison: OverrideComparisonRow[]
+  }
+  prior_comparison?: {
+    prior_revision: number
+    prior_gross: number
+    prior_delivery_agreed: boolean
+    prior_total_min: number
+    prior_total_max: number
+    comparison: PriorComparisonRow[]
+  }
+  historical_automatic?: {
+    status: 'equivalent' | 'basis_differs'
+    any_higher_payable: boolean
+    any_removes_delivery_benefit: boolean
+    comparison: OverrideComparisonRow[] | null
+  }
+  amendment_attestation?: {
+    kind: string
+    actor: string
+    epoch: number
+    recorded_at: string | null
+    commercial_terms_changed: boolean
+    renewed_agreement_recorded: boolean
+  }
+}
+export type OverrideOptionAlternative = {
+  campaigns: number[]
+  rules: { campaign: number; version: number; name: string; type: string; scope: string; coupon: boolean }[]
+  is_automatic_winner: boolean
+  any_higher_payable: boolean
+  any_removes_delivery_benefit: boolean
+  scenarios: {
+    gross_fee: number
+    automatic_merchandise_discount: number
+    automatic_delivery_benefit: number
+    automatic_fee: number
+    automatic_net: number
+    automatic_total: number
+    proposed_merchandise_discount: number
+    proposed_delivery_benefit: number
+    proposed_fee: number
+    proposed_net: number
+    proposed_total: number
+    payable_delta: number
+    higher_payable: boolean
+    removes_delivery_benefit: boolean
+    delivery_benefit_lost: number
+  }[]
+}
+export type OverrideOptions = {
+  eligible_alternatives: OverrideOptionAlternative[]
+  max_discretionary_discount: number
+  reason_codes: string[]
+  attestation_notice: string
+}
+export type PricingBasis = {
+  mode: string
+  explicit_reprice_available: boolean
+  preserved_campaigns: number[]
+  unpriced_added_skus: number[]
+}
+export type LiveAutomaticAlternative = {
+  basis: string
+  pricing_version: string
+  scenarios: import('../bag').Scenario[]
+  comparison: {
+    gross_fee: number
+    live_automatic_merchandise_discount: number
+    live_automatic_delivery_benefit: number
+    live_automatic_fee: number
+    live_automatic_net: number
+    live_automatic_total: number
+    live_automatic_campaigns: number[]
+    proposed_total: number
+    payable_delta: number
+    higher_payable: boolean
+    removes_delivery_benefit: boolean
+    delivery_benefit_lost: number
+  }[]
+}
+export type Quote = {
+  price: import('../bag').Scenario[]
+  lines: Line[]
+  terms: Terms
+  fingerprint: string
+  selection_mode?: string
+  override?: OverrideSummary | null
+  override_options?: OverrideOptions
+  pricing_basis?: PricingBasis
+  live_automatic_alternative?: LiveAutomaticAlternative
+}
 export type Contact = {
   name: string
   phone: string
@@ -78,6 +244,97 @@ export type Amounts = {
   due: number | null
   refund: number
 }
+export type PromotionAdjustment = {
+  version: string
+  scope: string
+  mode?: string
+  treatment?: string
+  original_merchandise?: number
+  merchandise_before?: number
+  gross_retained?: number
+  discount_retained?: number
+  raw_retained_merchandise: number
+  retained_merchandise: number
+  would_increase_liability: boolean
+  liability_increase_suppressed: number
+  sealed_winning_campaigns?: { campaign: number; version: number; type: string }[]
+  retained_winning_campaigns?: { campaign: number; version: number; type: string; repetitions: number; discount: number }[]
+}
+export type OutcomePreview = {
+  reference: string
+  version: number
+  revision: number
+  finance: number
+  previous_total: number
+  delta: number
+  paid_net: number
+  due: number
+  refund: number
+  fingerprint: string
+  day: string
+  fee: number
+  state: 'delivered' | 'partial' | 'failed'
+  lines: { line: number; accepted: number; returning: number; missing: number; net: number }[]
+  returning_units: number
+  missing_units: number
+  merchandise: number
+  total: number
+  requires_consent: boolean
+  fingerprint_required: boolean
+  advanced_promotional: boolean
+  promotion_adjustment: PromotionAdjustment | null
+}
+export type CasePromotionOption = {
+  allowed: boolean
+  blocked_reason: string | null
+  treatment: 'original_net' | 'retained_basket' | null
+  credit: number
+  original_net_credit: number
+  remaining_merchandise_liability: number
+  raw_retained_merchandise: number
+  would_increase_liability: boolean
+  liability_increase_suppressed: number
+  replacement_merchandise: number
+  replacement_fee: number
+  replacement_charge: number
+  net_order_delta: number
+  projected_total: number
+  projected_due: number
+  projected_refund: number
+  projected_total_all_approved: number
+  projected_due_all_approved: number
+  projected_refund_all_approved: number
+  promotion_adjustment: PromotionAdjustment | null
+  fingerprint: string | null
+}
+export type CaseApprovalPreview = {
+  reference: string
+  version: number
+  revision: number
+  finance: number
+  case_no: number
+  source: string
+  reason: string
+  voluntary: boolean
+  late: boolean
+  requires_exception: boolean
+  advanced_promotional: boolean
+  fingerprint_required: boolean
+  default_treatment: 'original_net' | null
+  is_complete_return: boolean
+  merchandise_liability_before: number
+  current_order_total: number
+  paid_net: number
+  pending_approved_credits: number
+  pending_approved_charges: number
+  replacement_merchandise: number
+  replacement_fee: number
+  replacement_charge: number
+  options: {
+    original_net: CasePromotionOption
+    retained_basket: CasePromotionOption | null
+  }
+}
 export type Delivery = {
   state: 'pending' | 'delivered' | 'partial' | 'failed'
   day: string | null
@@ -99,6 +356,8 @@ export type Delivery = {
   expected: number
   collection: number | null
   outcome: number | null
+  advanced_promotional?: boolean
+  promotion_adjustment?: PromotionAdjustment | null
 }
 export type ReturnItem = {
   line: number
@@ -108,6 +367,17 @@ export type ReturnItem = {
   sellable: number
   damaged: number
   lost: number
+  credit?: number
+  original_net_credit?: number
+  unit_details?: {
+    from: number
+    qty: number
+    unit_net: number
+    unit_discount: number
+    role: string
+    campaign: number | null
+    version: number | null
+  }[]
 }
 export type ServiceCase = {
   history: { step: string; created_at: string; gross: number | null }[]
@@ -118,6 +388,28 @@ export type ServiceCase = {
   items: ReturnItem[]
   back: ReturnItem[]
   credit: number
+  original_net_credit?: number
+  treatment?: 'original_net' | 'retained_basket'
+  promotion_adjustment?: PromotionAdjustment | null
+  promotion_options?: {
+    default_treatment: 'original_net'
+    voluntary: boolean
+    is_complete_return: boolean
+    original_net: {
+      allowed: boolean
+      credit: number
+      remaining_merchandise_liability: number
+    }
+    retained_basket: {
+      allowed: boolean
+      blocked_reason: string | null
+      credit: number
+      remaining_merchandise_liability: number
+      raw_retained_merchandise: number
+      would_increase_liability: boolean
+      liability_increase_suppressed: number
+    }
+  }
   charge: number
   fee: number
   line: Line | null
@@ -150,6 +442,7 @@ export const stages: Record<string, string> = {
 }
 export type Order = Header & {
   price: Quote['price']
+  override?: OverrideSummary | null
   choices?: Stock[]
   replacementBalances?: Record<number, Balance>
   balance: Amounts & {
@@ -342,12 +635,37 @@ export const problems: Record<string, string> = {
   'Payment review required': 'Stop here. This payment needs a separate review.',
   'Retry key conflict':
     'This action was already used. Check the saved order before continuing.',
+  'Promotional overrides unavailable':
+    'Promotional overrides are not enabled in this environment.',
+  'Advanced promotions unavailable':
+    'Advanced promotions are not enabled in this environment.',
+  'Manual alternative overrides support exactly one eligible campaign.':
+    'Choose exactly one eligible alternative campaign.',
+  'Override terms affected by change. Agree a new override or automatic pricing.':
+    'Your basket or delivery change affects the previous override. Choose automatic pricing or agree a new offer below.',
+  'Coupon change affects override terms. Agree a new override or automatic pricing.':
+    'Changing the coupon affects the previous override. Choose automatic pricing or agree a new offer below.',
+  'Resolve delivery zone before committing an override with differing delivery scenarios.':
+    'Choose Inside Dhaka or Outside Dhaka before saving this offer override.',
+  'Review promotional return treatment':
+    'Review the calculated promotional return options before approving.',
+  'Review original promotional credit':
+    'Confirm the original discounted credit before approving this return.',
+  'Merchant-fault returns (wrong or defective item) must preserve original-net credit.':
+    'Wrong or defective items always preserve original-net credit.',
+  'Discretionary discounts do not support retained-basket return recalculation.':
+    'Discretionary discounts use original allocated credit only.',
+  'Cannot combine automatic repricing with an override.':
+    'Choose either automatic pricing or an override, not both.',
+  'Live automatic comparison is available on preview only.':
+    'Remove live comparison mode before saving.',
 }
-class Declined extends Error {
+export class Declined extends Error {
   constructor(
     message: string,
     readonly status: number,
     readonly resolved: boolean,
+    readonly payload?: Record<string, unknown>,
   ) {
     super(message)
   }
@@ -390,22 +708,24 @@ export async function request<T>(
   if (!response.ok)
     throw new Declined(
       problems[json.reason] ||
-        (
-          {
-            401: 'Your session ended. Sign in again.',
-            403: 'Verify your passkey and check whether access has changed.',
-            419: 'Your session changed. Sign in and check the saved order.',
-            404: 'This record is unavailable.',
-            409: 'The details changed or stock is unavailable. Check the latest counts and review again.',
-            422: 'Check the mobile number, quantities and required fields.',
-            429: 'Please wait a minute and try again.',
-          } as Record<number, string>
-        )[response.status] ||
-        'Unable to complete this action.',
+        (typeof json.reason === 'string' && json.reason.trim() !== '' && [409, 422].includes(response.status)
+          ? json.reason
+          : (
+              {
+                401: 'Your session ended. Sign in again.',
+                403: 'Verify your passkey and check whether access has changed.',
+                419: 'Your session changed. Sign in and check the saved order.',
+                404: 'This record is unavailable.',
+                409: 'The details changed or stock is unavailable. Check the latest counts and review again.',
+                422: 'Check the mobile number, quantities and required fields.',
+                429: 'Please wait a minute and try again.',
+              } as Record<number, string>
+            )[response.status] || 'Unable to complete this action.'),
       response.status,
       [409, 422].includes(response.status) &&
         typeof json.reason === 'string' &&
         json.reason !== 'Retry key conflict',
+      json,
     )
   return json
 }
@@ -453,6 +773,7 @@ export async function run<T>(
   work: () => Promise<T>,
   done: (value: T) => void,
   write = false,
+  onDeclined?: (e: Declined) => boolean | void,
 ) {
   if (busy.value) return
   busy.value = true
@@ -467,7 +788,7 @@ export async function run<T>(
     const declined = e instanceof Declined && e.resolved
     if (write && !declined) {
       hold(
-        () => void run(work, done, true),
+        () => void run(work, done, true, onDeclined),
         (e instanceof Declined ? e.message + ' ' : '') +
           'No clear response. Retry this exact action before making other changes.',
         e instanceof Declined && [401, 403, 419].includes(e.status),
@@ -475,6 +796,7 @@ export async function run<T>(
     } else {
       locked.value = false
       retry = undefined
+      if (e instanceof Declined && onDeclined?.(e) === true) return
       warn(
         e instanceof Declined
           ? e.message
@@ -492,11 +814,12 @@ export function save<T>(
   data: unknown,
   done: (result: T) => void,
   zone?: string,
+  onDeclined?: (e: Declined) => boolean | void,
 ) {
   if (locked.value) return
   const operation = key(),
     snapshot = JSON.parse(JSON.stringify(data))
-  return run(() => request<T>(task, snapshot, operation, zone), done, true)
+  return run(() => request<T>(task, snapshot, operation, zone), done, true, onDeclined)
 }
 
 export function poisha(text: string) {

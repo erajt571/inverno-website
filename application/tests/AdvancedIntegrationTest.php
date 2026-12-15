@@ -441,7 +441,8 @@ final class AdvancedIntegrationTest extends OrderTestCase
         $sku = $this->piece(120000, 8);
         $items = [['sku' => $sku, 'quantity' => 2]];
 
-        // 1. Studio HTTP /desk/offer MUST reject advanced rule types (incomplete Studio UI stays inactive).
+        // 1. Default-disabled guard: when commerce.advanced_promotions is false,
+        //    Studio HTTP /desk/offer MUST reject advanced rule types and /desk/compatibility MUST refuse (403).
         $this->loginWith($this->device);
         $this->desk('/desk/offer', json_encode([
             'key' => bin2hex(random_bytes(32)),
@@ -459,7 +460,12 @@ final class AdvancedIntegrationTest extends OrderTestCase
                     'reward' => ['skus' => [$sku]],
                 ],
             ],
-        ], JSON_THROW_ON_ERROR))->assertStatus(422);
+        ], JSON_THROW_ON_ERROR), advanced: false)->assertStatus(422);
+        $this->desk('/desk/compatibility', json_encode([
+            'key' => bin2hex(random_bytes(32)),
+            'data' => ['pairs' => []],
+        ], JSON_THROW_ON_ERROR), advanced: false)->assertStatus(403);
+        config(['commerce.advanced_promotions' => true]);
 
         // 2. Publish advanced offers through isolated domain path, then test real guest & Studio HTTP paths.
         $bxgy = $this->publishAdvanced([

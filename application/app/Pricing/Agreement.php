@@ -47,14 +47,8 @@ final class Agreement
     public static function display(object $r, bool $studio = false): array
     {
         $data = self::data($r);
-        if (($r->pricing_version ?? null) === PreservedOverridePrice::VERSION) {
-            return $studio ? PreservedOverridePrice::studioScenarios($data) : PreservedOverridePrice::customerScenarios($data);
-        }
-        if (($r->pricing_version ?? null) === OverridePrice::VERSION) {
-            return $studio ? OverridePrice::studioScenarios($data) : OverridePrice::customerScenarios($data);
-        }
-        if (($r->pricing_version ?? null) === AdvancedPrice::VERSION) {
-            return $studio ? AdvancedPrice::studioScenarios($data) : AdvancedPrice::customerScenarios($data);
+        if (in_array($r->pricing_version ?? null, [PreservedOverridePrice::VERSION, OverridePrice::VERSION, AdvancedPrice::VERSION], true)) {
+            return $studio ? AdvancedPrice::studioScenarios($data, self::offerNames($data)) : AdvancedPrice::customerScenarios($data);
         }
 
         return $data['scenarios'] ?? [];
@@ -63,17 +57,42 @@ final class Agreement
     /** @return NetPrice|list<array<string,mixed>> */
     public static function displayPrice(NetPrice|AdvancedPrice|OverridePrice|PreservedOverridePrice $price, bool $studio = false): NetPrice|array
     {
-        if ($price instanceof PreservedOverridePrice) {
-            return $studio ? PreservedOverridePrice::studioScenarios($price->data) : PreservedOverridePrice::customerScenarios($price->data);
-        }
-        if ($price instanceof OverridePrice) {
-            return $studio ? OverridePrice::studioScenarios($price->data) : OverridePrice::customerScenarios($price->data);
-        }
-        if ($price instanceof AdvancedPrice) {
-            return $studio ? AdvancedPrice::studioScenarios($price->data) : AdvancedPrice::customerScenarios($price->data);
+        if ($price instanceof PreservedOverridePrice || $price instanceof OverridePrice || $price instanceof AdvancedPrice) {
+            return $studio ? AdvancedPrice::studioScenarios($price->data, self::offerNames($price->data)) : AdvancedPrice::customerScenarios($price->data);
         }
 
         return $price;
+    }
+
+    /**
+     * Resolve sealed human-readable offer names for selected campaign/version pairs.
+     *
+     * @param  array<string,mixed>  $data
+     * @return array<string,string>
+     */
+    public static function offerNames(array $data): array
+    {
+        $campaigns = [];
+        foreach ($data['scenarios'] ?? [] as $scenario) {
+            foreach ($scenario['selected'] ?? [] as $sel) {
+                if (isset($sel['campaign']) && is_int($sel['campaign'])) {
+                    $campaigns[$sel['campaign']] = true;
+                }
+            }
+        }
+        if ($campaigns === []) {
+            return [];
+        }
+        $rows = DB::table('offer_versions')->whereIn('campaign', array_keys($campaigns))->get(['campaign', 'version', 'definition']);
+        $names = [];
+        foreach ($rows as $row) {
+            $def = json_decode((string) $row->definition, true, flags: JSON_THROW_ON_ERROR);
+            if (is_array($def) && isset($def['name']) && is_string($def['name'])) {
+                $names[$row->campaign.':'.$row->version] = $def['name'];
+            }
+        }
+
+        return $names;
     }
 
     /**

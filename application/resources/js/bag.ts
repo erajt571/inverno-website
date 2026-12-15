@@ -12,10 +12,30 @@ export type Piece = {
   price: number
   variants: Variant[]
 }
+export type SelectedOffer = {
+  campaign: number
+  version: number
+  name?: string | null
+  type: string
+  scope: string
+  repetitions: number
+  discount: number
+  coupon: boolean
+}
+export type ScenarioLine = {
+  sku: number
+  edition: number
+  qty: number
+  gross: number
+  discount: number
+  net: number
+}
 export type Scenario = {
   campaign: number | null
   campaigns?: number[]
   version: number | null
+  selected?: SelectedOffer[]
+  lines?: ScenarioLine[]
   coupon: boolean
   discount: number
   delivery: number

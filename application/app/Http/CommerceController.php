@@ -47,11 +47,21 @@ final class CommerceController
                     return (new StudioRead)->page($input);
                 }, 3));
             }
-            if ($task === 'offer' || $task === 'sample') {
+            if ($task === 'offer' || $task === 'sample' || $task === 'compatibility') {
                 abort_unless(app()->environment('testing') && DB::connection()->getDatabaseName() === 'inverno_testing'
                     && config('database.connections.mariadb.host') === 'sql', 403);
+                if ($task === 'sample') {
+                    return response()->json(Offers::preview($owner, $input));
+                }
+                if ($task === 'compatibility') {
+                    abort_unless(Offers::advancedEnabled(), 403, 'Advanced promotions unavailable');
+                    abort_unless(is_array($input['pairs'] ?? null), 422, 'Compatibility pairs must be a list.');
 
-                return response()->json($task === 'sample' ? Offers::preview($owner, $input)
+                    return response()->json(Offers::setCompatibility($owner, $this->key($request->json('key')), $input['pairs']));
+                }
+
+                return response()->json(Offers::advancedEnabled()
+                    ? Offers::changeAdvanced($owner, $this->key($request->json('key')), $input)
                     : Offers::change($owner, $this->key($request->json('key')), $input));
             }
             if ($task === 'preview') {

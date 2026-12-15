@@ -10,6 +10,7 @@ use App\Orders\Quote;
 use App\Orders\Zone;
 use App\Pricing\Advanced\AdvancedEvaluator;
 use App\Pricing\Advanced\AdvancedPrice;
+use App\Pricing\Advanced\BasketLine;
 use App\Pricing\Advanced\Compatibility;
 use App\Pricing\Advanced\PricingException;
 use App\Pricing\Advanced\RuleDefinition;
@@ -114,6 +115,21 @@ SQL);
         }
 
         return DB::table('offer_compatibilities')->orderByDesc('version')->first();
+    }
+
+    /** @return array{version: ?int, pairs: list<array{int,int}>, declared: list<array{int,int}>} */
+    public static function compatibilityListing(): array
+    {
+        $row = self::currentCompatibility();
+        if ($row === null) {
+            return ['version' => null, 'pairs' => [], 'declared' => []];
+        }
+
+        return [
+            'version' => (int) $row->version,
+            'pairs' => json_decode($row->pairs, true, flags: JSON_THROW_ON_ERROR),
+            'declared' => json_decode($row->declared, true, flags: JSON_THROW_ON_ERROR),
+        ];
     }
 
     public static function compatibilitySnapshot(int $version): object
@@ -282,11 +298,30 @@ SQL);
     {
         $live = self::heads();
         $used = self::used();
+        $now = now('UTC')->toDateTimeString();
         $rows = [];
         foreach (self::heads(true) as $id => $row) {
             $rule = self::rule($row);
             $rule['coupon'] = $rule['coupon'] !== null;
-            $rows[] = $rule + ['state' => $row->state, 'live' => $live[$id]->state ?? null, 'capacity' => $row->capacity, 'used' => $used[$id] ?? 0];
+            $count = $used[$id] ?? 0;
+            $effective = match ($row->state) {
+                'draft' => 'draft',
+                'paused' => 'paused',
+                'ended' => 'ended',
+                default => match (true) {
+                    $row->capacity !== null && $count >= $row->capacity => 'exhausted',
+                    $rule['end'] !== null && $now >= $rule['end'] => 'ended',
+                    $rule['start'] !== null && $now < $rule['start'] => 'scheduled',
+                    default => 'active',
+                },
+            };
+            $rows[] = $rule + [
+                'state' => $row->state,
+                'effective_state' => $effective,
+                'live' => $live[$id]->state ?? null,
+                'capacity' => $row->capacity,
+                'used' => $count,
+            ];
         }
 
         return array_reverse($rows);
@@ -353,8 +388,18 @@ SQL);
             $others = array_values(array_filter(self::active(), fn ($r) => $r['campaign'] !== $row->campaign));
             $sample = NetPrice::best($lines, $fees, [$draft], $time, $draft['coupon']);
             $best = NetPrice::best($lines, $fees, $full ? $others : [$draft, ...$others], $time, $draft['coupon']);
+            $explanation = self::explainPreview(
+                RuleDefinition::fromArray($draft),
+                $lines,
+                $sample->data['scenarios'][0],
+                $best->data['scenarios'][0],
+                $used,
+                $row->capacity,
+                $full,
+                isAdvanced: false,
+            );
             $summary = ['lines' => $quote->lines, 'sample' => $sample->data['scenarios'], 'best' => $best->data['scenarios'],
-                'matches' => count($best->data['applicable']), 'used' => $used];
+                'matches' => count($best->data['applicable']), 'used' => $used, 'explanation' => $explanation];
             $bytes = json_encode([$draft, $zone, $summary, $best->data['applicable']], JSON_THROW_ON_ERROR);
 
             return $summary + ['fingerprint' => hash_hmac('sha256', "offer\0".$bytes, Crypt::getKey())];
@@ -378,16 +423,135 @@ SQL);
                 : ($pRow->capacity === null || ($usedMap[$cid] ?? 0) < $pRow->capacity);
         }
         $best = AdvancedEvaluator::evaluate($lines, $fees, $defs, $compat, $time, $draft['coupon'], $availability);
+        $names = [];
+        foreach ($defs as $def) {
+            $names[$def->campaign.':'.$def->version] = $def->name;
+        }
+        $sampleScenarios = AdvancedPrice::studioScenarios($sample->data, $names);
+        $bestScenarios = AdvancedPrice::studioScenarios($best->data, $names);
+        $explanation = self::explainPreview(
+            $draftDef,
+            $lines,
+            $sampleScenarios[0],
+            $bestScenarios[0],
+            $used,
+            $row->capacity,
+            $full,
+            isAdvanced: true,
+        );
         $summary = [
             'lines' => $quote->lines,
-            'sample' => AdvancedPrice::studioScenarios($sample->data),
-            'best' => AdvancedPrice::studioScenarios($best->data),
+            'sample' => $sampleScenarios,
+            'best' => $bestScenarios,
             'matches' => count($best->data['applicable']),
             'used' => $used,
+            'explanation' => $explanation,
         ];
         $bytes = json_encode([$draft, $zone, $summary, $best->data['applicable'], $best->data['compatibility']], JSON_THROW_ON_ERROR);
 
         return $summary + ['fingerprint' => hash_hmac('sha256', "offer\0".$bytes, Crypt::getKey())];
+    }
+
+    /**
+     * Authoritative plain-language explanation of why a sample basket did or did not qualify.
+     *
+     * @param  list<array<string,mixed>>  $scopedLines
+     * @param  array<string,mixed>  $sampleScenario
+     * @param  array<string,mixed>  $bestScenario
+     * @return array{qualified:bool,reason:string,best_note:string,is_advanced:bool}
+     */
+    private static function explainPreview(
+        RuleDefinition $rule,
+        array $scopedLines,
+        array $sampleScenario,
+        array $bestScenario,
+        int $used,
+        ?int $capacity,
+        bool $full,
+        bool $isAdvanced,
+    ): array {
+        $saving = (int) ($sampleScenario['discount'] ?? 0) + (int) ($sampleScenario['delivery'] ?? 0);
+        $sampleCampaigns = $sampleScenario['campaigns'] ?? (($sampleScenario['campaign'] ?? null) !== null ? [(int) $sampleScenario['campaign']] : []);
+        $bestCampaigns = $bestScenario['campaigns'] ?? (($bestScenario['campaign'] ?? null) !== null ? [(int) $bestScenario['campaign']] : []);
+        $qualified = $saving > 0 && in_array($rule->campaign, $sampleCampaigns, true);
+
+        $formatTaka = static function (int $poisha): string {
+            $taka = intdiv($poisha, 100);
+            $rem = $poisha % 100;
+
+            return '৳'.number_format($taka).($rem > 0 ? '.'.str_pad((string) $rem, 2, '0', STR_PAD_LEFT) : '');
+        };
+
+        if ($qualified) {
+            $reps = 1;
+            foreach ($sampleScenario['selected'] ?? [] as $sel) {
+                if ((int) ($sel['campaign'] ?? 0) === $rule->campaign) {
+                    $reps = (int) ($sel['repetitions'] ?? 1);
+                    break;
+                }
+            }
+            $reason = match ($rule->type) {
+                'delivery' => 'Qualifies for '.$formatTaka((int) $sampleScenario['delivery']).' off delivery on this sample basket.',
+                'bxgy' => 'Qualifies '.$reps.'× (Buy '.$rule->buyQuantity.' Get '.$rule->getQuantity.'), saving '.$formatTaka($saving).' on merchandise.',
+                'mix_match' => 'Qualifies '.$reps.'× ('.$rule->bundleQuantity.'-piece group), saving '.$formatTaka($saving).' across eligible pieces.',
+                default => 'Qualifies on this sample basket, saving '.$formatTaka($saving).' on merchandise.',
+            };
+        } else {
+            $qualQty = 0;
+            $qualSpend = 0;
+            $rewardQty = 0;
+            $unionQty = 0;
+            foreach (BasketLine::normalizeAll($scopedLines)['lines'] as $bLine) {
+                $isQual = $rule->qualifier->matches($bLine);
+                $isRew = $rule->reward->matches($bLine);
+                if ($isQual) {
+                    $qualQty += $bLine->quantity;
+                    $qualSpend += $bLine->lineTotal;
+                }
+                if ($isRew) {
+                    $rewardQty += $bLine->quantity;
+                }
+                if ($isQual || $isRew) {
+                    $unionQty += $bLine->quantity;
+                }
+            }
+            if ($qualQty === 0) {
+                $reason = 'None of the pieces in this sample basket match this offer’s eligible selection (or they are excluded).';
+            } elseif ($rule->type === 'bxgy' && $rewardQty === 0) {
+                $reason = 'Sample has qualifying pieces, but none match the reward selection for this Buy X Get Y offer.';
+            } elseif ($rule->type === 'bxgy' && ($qualQty < $rule->buyQuantity || $rewardQty < $rule->getQuantity || $unionQty < $rule->buyQuantity + $rule->getQuantity)) {
+                $reason = 'Needs at least '.$rule->buyQuantity.' qualifying and '.$rule->getQuantity.' reward piece(s) in the basket.';
+            } elseif ($rule->type === 'mix_match' && $qualQty < $rule->bundleQuantity) {
+                $reason = 'Needs at least '.$rule->bundleQuantity.' eligible pieces to form one mix-and-match group (currently '.$qualQty.').';
+            } elseif ($rule->quantity > 0 && $qualQty < $rule->quantity) {
+                $reason = 'Needs at least '.$rule->quantity.' eligible pieces (currently '.$qualQty.').';
+            } elseif ($rule->spend > 0 && $qualSpend < $rule->spend) {
+                $reason = 'Needs at least '.$formatTaka($rule->spend).' in eligible pieces (currently '.$formatTaka($qualSpend).').';
+            } else {
+                $reason = 'This sample basket does not earn a saving under the draft conditions.';
+            }
+        }
+
+        if ($full && $capacity !== null) {
+            $bestNote = 'Confirmed order limit reached ('.$used.' of '.$capacity.' used). It will not apply to new orders.';
+        } elseif (! $qualified) {
+            $bestNote = $bestCampaigns === []
+                ? 'No other published offer applies to this sample basket either.'
+                : 'Other published offer(s) apply to this sample basket (customer pays '.$formatTaka((int) $bestScenario['total']).').';
+        } elseif (in_array($rule->campaign, $bestCampaigns, true)) {
+            $bestNote = count($bestCampaigns) > 1
+                ? 'Combines automatically with '.(count($bestCampaigns) - 1).' compatible published offer(s) for the best customer price of '.$formatTaka((int) $bestScenario['total']).'.'
+                : 'Wins the best automatic customer price ('.$formatTaka((int) $bestScenario['total']).') on this sample basket.';
+        } else {
+            $bestNote = 'Another published offer currently beats this draft on this sample basket (customer pays '.$formatTaka((int) $bestScenario['total']).').';
+        }
+
+        return [
+            'qualified' => $qualified,
+            'reason' => $reason,
+            'best_note' => $bestNote,
+            'is_advanced' => $isAdvanced,
+        ];
     }
 
     /** @param array<string,mixed> $input

@@ -26,6 +26,14 @@ const entering = ref(false)
 const editable =
   ['pending', 'confirmed', 'packed'].includes(o.status) &&
   o.payment_state === 'none'
+const reasonLabels: Record<string, string> = {
+  customer_request: 'Customer request',
+  loyalty_goodwill: 'Loyalty or goodwill',
+  price_match: 'Price match',
+  bundle_adjustment: 'Bundle or mix adjustment',
+  service_recovery: 'Service recovery',
+  other: 'Other reason',
+}
 const actions: Record<string, string> = {
   confirm: 'Confirmed',
   pack: 'Packed',
@@ -196,6 +204,48 @@ function copyDelivery() {
           :cancelled="o.status === 'cancelled'"
           :refund="o.balance.refund"
         />
+        <details v-if="o.override" class="overrideInfo">
+          <summary>
+            {{
+              o.override.is_preserved
+                ? 'Preserved historical override'
+                : o.override.mode === 'discretionary'
+                  ? 'Discretionary override'
+                  : 'Alternative campaign override'
+            }}
+            · {{ reasonLabels[o.override.reason_code] || o.override.reason_code }}
+          </summary>
+          <p v-if="o.override.reason_detail">Note: {{ o.override.reason_detail }}</p>
+          <template v-if="o.override.is_preserved">
+            <p v-if="o.override.attestation.recorded_at">
+              Original owner attestation: {{ when(o.override.attestation.recorded_at) }}
+              (revision {{ o.override.provenance?.origin_revision }}, epoch {{ o.override.attestation.epoch }}).
+            </p>
+            <p v-if="o.override.amendment_attestation?.recorded_at">
+              Preserved amendment recorded: {{ when(o.override.amendment_attestation.recorded_at) }}
+              ({{ o.override.amendment_attestation.commercial_terms_changed ? 'commercial change attested' : 'pricing terms unchanged' }},
+              epoch {{ o.override.amendment_attestation.epoch }}).
+            </p>
+            <p v-if="o.override.historical_automatic">
+              {{
+                o.override.historical_automatic.status === 'equivalent'
+                  ? 'Equivalent historical automatic comparison is preserved alongside the sealed original agreement.'
+                  : 'Commercial basis differs from original automatic offers; original sealed comparison is preserved separately.'
+              }}
+            </p>
+          </template>
+          <template v-else-if="o.override.comparison">
+            <p v-for="(row, idx) in o.override.comparison" :key="'det-ov-' + idx">
+              Automatic {{ money(row.automatic.total) }} → Agreed {{ money((row.proposed ?? row.agreed)!.total) }}
+              <span v-if="row.higher_payable"> (+{{ money(row.payable_delta) }} disclosed &amp; agreed)</span>
+              <span v-if="row.removes_delivery_benefit"> · removed {{ money(row.delivery_benefit_lost) }} delivery saving</span>
+            </p>
+            <p v-if="o.override.attestation.recorded_at">
+              Owner attestation recorded {{ when(o.override.attestation.recorded_at) }} (epoch {{ o.override.attestation.epoch }}).
+            </p>
+          </template>
+          <p><small>{{ o.override.attestation_notice }}</small></p>
+        </details>
         <details>
           <summary>Reference &amp; sharing</summary>
           <p class="private">{{ o.reference }}</p>

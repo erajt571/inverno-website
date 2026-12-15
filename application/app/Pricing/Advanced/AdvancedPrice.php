@@ -540,9 +540,10 @@ final readonly class AdvancedPrice implements JsonSerializable
      * Owner-safe Studio display summaries (safe whole-taka integers only; omits exact_benefit_bps and private coupon digest).
      *
      * @param  array<string, mixed>  $data
+     * @param  array<string, string>  $names
      * @return list<array<string, mixed>>
      */
-    public static function studioScenarios(array $data): array
+    public static function studioScenarios(array $data, array $names = []): array
     {
         $out = [];
         foreach ($data['scenarios'] ?? [] as $scenario) {
@@ -555,11 +556,23 @@ final readonly class AdvancedPrice implements JsonSerializable
                 $selected[] = [
                     'campaign' => $sel['campaign'],
                     'version' => $sel['version'],
+                    'name' => $names[$sel['campaign'].':'.$sel['version']] ?? null,
                     'type' => $sel['type'],
                     'scope' => $sel['scope'],
                     'repetitions' => $sel['repetitions'],
                     'discount' => $sel['discount'],
                     'coupon' => $sel['coupon'],
+                ];
+            }
+            $lines = [];
+            foreach ($scenario['lines'] ?? [] as $line) {
+                $lines[] = [
+                    'sku' => $line['sku'],
+                    'edition' => $line['edition'],
+                    'qty' => $line['qty'],
+                    'gross' => $line['gross'],
+                    'discount' => $line['discount'],
+                    'net' => $line['net'],
                 ];
             }
             $campaigns = $scenario['campaigns'] ?? [];
@@ -576,6 +589,7 @@ final readonly class AdvancedPrice implements JsonSerializable
                 'discount' => $scenario['discount'],
                 'net' => $scenario['net'],
                 'total' => $scenario['total'],
+                'lines' => $lines,
                 'units' => [],
             ];
         }

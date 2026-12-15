@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import {
   command,
   dirty,
@@ -7,8 +7,11 @@ import {
   variant,
   money,
   poisha,
+  request,
   when,
   stages,
+  type CaseApprovalPreview,
+  type CasePromotionOption,
   type ServiceCase,
   type Order,
 } from './core'
@@ -32,8 +35,28 @@ const quantity = ref(1)
 const fee = ref('0')
 const exception = ref(false)
 const agree = ref(false)
-const promo = c.source === 'accepted' && !!order.price[0]?.campaign
+
+const isAdvancedReturn = computed(
+  () =>
+    c.source === 'accepted' &&
+    (!!order.balance.delivery?.advanced_promotional || !!c.promotion_options),
+)
+const isPromoOrDiscretionary = computed(
+  () =>
+    c.source === 'accepted' &&
+    (isAdvancedReturn.value ||
+      !!order.price[0]?.campaign ||
+      (order.price[0]?.campaigns?.length ?? 0) > 0 ||
+      (order.price[0]?.discount ?? 0) > 0),
+)
+
 const originalNet = ref(false)
+const treatment = ref<'original_net' | 'retained_basket'>('original_net')
+const preview = ref<CaseApprovalPreview>()
+const previewStale = ref(false)
+const previewLoading = ref(false)
+const previewError = ref('')
+
 const selected = computed(() =>
   order.choices?.find((row) => row.sku === replacement.value),
 )
@@ -49,6 +72,19 @@ const total = computed(() => {
   const n = (selected.value?.price || 0) * quantity.value + delivery
   return Number.isSafeInteger(n) ? n : null
 })
+
+const chosenOption = computed<CasePromotionOption | null>(() => {
+  if (!preview.value) return null
+  if (
+    treatment.value === 'retained_basket' &&
+    preview.value.advanced_promotional &&
+    preview.value.options.retained_basket?.allowed
+  ) {
+    return preview.value.options.retained_basket
+  }
+  return preview.value.options.original_net
+})
+
 const tracking = ref('')
 const exact = ref(false)
 const held = c.line && order.replacementBalances?.[c.line.sku_id]
@@ -59,6 +95,55 @@ const shortage =
 const cancellable =
   ['requested', 'approved'].includes(c.stage) &&
   !c.items.some((i) => i.received || i.lost)
+
+function markPreviewStale() {
+  agree.value = false
+  if (isPromoOrDiscretionary.value) {
+    previewStale.value = true
+  }
+}
+
+async function loadPreview() {
+  const delivery = poisha(fee.value)
+  if (delivery === null || delivery % 100 || total.value === null) return
+  const s = selected.value
+  previewLoading.value = true
+  previewError.value = ''
+  try {
+    const result = await request<CaseApprovalPreview>('preview', {
+      ...command(order, 'case'),
+      case_no: c.number,
+      step: 'approve',
+      payload: {
+        fee: delivery,
+        ...(s ? { sku: s.sku, price: s.price, quantity: quantity.value } : {}),
+      },
+    })
+    preview.value = result
+    previewStale.value = false
+    if (
+      treatment.value === 'retained_basket' &&
+      (!result.advanced_promotional || !result.options.retained_basket?.allowed)
+    ) {
+      treatment.value = 'original_net'
+    }
+    agree.value = false
+  } catch (e) {
+    previewError.value =
+      e instanceof Error && e.message
+        ? e.message
+        : 'Could not load return preview. Tap below to retry.'
+  } finally {
+    previewLoading.value = false
+  }
+}
+
+onMounted(() => {
+  if (c.stage === 'requested' && isPromoOrDiscretionary.value) {
+    loadPreview()
+  }
+})
+
 function act(step: string, payload: object = {}) {
   const question: Record<string, string> = {
     decline: 'Decline after reviewing applicable rights?',
@@ -80,12 +165,29 @@ function act(step: string, payload: object = {}) {
     () => emit('go', '/order/' + order.id + '#cases', 'Case updated.'),
   )
 }
+
 function approve() {
   const s = selected.value
+  if (isPromoOrDiscretionary.value) {
+    if (!preview.value || previewStale.value || !chosenOption.value) {
+      loadPreview()
+      return
+    }
+    const opt = chosenOption.value
+    act('approve', {
+      fee: poisha(fee.value),
+      agreed: agree.value,
+      ...(opt.treatment ? { treatment: opt.treatment } : {}),
+      ...(opt.fingerprint ? { fingerprint: opt.fingerprint } : {}),
+      ...(c.late ? { exception: exception.value } : {}),
+      ...(s ? { sku: s.sku, price: s.price, quantity: quantity.value } : {}),
+    })
+    return
+  }
   act('approve', {
     fee: poisha(fee.value),
     agreed: agree.value,
-    ...(promo && originalNet.value ? { treatment: 'original_net' } : {}),
+    ...(originalNet.value ? { treatment: 'original_net' } : {}),
     ...(c.late ? { exception: exception.value } : {}),
     ...(s ? { sku: s.sku, price: s.price, quantity: quantity.value } : {}),
   })
@@ -107,13 +209,20 @@ function approve() {
           : 'Already excluded from delivery'
       }}
     </p>
-    <p v-for="i in c.items">
+    <p v-for="i in c.items" :key="i.line">
       {{ order.lines[order.balance.delivery!.shipped.indexOf(i.line)].name }} ×
       {{ i.quantity }}
-      <small v-if="i.received || i.lost"
-        >{{ i.received }} received · {{ i.sellable }} sellable ·
-        {{ i.damaged }} unfit · {{ i.lost }} lost</small
-      >
+      <small v-if="i.received || i.lost">
+        {{ i.received }} received · {{ i.sellable }} sellable ·
+        {{ i.damaged }} unfit · {{ i.lost }} lost
+      </small>
+      <small v-if="i.unit_details?.length">
+        <br />
+        <span v-for="(seg, idx) in i.unit_details" :key="idx">
+          {{ idx > 0 ? ' + ' : '' }}{{ seg.qty }} × {{ money(seg.unit_net) }}
+          <span v-if="seg.unit_discount > 0"> (saved {{ money(seg.unit_discount) }})</span>
+        </span>
+      </small>
     </p>
     <details>
       <summary>Request details</summary>
@@ -122,18 +231,32 @@ function approve() {
         {{ when(c.received_at) }}<br />Requested · {{ when(c.requested_at) }}
       </p>
       <p v-if="c.source === 'accepted'">
-        72 hours · {{ when(c.window)
-        }}<span v-if="c.exception"> · Exception approved</span>
+        72 hours · {{ when(c.window) }}
+        <span v-if="c.exception"> · Exception approved</span>
       </p>
-      <p>Original item credit · {{ money(c.credit) }}</p>
+      <p>
+        Return credit · {{ money(c.credit) }}
+        <span v-if="c.treatment">
+          ({{ c.treatment === 'retained_basket' ? 'Safeguarded retained-basket' : 'Original allocated net' }})
+        </span>
+      </p>
+      <p
+        v-if="
+          c.promotion_adjustment?.would_increase_liability &&
+          c.promotion_adjustment.liability_increase_suppressed > 0
+        "
+      >
+        Safeguard applied: suppressed
+        {{ money(c.promotion_adjustment.liability_increase_suppressed) }} liability increase.
+      </p>
       <p v-if="c.shipment" class="private">
         Replacement · {{ c.tracking }} · {{ c.delivery?.state }}
       </p>
-      <p v-for="event in c.history">
+      <p v-for="(event, ei) in c.history" :key="ei">
         {{ when(event.created_at) }} · {{ event.step.replaceAll('_', ' ') }}
-        <span v-if="event.step === 'collection'">{{
-          event.gross === null ? 'Unknown' : money(event.gross)
-        }}</span>
+        <span v-if="event.step === 'collection'">
+          {{ event.gross === null ? 'Unknown' : money(event.gross) }}
+        </span>
       </p>
     </details>
     <template v-if="!closed">
@@ -142,10 +265,8 @@ function approve() {
         reservation by agreement.
       </p>
       <p v-if="c.refund" class="risk">
-        Refund {{ money(c.refund) }} by {{ when(c.deadline!) }}<br /><a
-          href="#payments"
-          >Record completed refund ↗</a
-        >
+        Refund {{ money(c.refund) }} by {{ when(c.deadline!) }}<br />
+        <a href="#payments">Record completed refund ↗</a>
       </p>
       <p v-if="c.line && !c.released">
         Replacement · {{ c.line.name }} · {{ variant(c.line) }} ×
@@ -153,69 +274,206 @@ function approve() {
         {{ money(c.fee) }} delivery
       </p>
       <p v-if="c.due">Still due · {{ money(c.due) }}</p>
+
       <form v-if="c.stage === 'requested'" @submit.prevent="approve">
-        <label v-if="c.late" class="risk"
-          ><input type="checkbox" required v-model="exception" /> Outside 72
-          hours. I checked applicable rights and approve this exception.</label
-        >
-        <label
-          >Replacement<select v-model="replacement" @change="agree = false">
+        <label v-if="c.late" class="risk">
+          <input type="checkbox" required v-model="exception" />
+          Outside 72 hours. I checked applicable rights and approve this exception.
+        </label>
+        <label>
+          Replacement
+          <select v-model="replacement" @change="markPreviewStale">
             <option :value="0">No replacement</option>
             <option
               v-for="s in order.choices"
+              :key="s.sku"
               :value="s.sku"
               :disabled="!s.balance?.available"
             >
               {{ s.name }} · {{ variant(s) }} · {{ money(s.price) }} ·
               {{ s.balance?.available || 0 }} available
             </option>
-          </select></label
-        >
-        <label v-if="replacement"
-          >Replacement quantity<input
+          </select>
+        </label>
+        <label v-if="replacement">
+          Replacement quantity
+          <input
             type="number"
             inputmode="numeric"
             min="1"
             :max="selected?.balance?.available"
             v-model.number="quantity"
             required
-            @input="agree = false"
-        /></label>
-        <p v-if="free">Inverno covers delivery.</p>
-        <label v-else
-          >Agreed additional delivery in taka
+            @input="markPreviewStale"
+          />
+        </label>
+        <p v-if="free">Inverno covers delivery for wrong or defective items.</p>
+        <label v-else>
+          Agreed additional delivery in taka
           <input
             v-model="fee"
             required
             inputmode="numeric"
-            @input="agree = false"
+            @input="markPreviewStale"
           />
-          <small>{{
-            c.source === 'accepted'
-              ? 'Customer pays agreed delivery where lawful.'
-              : 'Only recover a lawful charge by agreement.'
-          }}</small>
+          <small>
+            {{
+              c.source === 'accepted'
+                ? 'Customer pays agreed delivery where lawful.'
+                : 'Only recover a lawful charge by agreement.'
+            }}
+          </small>
         </label>
-        <p v-if="total !== null">
-          Credit {{ money(c.credit) }} · New charges {{ money(total) }}<br />
-          <strong
-            >{{ total > c.credit ? 'Additional charge' : 'Reduction' }} ·
-            {{ money(Math.abs(total - c.credit)) }}</strong
+
+        <!-- Authoritative D4 Promotional Return Preview & Treatment Picker -->
+        <template v-if="isPromoOrDiscretionary">
+          <p v-if="previewLoading">Calculating authoritative return options…</p>
+          <p v-if="previewError" class="risk">{{ previewError }}</p>
+          <button
+            v-if="!preview || previewStale || previewError"
+            type="button"
+            class="full"
+            :disabled="total === null || previewLoading"
+            @click="loadPreview"
           >
-        </p>
-        <label v-if="promo">
-          <input type="checkbox" required v-model="originalNet" />
-          I checked the customer’s rights and approve the original discounted credit of {{ money(c.credit) }}. Keep the saving on other pieces.
+            {{ preview ? 'Update return preview' : 'Load authoritative return preview' }}
+          </button>
+
+          <div v-if="preview && !previewStale" class="promoBox">
+            <strong>Return credit treatment</strong>
+            <p v-if="free" class="notice">
+              Merchant-fault protection: wrong or defective returns always keep original allocated net credit.
+            </p>
+            <p v-else-if="!preview.advanced_promotional">
+              Unconditional discretionary or legacy discount: uses original allocated net credit only. Retained-basket recalculation does not apply.
+            </p>
+
+            <div class="treatList">
+              <label class="treatChoice">
+                <input
+                  type="radio"
+                  :name="'treat-' + c.number"
+                  value="original_net"
+                  v-model="treatment"
+                  @change="agree = false"
+                />
+                <span>
+                  <strong>Original allocated net (default)</strong>
+                  <em>
+                    Return credit {{ money(preview.options.original_net.credit) }} ·
+                    Remaining merchandise liability {{ money(preview.options.original_net.remaining_merchandise_liability) }}
+                  </em>
+                  <em>
+                    Projected order total {{ money(preview.options.original_net.projected_total) }}
+                    <span v-if="preview.options.original_net.projected_refund > 0">
+                      · Refund due {{ money(preview.options.original_net.projected_refund) }}
+                    </span>
+                    <span v-else-if="preview.options.original_net.projected_due > 0">
+                      · Remaining due {{ money(preview.options.original_net.projected_due) }}
+                    </span>
+                  </em>
+                </span>
+              </label>
+
+              <label
+                v-if="preview.advanced_promotional && preview.options.retained_basket"
+                class="treatChoice"
+                :class="{ blocked: !preview.options.retained_basket.allowed }"
+              >
+                <input
+                  type="radio"
+                  :name="'treat-' + c.number"
+                  value="retained_basket"
+                  v-model="treatment"
+                  :disabled="!preview.options.retained_basket.allowed"
+                  @change="agree = false"
+                />
+                <span>
+                  <strong>Safeguarded retained-basket</strong>
+                  <em v-if="!preview.options.retained_basket.allowed" class="risk">
+                    Not available: {{ preview.options.retained_basket.blocked_reason }}
+                  </em>
+                  <template v-else>
+                    <em>
+                      Return credit {{ money(preview.options.retained_basket.credit) }} ·
+                      Remaining merchandise liability {{ money(preview.options.retained_basket.remaining_merchandise_liability) }}
+                    </em>
+                    <em>
+                      Projected order total {{ money(preview.options.retained_basket.projected_total) }}
+                      <span v-if="preview.options.retained_basket.projected_refund > 0">
+                        · Refund due {{ money(preview.options.retained_basket.projected_refund) }}
+                      </span>
+                      <span v-else-if="preview.options.retained_basket.projected_due > 0">
+                        · Remaining due {{ money(preview.options.retained_basket.projected_due) }}
+                      </span>
+                    </em>
+                    <em
+                      v-if="
+                        preview.options.retained_basket.would_increase_liability &&
+                        preview.options.retained_basket.liability_increase_suppressed > 0
+                      "
+                      class="risk"
+                    >
+                      Safeguard caps liability: {{ money(preview.options.retained_basket.liability_increase_suppressed) }} potential increase suppressed.
+                    </em>
+                  </template>
+                </span>
+              </label>
+            </div>
+
+            <div v-if="chosenOption" class="summaryRows">
+              <div class="split">
+                Return credit <span>−{{ money(chosenOption.credit) }}</span>
+              </div>
+              <div v-if="chosenOption.replacement_charge > 0" class="split">
+                Replacement &amp; delivery (separate)
+                <span>+{{ money(chosenOption.replacement_charge) }}</span>
+              </div>
+              <div class="split total">
+                Projected customer liability
+                <span>{{ money(chosenOption.projected_total) }}</span>
+              </div>
+              <p>
+                Verified receipts so far: {{ money(preview.paid_net) }}
+                <span v-if="chosenOption.projected_refund > 0">
+                  · Refund due after approval: <strong>{{ money(chosenOption.projected_refund) }}</strong>
+                </span>
+                <span v-else-if="chosenOption.projected_due > 0">
+                  · Balance due after approval: <strong>{{ money(chosenOption.projected_due) }}</strong>
+                </span>
+              </p>
+              <p class="hint">Actual refunds and courier receipts are recorded separately in Payments.</p>
+            </div>
+          </div>
+        </template>
+
+        <template v-else>
+          <p v-if="total !== null">
+            Credit {{ money(c.credit) }} · New charges {{ money(total) }}<br />
+            <strong>
+              {{ total > c.credit ? 'Additional charge' : 'Reduction' }} ·
+              {{ money(Math.abs(total - c.credit)) }}
+            </strong>
+          </p>
+        </template>
+
+        <label>
+          <input type="checkbox" required v-model="agree" />
+          I checked the customer’s rights, and the customer agreed to these return terms and charges.
         </label>
-        <label
-          ><input type="checkbox" required v-model="agree" /> Customer agreed to
-          the terms and charges.</label
+        <button
+          class="primary full"
+          :disabled="
+            total === null ||
+            (isPromoOrDiscretionary && (!preview || previewStale || !chosenOption?.allowed)) ||
+            !agree
+          "
         >
-        <button class="primary full" :disabled="total === null">
           {{ replacement ? 'Approve & reserve' : 'Approve return' }}
         </button>
         <button type="button" @click="act('decline')">Decline</button>
       </form>
+
       <template v-if="c.stage === 'approved'">
         <Inspection
           v-if="!c.inspected"
@@ -352,5 +610,57 @@ button {
 select {
   max-width: 100%;
   text-overflow: ellipsis;
+}
+.promoBox {
+  background: #f8f7f1;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  margin: 12px 0;
+}
+.treatList {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0;
+}
+.treatChoice {
+  display: flex !important;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid #dddcd3;
+  border-radius: 8px;
+  cursor: pointer;
+  min-height: 44px;
+  margin: 0 !important;
+}
+.treatChoice:has(input[type='radio']:checked) {
+  background: #eff1eb;
+  border-color: #414b36;
+}
+.treatChoice.blocked {
+  opacity: 0.72;
+  cursor: not-allowed;
+}
+.treatChoice input[type='radio'] {
+  width: 1.15rem;
+  height: 1.15rem;
+  min-height: 0;
+  margin-top: 2px;
+  flex-shrink: 0;
+  accent-color: #414b36;
+}
+.summaryRows {
+  border-top: 1px solid var(--line);
+  margin-top: 10px;
+  padding-top: 8px;
+}
+.summaryRows .split > :last-child {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.hint {
+  font-size: 13px;
+  color: #596252;
 }
 </style>

@@ -34,14 +34,23 @@ final class StudioRead
 
         return match ($input['screen'] ?? null) {
             'home' => $this->home(),
-            'offers' => ['offers' => Offers::listing(), 'choices' => $this->stock(sale: true)],
+            'offers' => [
+                'offers' => Offers::listing(),
+                'choices' => $this->stock(sale: true),
+                'advanced' => Offers::advancedEnabled(),
+                'compatibility' => Offers::advancedEnabled() ? Offers::compatibilityListing() : null,
+            ],
             'orders' => $this->orders($input),
             'payments' => $this->refunds($input['page'] ?? 1),
             'settlements' => ['redx' => SettlementQueue::page()],
             'cases' => $this->cases($input['page'] ?? 1),
             'deliveries' => $this->deliveries($input['page'] ?? 1),
             'order' => $this->order($id),
-            'edit' => ['order' => $id ? $this->order($id)['order'] : null, 'choices' => $this->stock(sale: true)],
+            'edit' => [
+                'order' => $id ? $this->order($id)['order'] : null,
+                'choices' => $this->stock(sale: true),
+                'overrides_enabled' => Offers::overrideEnabled(),
+            ],
             'stock' => ['stock' => $this->stock()],
             'item' => $this->item($id),
             default => abort(422),
@@ -178,7 +187,7 @@ final class StudioRead
         $order = DB::table('orders as o')->select(['id', 'reference', 'revision', 'version', 'source', 'status', 'created_at', 'payment_state'])->selectRaw(self::DUPLICATE)->find($id) ?? abort(404);
         $r = DB::table('order_revisions')->where('order_id', $id)->where('revision', $order->revision)->firstOrFail();
         $order->contact = json_decode(Crypt::decryptString($r->contact), true, flags: JSON_THROW_ON_ERROR);
-        $order->terms = array_intersect_key((array) $r, array_flip(['terms', 'zone', 'subtotal', 'delivery_agreed', 'fee_min', 'fee_max', 'total_min', 'total_max']));
+        $order->terms = array_intersect_key((array) $r, array_flip(['terms', 'zone', 'subtotal', 'delivery_agreed', 'fee_min', 'fee_max', 'total_min', 'total_max', 'pricing_version']));
         $order->price = Agreement::display($r, studio: true);
         $order->override = Agreement::overrideSummary($r);
         $order->lines = Snapshot::lines($r->id);

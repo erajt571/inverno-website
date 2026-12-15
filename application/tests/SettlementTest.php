@@ -9,10 +9,13 @@ use App\Finance\RedxBook;
 use App\Finance\Settlement;
 use App\Finance\SettlementQueue;
 use App\Orders\Lifecycle;
+use App\Orders\StudioRead;
 use App\Orders\Zone;
 use Carbon\CarbonImmutable;
 use DomainException;
 use Illuminate\Database\QueryException;
+use Illuminate\Encryption\Encrypter;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 
 final class SettlementTest extends OrderTestCase
@@ -149,6 +152,24 @@ final class SettlementTest extends OrderTestCase
         self::assertSame(100000, $batch['history'][0]['net']);
         self::assertSame(97000, $batch['applied']);
         self::assertSame('verified', $batch['status']);
+    }
+
+    public function test_home_count_uses_no_private_reference_even_with_a_separate_browser_key(): void
+    {
+        $input = ['net' => 100, 'proof' => 'HOME-'.bin2hex(random_bytes(4))];
+        $id = $this->settle($input);
+        $this->settle(['id' => $id, 'net' => 100]);
+        $this->denied(409, fn () => $this->settle($input));
+        $expected = SettlementQueue::page(true)['urgent'];
+        $original = Crypt::getFacadeRoot();
+        try {
+            Crypt::swap(new Encrypter(random_bytes(32), 'aes-256-cbc'));
+            $home = (new StudioRead)->page(['screen' => 'home']);
+            self::assertSame($expected, $home['settlements']);
+            self::assertStringNotContainsString($input['proof'], json_encode($home, JSON_THROW_ON_ERROR));
+        } finally {
+            Crypt::swap($original);
+        }
     }
 
     public function test_owner_http_lost_response_conflict_encryption_and_epoch(): void

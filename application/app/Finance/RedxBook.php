@@ -36,9 +36,11 @@ final class RedxBook
     /** @var array<string,int> */
     private array $references = [];
 
+    private function __construct(private readonly bool $forWrite) {}
+
     public static function read(bool $lock = false): self
     {
-        $book = new self;
+        $book = new self($lock);
         $query = DB::table('redx_entries')->orderBy('seq');
         foreach (($lock ? $query->lockForUpdate() : $query)->get() as $row) {
             abort_unless(++$book->version === $row->seq, 409, 'Review settlement');
@@ -51,7 +53,7 @@ final class RedxBook
     /** @param array<string,mixed> $data */
     public function append(string $op, int $epoch, string $kind, ?int $prior, array $data): int
     {
-        abort_unless(DB::transactionLevel() === 1, 409);
+        abort_unless($this->forWrite && DB::transactionLevel() === 1, 409);
         $this->version++;
         $this->apply($kind, $prior, $data);
         DB::table('redx_entries')->insert(['seq' => $this->version, 'operation_id' => $op, 'epoch' => $epoch,
@@ -99,7 +101,9 @@ final class RedxBook
         $old = $kind === 'cost' ? ($this->costs[$id] ?? null) : ($this->batches[$id] ?? null);
         abort_unless(($old['seq'] ?? null) === $prior && ($old || $id === $this->version), 409, 'Review settlement');
         $data['seq'] = $this->version;
-        if ($data['proof'] !== null) {
+        // Build the private duplicate index only inside a locked write.
+        // Home needs counts alone and must never decrypt bank references.
+        if ($this->forWrite && $data['proof'] !== null) {
             $ref = $kind.':'.mb_strtolower(Crypt::decryptString($data['proof']));
             abort_unless(($this->references[$ref] ?? $id) === $id, 409, 'Duplicate reference');
             $this->references[$ref] = $id;

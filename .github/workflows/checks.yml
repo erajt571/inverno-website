@@ -32,6 +32,7 @@ jobs:
       - name: Verify storefront regression guard in Chrome
         env:
           BROWSER_CHANNEL: chrome
-        run: "$RUNNER_TEMP/node" application/tests/storefrontGuard.mjs
+        run: |
+          "$RUNNER_TEMP/node" application/tests/storefrontGuard.mjs
       - if: always()
         run: docker compose down -v

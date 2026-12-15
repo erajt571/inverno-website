@@ -6,6 +6,7 @@ namespace App\Finance;
 
 use App\Pricing\Advanced\AdvancedPrice;
 use App\Pricing\Advanced\OverridePrice;
+use App\Pricing\Advanced\PreservedOverridePrice;
 use App\Pricing\Agreement;
 use App\Pricing\NetPrice;
 use App\Pricing\RetainedPricing;
@@ -87,7 +88,7 @@ final class Delivery
         $this->parcel = DB::table('parcels')->where('order_id', $id)->sole();
         $revision = DB::table('order_revisions')->where('order_id', $id)->where('revision', $this->parcel->revision)
             ->sole(['id', 'fee_max', 'pricing_version', 'pricing']);
-        abort_unless(in_array($revision->pricing_version, ['bdt-whole-v1', NetPrice::VERSION, AdvancedPrice::VERSION, OverridePrice::VERSION], true), 409, 'Payment review required');
+        abort_unless(in_array($revision->pricing_version, ['bdt-whole-v1', NetPrice::VERSION, AdvancedPrice::VERSION, OverridePrice::VERSION, PreservedOverridePrice::VERSION], true), 409, 'Payment review required');
         $this->originalFee = $this->delivery = $revision->fee_max;
         $this->shipped = DB::table('order_lines')->where('revision_id', $revision->id)->orderBy('id')
             ->get(['id', 'quantity', 'unit_price', 'line_total', 'sku_id', 'edition_id'])->keyBy('id')->all();
@@ -99,11 +100,11 @@ final class Delivery
             foreach ($this->shipped as $line) {
                 $this->units[$line->id] = $runs[$line->sku_id][$line->edition_id] ?? abort(409, 'Check unit history');
             }
-        } elseif (in_array($revision->pricing_version, [AdvancedPrice::VERSION, OverridePrice::VERSION], true)) {
+        } elseif (in_array($revision->pricing_version, [AdvancedPrice::VERSION, OverridePrice::VERSION, PreservedOverridePrice::VERSION], true)) {
             $scenario = Agreement::data($revision)['scenarios'][0] ?? null;
             $hasAllocatedDiscount = is_array($scenario)
                 && (($scenario['campaigns'] ?? []) !== []
-                    || ($revision->pricing_version === OverridePrice::VERSION && ($scenario['discount'] ?? 0) > 0));
+                    || (in_array($revision->pricing_version, [OverridePrice::VERSION, PreservedOverridePrice::VERSION], true) && ($scenario['discount'] ?? 0) > 0));
             if ($hasAllocatedDiscount) {
                 $this->advancedPricing = true;
                 $runs = [];

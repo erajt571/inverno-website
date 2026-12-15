@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace App\Pricing;
 
 use App\Orders\Channel;
+use App\Orders\Snapshot;
 use App\Pricing\Advanced\AdvancedEvaluator;
 use App\Pricing\Advanced\AdvancedPrice;
 use App\Pricing\Advanced\BasketLine;
 use App\Pricing\Advanced\Compatibility;
 use App\Pricing\Advanced\OverridePrice;
 use App\Pricing\Advanced\OverrideRequest;
+use App\Pricing\Advanced\PreservedOverridePrice;
 use App\Pricing\Advanced\PricingException;
 use App\Pricing\Advanced\RuleDefinition;
 use App\Pricing\Advanced\Workload;
@@ -45,6 +47,9 @@ final class Agreement
     public static function display(object $r, bool $studio = false): array
     {
         $data = self::data($r);
+        if (($r->pricing_version ?? null) === PreservedOverridePrice::VERSION) {
+            return $studio ? PreservedOverridePrice::studioScenarios($data) : PreservedOverridePrice::customerScenarios($data);
+        }
         if (($r->pricing_version ?? null) === OverridePrice::VERSION) {
             return $studio ? OverridePrice::studioScenarios($data) : OverridePrice::customerScenarios($data);
         }
@@ -56,8 +61,11 @@ final class Agreement
     }
 
     /** @return NetPrice|list<array<string,mixed>> */
-    public static function displayPrice(NetPrice|AdvancedPrice|OverridePrice $price, bool $studio = false): NetPrice|array
+    public static function displayPrice(NetPrice|AdvancedPrice|OverridePrice|PreservedOverridePrice $price, bool $studio = false): NetPrice|array
     {
+        if ($price instanceof PreservedOverridePrice) {
+            return $studio ? PreservedOverridePrice::studioScenarios($price->data) : PreservedOverridePrice::customerScenarios($price->data);
+        }
         if ($price instanceof OverridePrice) {
             return $studio ? OverridePrice::studioScenarios($price->data) : OverridePrice::customerScenarios($price->data);
         }
@@ -69,18 +77,21 @@ final class Agreement
     }
 
     /**
-     * Owner-only Studio presentation summary for a sealed bdt-net-v4 revision (null for automatic revisions).
+     * Owner-only Studio presentation summary for a sealed bdt-net-v4 or bdt-net-v5 revision (null for automatic revisions).
      * Never expose this projection on customer-facing endpoints.
      *
      * @return ?array<string,mixed>
      */
     public static function overrideSummary(object $r): ?array
     {
-        if (($r->pricing_version ?? null) !== OverridePrice::VERSION) {
-            return null;
+        if (($r->pricing_version ?? null) === PreservedOverridePrice::VERSION) {
+            return PreservedOverridePrice::studioSummary(self::data($r));
+        }
+        if (($r->pricing_version ?? null) === OverridePrice::VERSION) {
+            return OverridePrice::studioSummary(self::data($r));
         }
 
-        return OverridePrice::studioSummary(self::data($r));
+        return null;
     }
 
     /**
@@ -139,7 +150,7 @@ final class Agreement
         if ($data === []) {
             return [];
         }
-        if (in_array($r->pricing_version ?? null, [AdvancedPrice::VERSION, OverridePrice::VERSION], true)) {
+        if (in_array($r->pricing_version ?? null, [AdvancedPrice::VERSION, OverridePrice::VERSION, PreservedOverridePrice::VERSION], true)) {
             if ($scenario !== null) {
                 return array_map('intval', $data['scenarios'][$scenario]['campaigns'] ?? []);
             }
@@ -172,9 +183,9 @@ final class Agreement
     }
 
     /** @return list<int> */
-    public static function priceCampaigns(NetPrice|AdvancedPrice|OverridePrice $price, int $scenario = 0): array
+    public static function priceCampaigns(NetPrice|AdvancedPrice|OverridePrice|PreservedOverridePrice $price, int $scenario = 0): array
     {
-        if ($price instanceof AdvancedPrice || $price instanceof OverridePrice) {
+        if ($price instanceof AdvancedPrice || $price instanceof OverridePrice || $price instanceof PreservedOverridePrice) {
             return $price->selectedCampaigns($scenario);
         }
         $cid = $price->data['scenarios'][$scenario]['campaign'] ?? null;
@@ -289,6 +300,9 @@ final class Agreement
      * @return array<string,mixed> */
     public static function replay(object $r, array $lines, ?string $orderSource = null): array
     {
+        if (($r->pricing_version ?? null) === PreservedOverridePrice::VERSION) {
+            return self::replayPreservedOverride($r, $lines, $orderSource);
+        }
         if (($r->pricing_version ?? null) === OverridePrice::VERSION) {
             return self::replayOverride($r, $lines, $orderSource);
         }
@@ -418,6 +432,7 @@ final class Agreement
                 $storedReq,
                 $attestation['actor'],
                 $attestation['epoch'],
+                allowHistoricalMultiCampaign: true,
             )->withRecordedAt($attestation['recorded_at']);
         } catch (PricingException) {
             abort(409, 'Check pricing seal');
@@ -449,11 +464,180 @@ final class Agreement
         ];
     }
 
+    /** @param list<array<string,mixed>> $lines
+     * @return array<string,mixed> */
+    private static function replayPreservedOverride(object $r, array $lines, ?string $orderSource): array
+    {
+        $source = $orderSource;
+        if ($source === null && isset($r->order_id)) {
+            $source = DB::table('orders')->where('id', $r->order_id)->value('source');
+        }
+        abort_unless($source === 'instagram' && isset($r->order_id, $r->revision) && (int) $r->revision > 1, 409, 'Check pricing seal');
+
+        $data = self::data($r);
+        $scoped = self::scope($lines);
+        try {
+            $basketLines = BasketLine::normalizeAll($scoped)['lines'];
+            PreservedOverridePrice::verify($data, $basketLines, requireRecordedAt: true);
+            $storedReq = OverrideRequest::fromStoredData($data['override'], $data['provenance']['origin_attestation']);
+        } catch (PricingException) {
+            abort(409, 'Check pricing seal');
+        }
+
+        $prov = $data['provenance'];
+        $amendAtt = $prov['amendment_attestation'];
+        abort_unless(
+            isset($r->agreed_at) && $amendAtt['recorded_at'] === $r->agreed_at,
+            409,
+            'Check pricing seal',
+        );
+        if (isset($r->operation_id)) {
+            abort_unless(
+                DB::table('operations')->where('id', $r->operation_id)->where('action', 'order.change')->exists(),
+                409,
+                'Check pricing seal',
+            );
+        }
+
+        $priorRevisionNo = (int) $r->revision - 1;
+        $originRevisionNo = (int) $prov['origin_revision'];
+        abort_unless($prov['prior_revision'] === $priorRevisionNo && $originRevisionNo >= 1 && $originRevisionNo <= $priorRevisionNo, 409, 'Check pricing seal');
+
+        $priorRev = DB::table('order_revisions')->where('order_id', $r->order_id)->where('revision', $priorRevisionNo)->first();
+        $originRev = $originRevisionNo === $priorRevisionNo
+            ? $priorRev
+            : DB::table('order_revisions')->where('order_id', $r->order_id)->where('revision', $originRevisionNo)->first();
+        abort_unless($priorRev !== null && $originRev !== null
+            && in_array($priorRev->pricing_version, [OverridePrice::VERSION, PreservedOverridePrice::VERSION], true)
+            && $originRev->pricing_version === OverridePrice::VERSION
+            && is_string($priorRev->pricing) && is_string($originRev->pricing)
+            && hash_equals(hash('sha256', $priorRev->pricing), $prov['prior_seal'])
+            && hash_equals(hash('sha256', $originRev->pricing), $prov['origin_seal']), 409, 'Check pricing seal');
+
+        $priorData = self::data($priorRev);
+        $originData = self::data($originRev);
+        if ($priorRev->pricing_version === OverridePrice::VERSION) {
+            abort_unless($originRevisionNo === $priorRevisionNo, 409, 'Check pricing seal');
+        } else {
+            abort_unless(
+                ($priorData['provenance']['origin_revision'] ?? null) === $originRevisionNo
+                && is_string($priorData['provenance']['origin_seal'] ?? null)
+                && hash_equals($priorData['provenance']['origin_seal'], $prov['origin_seal']),
+                409,
+                'Check pricing seal',
+            );
+        }
+
+        $originLines = Snapshot::lines($originRev->id);
+        $priorLines = Snapshot::lines($priorRev->id);
+        $originFees = array_column($originData['scenarios'], 'gross_fee');
+        $priorFees = array_column($priorData['scenarios'], 'gross_fee');
+        $newFees = array_column($data['scenarios'], 'gross_fee');
+        abort_unless(array_diff($newFees, $priorFees) === [], 409, 'Check pricing seal');
+
+        $sameAsOriginBasket = self::sameBasketLines($originLines, $lines);
+        $expectedKind = $sameAsOriginBasket
+            ? PreservedOverridePrice::KIND_PRESERVED_OVERRIDE
+            : PreservedOverridePrice::KIND_PRESERVED_OVERRIDE_WINNERS;
+        abort_unless($prov['kind'] === $expectedKind, 409, 'Check pricing seal');
+
+        $expectedTermsChanged = ! (self::sameBasketLines($priorLines, $lines)
+            && $newFees === $priorFees
+            && ((bool) $priorRev->delivery_agreed) === ((bool) $r->delivery_agreed));
+        abort_unless($amendAtt['commercial_terms_changed'] === $expectedTermsChanged, 409, 'Check pricing seal');
+
+        [$originDefs, $originCompat, $originCompatVersion] = self::advancedRulesAndCompatibility($originData, allowNullCompatForOverride: true);
+        if ($sameAsOriginBasket) {
+            $preservedRules = $originDefs;
+            $preservedCompat = $originCompat;
+        } else {
+            abort_if($storedReq->isDiscretionary(), 409, 'Check pricing seal');
+            $originBasket = BasketLine::normalizeAll(self::scope($originLines))['lines'];
+            $winnerIds = $storedReq->campaigns;
+            $preservedRules = [];
+            foreach ($originDefs as $def) {
+                if (! in_array($def->campaign, $winnerIds, true)) {
+                    continue;
+                }
+                abort_if(self::ruleTouched($def, $originBasket, $basketLines, $originFees, $newFees), 409, 'Check pricing seal');
+                $preservedRules[] = $def;
+            }
+            abort_unless(count($preservedRules) === count($winnerIds), 409, 'Check pricing seal');
+            $retainedSet = array_fill_keys($winnerIds, true);
+            $retainedPairs = array_values(array_filter(
+                $originData['compatibility']['pairs'],
+                static fn (array $p): bool => isset($retainedSet[$p[0]], $retainedSet[$p[1]]),
+            ));
+            try {
+                $preservedCompat = $retainedPairs === []
+                    ? Compatibility::none($preservedRules)
+                    : Compatibility::fromPairs($retainedPairs, $preservedRules);
+            } catch (PricingException) {
+                abort(409, 'Check pricing seal');
+            }
+        }
+
+        try {
+            $replayed = AdvancedEvaluator::evaluatePreservedOverride(
+                rawLines: $scoped,
+                fees: $newFees,
+                preservedRules: $preservedRules,
+                preservedCompatibility: $preservedCompat,
+                compatibilityVersion: $originCompatVersion,
+                couponDigest: $originData['coupon'] ?? null,
+                storedOverride: $storedReq,
+                provenanceKind: $expectedKind,
+                originRevision: $originRevisionNo,
+                originSeal: $prov['origin_seal'],
+                originData: $originData,
+                originApplicableDefs: $originDefs,
+                originCompatibility: $originCompat,
+                priorRevision: $priorRevisionNo,
+                priorSeal: $prov['prior_seal'],
+                priorData: $priorData,
+                priorDeliveryAgreed: (bool) $priorRev->delivery_agreed,
+                priorTotalMin: (int) $priorRev->total_min,
+                priorTotalMax: (int) $priorRev->total_max,
+                commercialTermsChanged: $expectedTermsChanged,
+                actor: $amendAtt['actor'],
+                epoch: $amendAtt['epoch'],
+            )->withRecordedAt($amendAtt['recorded_at']);
+        } catch (PricingException) {
+            abort(409, 'Check pricing seal');
+        }
+
+        abort_unless($replayed->encode() === $r->pricing && count($replayed->fees()) === ($r->delivery_agreed ? 1 : 2), 409, 'Check pricing seal');
+        foreach ($replayed->totals() as $key => $value) {
+            abort_unless($value === $r->$key, 409, 'Check pricing totals');
+        }
+
+        $ids = [];
+        foreach ($lines as $line) {
+            $ids[$line['sku_id']][$line['edition_id']] = $line['id'];
+        }
+        $net = [];
+        foreach ($data['scenarios'] as $scenario) {
+            $parts = [];
+            foreach ($scenario['lines'] as $line) {
+                $parts[$ids[$line['sku']][$line['edition']]] = AdvancedPrice::sliceLine($line, 0, $line['qty']);
+            }
+            $net[] = ['lines' => $parts, 'delivery' => $scenario['fee']];
+        }
+
+        return [
+            'version' => 5,
+            'seal' => hash('sha256', $r->pricing),
+            'selection_mode' => $data['selection_mode'],
+            'provenance_kind' => $data['provenance']['kind'],
+            'scenarios' => $net,
+        ];
+    }
+
     /** @param list<array<string,mixed>> $old
      * @param list<array<string,mixed>> $lines
      * @param list<int> $fees
      * @param array<string,mixed> $input */
-    public static function amend(object $order, object $r, array $old, array $lines, array $fees, array $input, ?Channel $channel = null): NetPrice|AdvancedPrice|OverridePrice
+    public static function amend(object $order, object $r, array $old, array $lines, array $fees, array $input, ?Channel $channel = null): NetPrice|AdvancedPrice|OverridePrice|PreservedOverridePrice
     {
         return self::amendWithBasis($order, $r, $old, $lines, $fees, $input, $channel)['price'];
     }
@@ -468,7 +652,7 @@ final class Agreement
      * @param  list<int>  $fees
      * @param  array<string,mixed>  $input
      * @return array{
-     *     price: NetPrice|AdvancedPrice|OverridePrice,
+     *     price: NetPrice|AdvancedPrice|OverridePrice|PreservedOverridePrice,
      *     basis: array{
      *         mode: string,
      *         explicit_reprice_available: bool,
@@ -519,7 +703,7 @@ final class Agreement
             ];
         }
 
-        if (($r->pricing_version ?? null) === OverridePrice::VERSION) {
+        if (in_array($r->pricing_version ?? null, [OverridePrice::VERSION, PreservedOverridePrice::VERSION], true)) {
             return self::amendOverride($order, $r, $old, $lines, $fees, $input, $channel);
         }
 
@@ -764,25 +948,22 @@ final class Agreement
     }
 
     /**
-     * Material amendment handler for existing bdt-net-v4 override revisions when no new explicit
-     * override payload was submitted.
+     * Material amendment handler for existing bdt-net-v4 / bdt-net-v5 override revisions when no new
+     * explicit override payload was submitted.
      *
-     * - Preserves unaffected sealed discretionary or alternative overrides across contact updates
-     *   and unknown-zone resolution without silent expiry/pause repricing.
-     * - For alternative overrides, adding unrelated lines preserves untouched selected alternative
-     *   allocations while pricing newly added lines at gross (`mode = 'preserved_override_winners'`,
-     *   `explicit_reprice_available = true`).
-     * - For discretionary overrides, ANY basket change or zone change outside the sealed fee set
-     *   fails closed (never silently propagates a discretionary discount onto newly added items).
-     * - Affected commercial changes fail closed unless explicit `reprice = true` (returning to
-     *   automatic pricing) or a new explicit `override` with renewed agreement is submitted.
+     * Emits canonical bdt-net-v5 (PreservedOverridePrice, R1) preserving:
+     * - Original immutable automatic comparison, full applicable set, and origin override attestation.
+     * - Actual prior revision vs proposed payable comparison.
+     * - Truthful historical full-offer equivalence comparison (only when basis is unchanged; never
+     *   regenerating a fake automatic quote from a winner-restricted subset).
+     * - Distinct amendment attestation tracking whether commercial terms changed and current owner epoch.
      *
      * @param  list<array<string,mixed>>  $old
      * @param  list<array<string,mixed>>  $lines
      * @param  list<int>  $fees
      * @param  array<string,mixed>  $input
      * @return array{
-     *     price: NetPrice|AdvancedPrice|OverridePrice,
+     *     price: NetPrice|AdvancedPrice|PreservedOverridePrice,
      *     basis: array{
      *         mode: string,
      *         explicit_reprice_available: bool,
@@ -806,7 +987,7 @@ final class Agreement
         $reprice = $input['reprice'] ?? false;
         abort_unless(is_bool($reprice), 422);
 
-        $sameItemsAndFees = $old === $lines && array_diff($fees, $oldFees) === [];
+        $sameItemsAndFees = self::sameBasketLines($old, $lines) && array_diff($fees, $oldFees) === [];
         if ($reprice) {
             $capacityExhausted = $order->status === 'pending' && $r->delivery_agreed
                 && $selected0 !== [] && Offers::anyFull($selected0);
@@ -827,32 +1008,71 @@ final class Agreement
             abort(409, 'Coupon change affects override terms. Agree a new override or automatic pricing.');
         }
 
-        [$applicableDefs, $applicableCompat, $compatVersion, $applicableMap] = self::advancedRulesAndCompatibility($data, allowNullCompatForOverride: true);
+        $priorRevisionNo = (int) $r->revision;
+        $priorSeal = hash('sha256', (string) $r->pricing);
+        if (($r->pricing_version ?? null) === OverridePrice::VERSION) {
+            $originRev = $r;
+            $originRevisionNo = $priorRevisionNo;
+            $originData = $data;
+            $originSeal = $priorSeal;
+            $originLines = $old;
+        } else {
+            $originRevisionNo = (int) ($data['provenance']['origin_revision'] ?? 0);
+            $originRev = DB::table('order_revisions')
+                ->where('order_id', $order->id)
+                ->where('revision', $originRevisionNo)
+                ->first();
+            abort_unless($originRev !== null && $originRev->pricing_version === OverridePrice::VERSION && is_string($originRev->pricing), 409, 'Check pricing seal');
+            $originData = self::data($originRev);
+            $originSeal = hash('sha256', $originRev->pricing);
+            abort_unless(hash_equals($originSeal, (string) ($data['provenance']['origin_seal'] ?? '')), 409, 'Check pricing seal');
+            $originLines = Snapshot::lines($originRev->id);
+        }
+
+        [$originDefs, $originCompat, $originCompatVersion] = self::advancedRulesAndCompatibility($originData, allowNullCompatForOverride: true);
         try {
-            $storedReq = OverrideRequest::fromStoredData($data['override']);
+            $storedReq = OverrideRequest::fromStoredData($originData['override']);
         } catch (PricingException) {
             abort(409, 'Check pricing seal');
         }
 
-        if ($sameItemsAndFees) {
+        $sortedFees = $fees;
+        sort($sortedFees, SORT_NUMERIC);
+        $commercialTermsChanged = ! (self::sameBasketLines($old, $lines)
+            && $sortedFees === $oldFees
+            && ((bool) $r->delivery_agreed) === (count($sortedFees) === 1));
+        $sameAsOriginBasket = self::sameBasketLines($originLines, $lines);
+
+        if ($sameAsOriginBasket && array_diff($sortedFees, $oldFees) === []) {
             return [
-                'price' => AdvancedEvaluator::evaluateOverride(
-                    $new,
-                    $fees,
-                    $applicableDefs,
-                    $applicableCompat,
-                    '',
-                    $coupon,
-                    array_fill_keys(array_keys($applicableMap), true),
-                    $compatVersion,
-                    $storedReq,
-                    $channel->actor(),
-                    $epoch,
+                'price' => AdvancedEvaluator::evaluatePreservedOverride(
+                    rawLines: $new,
+                    fees: $sortedFees,
+                    preservedRules: $originDefs,
+                    preservedCompatibility: $originCompat,
+                    compatibilityVersion: $originCompatVersion,
+                    couponDigest: $coupon,
+                    storedOverride: $storedReq,
+                    provenanceKind: PreservedOverridePrice::KIND_PRESERVED_OVERRIDE,
+                    originRevision: $originRevisionNo,
+                    originSeal: $originSeal,
+                    originData: $originData,
+                    originApplicableDefs: $originDefs,
+                    originCompatibility: $originCompat,
+                    priorRevision: $priorRevisionNo,
+                    priorSeal: $priorSeal,
+                    priorData: $data,
+                    priorDeliveryAgreed: (bool) $r->delivery_agreed,
+                    priorTotalMin: (int) $r->total_min,
+                    priorTotalMax: (int) $r->total_max,
+                    commercialTermsChanged: $commercialTermsChanged,
+                    actor: $channel->actor(),
+                    epoch: $epoch,
                 ),
                 'basis' => [
                     'mode' => 'preserved_override',
                     'explicit_reprice_available' => false,
-                    'preserved_campaigns' => self::selectedCampaigns($r, null),
+                    'preserved_campaigns' => $storedReq->campaigns,
                     'unpriced_added_skus' => [],
                 ],
             ];
@@ -863,49 +1083,63 @@ final class Agreement
         }
 
         // Alternative override with changed items/fees: preserve untouched selected alternative campaigns
-        // only when no selected campaign is affected and the delivery fee remains within the sealed fee set.
+        // only when no selected campaign is affected relative to origin/prior and delivery fee stays within prior fees.
+        $originBasket = BasketLine::normalizeAll(self::scope($originLines))['lines'];
         $beforeBasket = BasketLine::normalizeAll($before)['lines'];
         $newBasket = BasketLine::normalizeAll($new)['lines'];
-        $winnerIds = self::selectedCampaigns($r, null);
+        $originFees = array_column($originData['scenarios'], 'gross_fee');
+        $winnerIds = $storedReq->campaigns;
         $touchedWinners = [];
         $untouchedWinners = [];
-        foreach ($applicableDefs as $def) {
+        foreach ($originDefs as $def) {
             if (! in_array($def->campaign, $winnerIds, true)) {
                 continue;
             }
-            if (self::ruleTouched($def, $beforeBasket, $newBasket, $oldFees, $fees)) {
+            if (self::ruleTouched($def, $originBasket, $newBasket, $originFees, $sortedFees)
+                || self::ruleTouched($def, $beforeBasket, $newBasket, $oldFees, $sortedFees)) {
                 $touchedWinners[] = $def;
             } else {
                 $untouchedWinners[] = $def;
             }
         }
 
-        if ($winnerIds !== [] && $touchedWinners === [] && array_diff($fees, $oldFees) === []) {
+        if ($winnerIds !== [] && $touchedWinners === [] && count($untouchedWinners) === count($winnerIds) && array_diff($sortedFees, $oldFees) === []) {
             $retainedIds = array_map(static fn (RuleDefinition $d): int => $d->campaign, $untouchedWinners);
             sort($retainedIds, SORT_NUMERIC);
             $retainedSet = array_fill_keys($retainedIds, true);
             $retainedPairs = array_values(array_filter(
-                $data['compatibility']['pairs'],
+                $originData['compatibility']['pairs'],
                 static fn (array $p): bool => isset($retainedSet[$p[0]], $retainedSet[$p[1]]),
             ));
             $retainedCompat = $retainedPairs === []
                 ? Compatibility::none($untouchedWinners)
                 : Compatibility::fromPairs($retainedPairs, $untouchedWinners);
-            $addedSkus = self::addedSkus($old, $lines);
+            $addedSkus = self::addedSkus($originLines, $lines);
 
             return [
-                'price' => AdvancedEvaluator::evaluateOverride(
-                    $new,
-                    $fees,
-                    $untouchedWinners,
-                    $retainedCompat,
-                    '',
-                    $coupon,
-                    $retainedSet,
-                    $compatVersion,
-                    $storedReq,
-                    $channel->actor(),
-                    $epoch,
+                'price' => AdvancedEvaluator::evaluatePreservedOverride(
+                    rawLines: $new,
+                    fees: $sortedFees,
+                    preservedRules: $untouchedWinners,
+                    preservedCompatibility: $retainedCompat,
+                    compatibilityVersion: $originCompatVersion,
+                    couponDigest: $coupon,
+                    storedOverride: $storedReq,
+                    provenanceKind: PreservedOverridePrice::KIND_PRESERVED_OVERRIDE_WINNERS,
+                    originRevision: $originRevisionNo,
+                    originSeal: $originSeal,
+                    originData: $originData,
+                    originApplicableDefs: $originDefs,
+                    originCompatibility: $originCompat,
+                    priorRevision: $priorRevisionNo,
+                    priorSeal: $priorSeal,
+                    priorData: $data,
+                    priorDeliveryAgreed: (bool) $r->delivery_agreed,
+                    priorTotalMin: (int) $r->total_min,
+                    priorTotalMax: (int) $r->total_max,
+                    commercialTermsChanged: $commercialTermsChanged,
+                    actor: $channel->actor(),
+                    epoch: $epoch,
                 ),
                 'basis' => [
                     'mode' => 'preserved_override_winners',
@@ -917,6 +1151,97 @@ final class Agreement
         }
 
         abort(409, 'Override terms affected by change. Agree a new override or automatic pricing.');
+    }
+
+    /**
+     * Explicitly calculate a separate live automatic comparison for an amendment preview when
+     * requested, never conflating live automatic offers with a sealed preserved entitlement.
+     *
+     * @param  list<array<string,mixed>>  $scopedLines
+     * @param  list<int>  $fees
+     * @param  list<int>  $held
+     * @return array<string,mixed>
+     */
+    public static function liveAutomaticComparison(
+        array $scopedLines,
+        array $fees,
+        array $held,
+        ?string $coupon,
+        NetPrice|AdvancedPrice|OverridePrice|PreservedOverridePrice $proposalPrice,
+    ): array {
+        $live = self::evaluateLive($scopedLines, $fees, $held, $coupon);
+        $liveScenarios = $live->data['scenarios'];
+        $propScenarios = $proposalPrice->data['scenarios'];
+        $rows = [];
+        foreach ($propScenarios as $idx => $propScen) {
+            $liveScen = $liveScenarios[$idx];
+            $liveCampaigns = isset($liveScen['campaigns'])
+                ? array_values(array_map('intval', $liveScen['campaigns']))
+                : (isset($liveScen['campaign']) ? [(int) $liveScen['campaign']] : []);
+            $propCampaigns = isset($propScen['campaigns'])
+                ? array_values(array_map('intval', $propScen['campaigns']))
+                : (isset($propScen['campaign']) ? [(int) $propScen['campaign']] : []);
+            $liveTotal = (int) $liveScen['total'];
+            $propTotal = (int) $propScen['total'];
+            $liveDeliv = (int) $liveScen['delivery'];
+            $propDeliv = (int) $propScen['delivery'];
+            $rows[] = [
+                'gross_fee' => (int) $propScen['gross_fee'],
+                'live_automatic_merchandise_discount' => (int) $liveScen['discount'],
+                'live_automatic_delivery_benefit' => $liveDeliv,
+                'live_automatic_fee' => (int) $liveScen['fee'],
+                'live_automatic_net' => (int) $liveScen['net'],
+                'live_automatic_total' => $liveTotal,
+                'live_automatic_campaigns' => $liveCampaigns,
+                'proposed_merchandise_discount' => (int) $propScen['discount'],
+                'proposed_delivery_benefit' => $propDeliv,
+                'proposed_fee' => (int) $propScen['fee'],
+                'proposed_net' => (int) $propScen['net'],
+                'proposed_total' => $propTotal,
+                'proposed_campaigns' => $propCampaigns,
+                'payable_delta' => $propTotal - $liveTotal,
+                'higher_payable' => $propTotal > $liveTotal,
+                'removes_delivery_benefit' => $liveDeliv > 0 && $propDeliv < $liveDeliv,
+                'delivery_benefit_lost' => max(0, $liveDeliv - $propDeliv),
+            ];
+        }
+
+        return [
+            'basis' => 'live_automatic',
+            'pricing_version' => $live instanceof AdvancedPrice ? AdvancedPrice::VERSION : NetPrice::VERSION,
+            'scenarios' => self::displayPrice($live, studio: true),
+            'comparison' => $rows,
+        ];
+    }
+
+    /**
+     * Canonical basket-line equality independent of database primary-key `id` or array ordering.
+     *
+     * @param  list<array<string,mixed>>  $a
+     * @param  list<array<string,mixed>>  $b
+     */
+    private static function sameBasketLines(array $a, array $b): bool
+    {
+        if (count($a) !== count($b)) {
+            return false;
+        }
+        $norm = static function (array $rows): array {
+            $out = [];
+            foreach ($rows as $row) {
+                $out[] = [
+                    'sku_id' => (int) $row['sku_id'],
+                    'edition_id' => (int) $row['edition_id'],
+                    'quantity' => (int) $row['quantity'],
+                    'unit_price' => (int) $row['unit_price'],
+                    'line_total' => (int) $row['line_total'],
+                ];
+            }
+            usort($out, static fn (array $x, array $y): int => [$x['sku_id'], $x['edition_id']] <=> [$y['sku_id'], $y['edition_id']]);
+
+            return $out;
+        };
+
+        return $norm($a) === $norm($b);
     }
 
     /**

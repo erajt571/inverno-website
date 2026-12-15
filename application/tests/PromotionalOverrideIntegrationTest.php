@@ -11,6 +11,7 @@ use App\Finance\SettlementQueue;
 use App\Identity\GuestSecret;
 use App\Inventory\Inventory;
 use App\Models\User;
+use App\Orders\Channel;
 use App\Orders\GuestAccess;
 use App\Orders\Lifecycle;
 use App\Orders\Requote;
@@ -18,6 +19,7 @@ use App\Orders\Zone;
 use App\Pricing\Advanced\AdvancedEvaluator;
 use App\Pricing\Advanced\OverridePrice;
 use App\Pricing\Advanced\OverrideRequest;
+use App\Pricing\Advanced\PreservedOverridePrice;
 use App\Pricing\Agreement;
 use App\Pricing\Offers;
 use Illuminate\Database\Events\QueryExecuted;
@@ -290,21 +292,35 @@ final class PromotionalOverrideIntegrationTest extends OrderTestCase
         // Automatic winner is C1 (96000 off + 8000 fee => total 232000).
         self::assertSame(232000, $igAutoQuote->terms['total_max']);
 
-        // 2. Valid alternative non-best offer stack [C2, C3]:
-        // C2 = 15% of 3200 = 480 BDT (48000): SKU A (1200*15%=180 each -> 1020 net each), SKU B (800*15%=120 -> 680 net).
-        // C3 = 8000 delivery off -> fee = 0. Total = 272000 + 0 = 272000 (> automatic 232000 => higher_payable = true!).
-        $ovReq = [
+        // 2. R2: Attempting to manually select a multi-campaign stack [C2, C3] is rejected (422),
+        // while AUTOMATIC evaluation still selects compatible stacks cleanly!
+        $this->denied(422, fn () => $this->orders->quote($this->manual, $items, Zone::Inside, '', [
             'mode' => 'alternative',
             'campaigns' => [$c3['campaign'], $c2['campaign']],
             'reason_code' => 'customer_request',
-            'reason_detail' => 'Customer requested seasonal 15% + free shipping',
+        ]));
+        // Automatic on SKU B alone (C1 doesn't apply to B) STILL selects compatible stack [C2, C3]!
+        $autoStackQuote = $this->orders->quote($this->manual, [['sku' => $skuB, 'quantity' => 1]], Zone::Inside);
+        self::assertSame('bdt-net-v3', $autoStackQuote->terms['pricing_version']);
+        self::assertSame([$c2['campaign'], $c3['campaign']], $autoStackQuote->price->selectedCampaigns(0));
+        // 800 - 120 (15%) + 0 fee (free delivery) = 680 BDT (68000).
+        self::assertSame(68000, $autoStackQuote->terms['total_max']);
+
+        // Valid single-campaign non-best alternative [C2]:
+        // C2 = 15% of 3200 = 480 BDT (48000): SKU A (1200*15%=180 each -> 1020 net each), SKU B (800*15%=120 -> 680 net).
+        // Delivery = 0 off -> fee = 8000. Total = 272000 + 8000 = 280000 (> automatic 232000 => higher_payable = true!).
+        $ovReq = [
+            'mode' => 'alternative',
+            'campaigns' => [$c2['campaign']],
+            'reason_code' => 'customer_request',
+            'reason_detail' => 'Customer requested seasonal 15% offer',
         ];
         $altQuote = $this->orders->quote($this->manual, $items, Zone::Inside, '', $ovReq);
         self::assertInstanceOf(OverridePrice::class, $altQuote->price);
         self::assertSame(OverridePrice::VERSION, $altQuote->terms['pricing_version']);
         self::assertSame(320000, $altQuote->terms['subtotal']);
-        self::assertSame(0, $altQuote->terms['fee_max']);
-        self::assertSame(272000, $altQuote->terms['total_max']);
+        self::assertSame(8000, $altQuote->terms['fee_max']);
+        self::assertSame(280000, $altQuote->terms['total_max']);
         self::assertTrue($altQuote->price->hasHigherPayable());
         self::assertFalse($altQuote->price->removesDeliveryBenefit());
         // Authoritative applicable set preserves ALL eligible non-coupon campaigns (never suppresses C1).
@@ -314,17 +330,17 @@ final class PromotionalOverrideIntegrationTest extends OrderTestCase
         self::assertContains($c3['campaign'], $appIds);
         // Exact per-unit allocations verified independently.
         $propScen = $altQuote->price->data['scenarios'][0];
-        self::assertSame([$c2['campaign'], $c3['campaign']], $propScen['campaigns']);
+        self::assertSame([$c2['campaign']], $propScen['campaigns']);
         self::assertSame(48000, $propScen['discount']);
-        self::assertSame(8000, $propScen['delivery']);
+        self::assertSame(0, $propScen['delivery']);
         self::assertSame(272000, $propScen['net']);
         self::assertSame(204000, $propScen['lines'][0]['net']); // 2 * 102000
         self::assertSame(68000, $propScen['lines'][1]['net']);  // 1 * 68000
-        // Comparison against automatic C1: delta = 272000 - 232000 = +40000.
+        // Comparison against automatic C1: delta = 280000 - 232000 = +48000.
         $comp0 = $altQuote->price->data['override']['comparison'][0];
         self::assertSame(232000, $comp0['automatic_total']);
-        self::assertSame(272000, $comp0['proposed_total']);
-        self::assertSame(40000, $comp0['payable_delta']);
+        self::assertSame(280000, $comp0['proposed_total']);
+        self::assertSame(48000, $comp0['payable_delta']);
         self::assertTrue($comp0['higher_payable']);
 
         // 5. Higher-payable commit without higher_payable_agreed = true MUST be rejected (422).
@@ -399,14 +415,15 @@ final class PromotionalOverrideIntegrationTest extends OrderTestCase
         $this->denied(422, fn () => $this->orders->quote($this->manual, $items, Zone::Inside, '', $ovReq));
 
         $flow = new Lifecycle;
-        // Contact edit on pendingRef BEFORE confirm preserves sealed [C2, C3] without silent repricing!
+        // Contact edit on pendingRef BEFORE confirm emits bdt-net-v5 preserving sealed [C2] without silent repricing!
         $contactEdit = $this->command($pendingRef, 'edit', [
             'items' => $items,
             'contact' => ['note' => 'Updated note after pause'] + $this->contact(),
         ]);
         $editPrev = $flow->preview($this->manual, $contactEdit);
         self::assertSame('preserved_override', $editPrev['proposal']['pricing_basis']['mode']);
-        self::assertSame(272000, $editPrev['proposal']['terms']['total_max']);
+        self::assertSame(PreservedOverridePrice::VERSION, $editPrev['proposal']['terms']['pricing_version']);
+        self::assertSame(280000, $editPrev['proposal']['terms']['total_max']);
         $flow->perform($this->manual, random_bytes(32), $contactEdit + [
             'agreed' => true, 'fingerprint' => $editPrev['proposal']['fingerprint'],
         ]);
@@ -414,10 +431,10 @@ final class PromotionalOverrideIntegrationTest extends OrderTestCase
         // Confirm pendingRef even though C2 is now paused -> succeeds under D2 snapshot entitlement!
         $flow->perform($this->manual, random_bytes(32), $this->command($pendingRef, 'confirm'));
         self::assertSame('confirmed', $this->order($pendingRef)->status);
-        self::assertSame(272000, Ledger::read($this->order($pendingRef))->summary()['total']);
+        self::assertSame(280000, Ledger::read($this->order($pendingRef))->summary()['total']);
         $listingAfter = array_column(Offers::listing(), null, 'campaign');
         self::assertSame(1, $listingAfter[$c2['campaign']]['used']);
-        self::assertSame(1, $listingAfter[$c3['campaign']]['used']);
+        self::assertSame(0, $listingAfter[$c3['campaign']]['used']);
     }
 
     // -------------------------------------------------------------------------
@@ -1569,5 +1586,527 @@ final class PromotionalOverrideIntegrationTest extends OrderTestCase
 
         Offers::change($this->manual, random_bytes(32), ['action' => 'end'] + $cAuto);
         Offers::change($this->manual, random_bytes(32), ['action' => 'end'] + $cAlt);
+    }
+
+    // -------------------------------------------------------------------------
+    // P4E2B2 Checkpoint 1 (R1): Mandatory regression example, truthful provenance,
+    // origin/prior/historical/live comparison separation, changed owner epoch,
+    // D4 downstream compatibility, and customer-safe bdt-net-v5 projections.
+    // -------------------------------------------------------------------------
+    public function test_r1_mandatory_regression_example_provenance_epoch_and_live_comparison(): void
+    {
+        // Mandatory R1 regression example:
+        // - Product A: BDT 1,200 (120,000 poisha)
+        // - Original eligible automatic campaign C1: 20% off A (BDT 240 off -> BDT 1,040 w/ BDT 80 delivery)
+        // - Owner-selected alternative C2: 10% off A (BDT 120 off -> BDT 1,160 w/ BDT 80 delivery)
+        // - Customer explicitly agrees to C2
+        // - Add unrelated Product B: BDT 600 (60,000 poisha), Delivery: BDT 80 (8,000 poisha)
+        // - Preserved agreed payable: BDT 1,760 (176,000)
+        // - Equivalent historical full-offer comparison (C1 remains applicable to A): BDT 1,640 (164,000)
+        // - Restricted C2-only calculation MUST NOT be presented as an equivalent full automatic quote of BDT 1,760!
+        $skuA = $this->piece(120000, 10);
+        $skuB = $this->piece(60000, 10);
+        $skuC = $this->piece(40000, 10);
+        $itemsA = [['sku' => $skuA, 'quantity' => 1]];
+        $itemsAB = [['sku' => $skuA, 'quantity' => 1], ['sku' => $skuB, 'quantity' => 1]];
+        $itemsABC = [['sku' => $skuA, 'quantity' => 1], ['sku' => $skuB, 'quantity' => 1], ['sku' => $skuC, 'quantity' => 1]];
+
+        $c1 = $this->publishSimple(['name' => 'C1 20% A', 'type' => 'percent', 'value' => 2000, 'skus' => [$skuA]], $itemsA);
+        $c2 = $this->publishSimple(['name' => 'C2 10% A', 'type' => 'percent', 'value' => 1000, 'skus' => [$skuA]], $itemsA);
+
+        $ovC2 = [
+            'mode' => 'alternative',
+            'campaigns' => [$c2['campaign']],
+            'reason_code' => 'customer_request',
+            'reason_detail' => 'R1 private negotiation note',
+        ];
+        $q1 = $this->orders->quote($this->manual, $itemsA, Zone::Inside, '', $ovC2);
+        self::assertSame(104000, $q1->price->data['automatic']['scenarios'][0]['total']);
+        self::assertSame(116000, $q1->terms['total_max']);
+        $ref = $this->orders->createConfirmed(
+            $this->manual,
+            random_bytes(32),
+            $this->body($q1, ['items' => $itemsA, 'override' => $ovC2 + ['customer_agreed' => true, 'higher_payable_agreed' => true]]),
+            Zone::Inside,
+        )->reference;
+        $rev1 = DB::table('order_revisions')->where('order_id', $this->order($ref)->id)->where('revision', 1)->sole();
+        $rev1Doc = json_decode($rev1->pricing, true, flags: JSON_THROW_ON_ERROR);
+        $rev1Seal = hash('sha256', (string) $rev1->pricing);
+        $rev1Attestation = $rev1Doc['override']['attestation'];
+
+        $flow = new Lifecycle;
+        // Preview adding unrelated B WITHOUT live automatic comparison -> live_automatic_alternative absent.
+        $addCmd = $this->command($ref, 'edit', ['items' => $itemsAB]);
+        $prevNoLive = $flow->preview($this->manual, $addCmd);
+        self::assertArrayNotHasKey('live_automatic_alternative', $prevNoLive['proposal']);
+
+        // Preview adding unrelated B WITH explicit compare_live_automatic: true!
+        $prevWithLive = $flow->preview($this->manual, $addCmd + ['compare_live_automatic' => true]);
+        self::assertSame($prevNoLive['proposal']['fingerprint'], $prevWithLive['proposal']['fingerprint']);
+        self::assertSame(PreservedOverridePrice::VERSION, $prevWithLive['proposal']['terms']['pricing_version']);
+        self::assertSame('preserved_override_winners', $prevWithLive['proposal']['pricing_basis']['mode']);
+        self::assertTrue($prevWithLive['proposal']['pricing_basis']['explicit_reprice_available']);
+        self::assertSame([$skuB], $prevWithLive['proposal']['pricing_basis']['unpriced_added_skus']);
+        // Preserved agreed payable = BDT 1,760 (176,000).
+        self::assertSame(176000, $prevWithLive['proposal']['terms']['total_max']);
+
+        $ovSum = $prevWithLive['proposal']['override'];
+        self::assertTrue($ovSum['is_preserved']);
+        self::assertSame('preserved_override_winners', $ovSum['provenance_kind']);
+        self::assertTrue($ovSum['commercial_terms_changed']);
+        self::assertTrue($ovSum['requires_renewed_agreement']);
+        self::assertFalse($ovSum['requires_higher_payable_acknowledgment']);
+        self::assertFalse($ovSum['requires_delivery_benefit_loss_acknowledgment']);
+        // 1. Original immutable automatic comparison preserved: C1 (1,040) vs agreed C2 (1,160), applicable retains [C1, C2].
+        self::assertSame(1, $ovSum['origin_comparison']['origin_revision']);
+        self::assertSame(120000, $ovSum['origin_comparison']['origin_gross']);
+        self::assertSame([$c1['campaign'], $c2['campaign']], $ovSum['origin_comparison']['origin_applicable_campaigns']);
+        self::assertSame(104000, $ovSum['origin_comparison']['comparison'][0]['automatic']['total']);
+        self::assertSame(116000, $ovSum['origin_comparison']['comparison'][0]['agreed']['total']);
+        self::assertSame(12000, $ovSum['origin_comparison']['comparison'][0]['payable_delta']);
+        // 2. Actual prior vs proposed: prior 1,160 vs proposed 1,760 (+600).
+        self::assertSame(116000, $ovSum['prior_comparison']['comparison'][0]['prior_total']);
+        self::assertSame(176000, $ovSum['prior_comparison']['comparison'][0]['proposed_total']);
+        self::assertSame(60000, $ovSum['prior_comparison']['comparison'][0]['payable_delta']);
+        // 3. Equivalent historical full-offer comparison = BDT 1,640 (NEVER 1,760)!
+        self::assertSame('equivalent', $ovSum['historical_automatic']['status']);
+        self::assertTrue($ovSum['historical_automatic']['any_higher_payable']);
+        self::assertSame(164000, $ovSum['historical_automatic']['comparison'][0]['automatic']['total']);
+        self::assertSame([$c1['campaign']], $ovSum['historical_automatic']['comparison'][0]['automatic']['campaigns']);
+        self::assertSame(176000, $ovSum['historical_automatic']['comparison'][0]['proposed']['total']);
+        self::assertSame(12000, $ovSum['historical_automatic']['comparison'][0]['payable_delta']);
+        self::assertTrue($ovSum['historical_automatic']['comparison'][0]['higher_payable']);
+        // 4. Separate explicitly requested live automatic alternative: BDT 1,640 vs BDT 1,760 (+120).
+        self::assertSame('live_automatic', $prevWithLive['proposal']['live_automatic_alternative']['basis']);
+        self::assertSame(164000, $prevWithLive['proposal']['live_automatic_alternative']['comparison'][0]['live_automatic_total']);
+        self::assertSame(176000, $prevWithLive['proposal']['live_automatic_alternative']['comparison'][0]['proposed_total']);
+        self::assertSame(12000, $prevWithLive['proposal']['live_automatic_alternative']['comparison'][0]['payable_delta']);
+
+        // Passing preview-only compare_live_automatic to perform() fails closed (422).
+        $this->denied(422, fn () => $flow->perform($this->manual, random_bytes(32), $addCmd + [
+            'compare_live_automatic' => true,
+            'agreed' => true,
+            'fingerprint' => $prevWithLive['proposal']['fingerprint'],
+        ]));
+
+        // Commit Rev 2 (bdt-net-v5) cleanly.
+        $flow->perform($this->manual, random_bytes(32), $addCmd + [
+            'agreed' => true,
+            'fingerprint' => $prevNoLive['proposal']['fingerprint'],
+        ]);
+        $rev2 = DB::table('order_revisions')->where('order_id', $this->order($ref)->id)->where('revision', 2)->sole();
+        self::assertSame(PreservedOverridePrice::VERSION, $rev2->pricing_version);
+        $rev2Doc = json_decode($rev2->pricing, true, flags: JSON_THROW_ON_ERROR);
+        self::assertSame($rev1Seal, $rev2Doc['provenance']['origin_seal']);
+        self::assertSame($rev1Seal, $rev2Doc['provenance']['prior_seal']);
+        self::assertSame($rev1Attestation, $rev2Doc['provenance']['origin_attestation']);
+        self::assertTrue($rev2Doc['provenance']['amendment_attestation']['commercial_terms_changed']);
+        self::assertTrue($rev2Doc['provenance']['amendment_attestation']['renewed_agreement_recorded']);
+        self::assertSame(OverrideRequest::PRESERVED_AMENDMENT_ATTESTED_KIND, $rev2Doc['provenance']['amendment_attestation']['kind']);
+        self::assertSame(176000, Ledger::read($this->order($ref))->summary()['total']);
+        // Original rev 1 immutable bytes completely untouched!
+        self::assertSame($rev1Seal, hash('sha256', (string) DB::table('order_revisions')->where('id', $rev1->id)->value('pricing')));
+
+        // Rotate owner authorization epoch 1 -> 2, then perform a CONTACT-ONLY edit (Rev 3)!
+        DB::table('users')->where('id', 1)->update(['epoch' => 2]);
+        $ownerEpoch2 = Channel::instagram(User::query()->findOrFail(1), 2);
+        try {
+            $contactCmd = $this->command($ref, 'edit', [
+                'items' => $itemsAB,
+                'contact' => ['note' => 'Updated phone note under epoch 2'] + $this->contact(),
+            ]);
+            $contactPrev = $flow->preview($ownerEpoch2, $contactCmd);
+            self::assertFalse($contactPrev['proposal']['override']['commercial_terms_changed']);
+            self::assertFalse($contactPrev['proposal']['override']['requires_renewed_agreement']);
+            self::assertSame(0, $contactPrev['proposal']['override']['prior_comparison']['comparison'][0]['payable_delta']);
+            $flow->perform($ownerEpoch2, random_bytes(32), $contactCmd + [
+                'agreed' => true, 'fingerprint' => $contactPrev['proposal']['fingerprint'],
+            ]);
+            $rev3 = DB::table('order_revisions')->where('order_id', $this->order($ref)->id)->where('revision', 3)->sole();
+            $rev3Doc = json_decode($rev3->pricing, true, flags: JSON_THROW_ON_ERROR);
+            // Provenance chain: origin stays Rev 1 (epoch 1, original timestamp), prior is Rev 2, amendment is epoch 2!
+            self::assertSame(1, $rev3Doc['provenance']['origin_revision']);
+            self::assertSame(2, $rev3Doc['provenance']['prior_revision']);
+            self::assertSame($rev1Attestation, $rev3Doc['provenance']['origin_attestation']);
+            self::assertSame(1, $rev3Doc['provenance']['origin_attestation']['epoch']);
+            self::assertSame(2, $rev3Doc['provenance']['amendment_attestation']['epoch']);
+            self::assertFalse($rev3Doc['provenance']['amendment_attestation']['commercial_terms_changed']);
+            self::assertFalse($rev3Doc['provenance']['amendment_attestation']['renewed_agreement_recorded']);
+            self::assertSame(OverrideRequest::PRESERVED_AMENDMENT_RECORDED_KIND, $rev3Doc['provenance']['amendment_attestation']['kind']);
+            self::assertSame(176000, Ledger::read($this->order($ref))->summary()['total']);
+
+            // Add third unrelated SKU C (Rev 4) under epoch 2 -> still preserves C2 on A, B+C at gross (216,000) vs historical C1 (204,000)!
+            $addCCmd = $this->command($ref, 'edit', ['items' => $itemsABC]);
+            $addCPrev = $flow->preview($ownerEpoch2, $addCCmd);
+            self::assertSame(216000, $addCPrev['proposal']['terms']['total_max']);
+            self::assertSame(204000, $addCPrev['proposal']['override']['historical_automatic']['comparison'][0]['automatic']['total']);
+            self::assertSame(176000, $addCPrev['proposal']['override']['prior_comparison']['comparison'][0]['prior_total']);
+            self::assertSame(40000, $addCPrev['proposal']['override']['prior_comparison']['comparison'][0]['payable_delta']);
+            $flow->perform($ownerEpoch2, random_bytes(32), $addCCmd + [
+                'agreed' => true, 'fingerprint' => $addCPrev['proposal']['fingerprint'],
+            ]);
+            self::assertSame(216000, Ledger::read($this->order($ref))->summary()['total']);
+
+            // Customer-safe status projection for bdt-net-v5 leaks ZERO private/provenance/comparison metadata!
+            $cred = DB::table('guest_credentials')->where('order_id', $this->order($ref)->id)->sole();
+            $token = (new GuestSecret($this->copy))->recover('order:'.$ref.':'.$cred->epoch, (string) $cred->sealed, (string) $cred->verifier);
+            $guestAccess = new GuestAccess(new GuestSecret($this->copy));
+            $status = GuestAccess::status($guestAccess->redeem($ref.'.'.$token));
+            self::assertSame(216000, $status['max']);
+            $statusJson = json_encode($status, JSON_THROW_ON_ERROR);
+            foreach (['R1 private negotiation note', 'provenance', 'origin_comparison', 'prior_comparison', 'historical_automatic', 'origin_attestation', 'amendment_attestation', 'origin_seal', 'prior_seal', 'reason_code', 'exact_discount_bps', 'segments'] as $forbidden) {
+                self::assertStringNotContainsString($forbidden, $statusJson, "bdt-net-v5 GuestAccess::status leaked: {$forbidden}");
+            }
+
+            // Explicit live repricing: unchanged basket requires explicit override mode=automatic (plain reprice:true refuses with 409),
+            // while basket change with reprice:true transitions bdt-net-v5 cleanly back to live automatic C1!
+            $sameBasketReprice = $this->command($ref, 'edit', ['items' => $itemsABC, 'reprice' => true]);
+            $this->denied(409, fn () => $flow->preview($ownerEpoch2, $sameBasketReprice));
+            $autoModeCmd = $this->command($ref, 'edit', ['items' => $itemsABC, 'override' => ['mode' => 'automatic']]);
+            $autoModePrev = $flow->preview($ownerEpoch2, $autoModeCmd);
+            self::assertSame('live_reprice', $autoModePrev['proposal']['pricing_basis']['mode']);
+            self::assertSame(204000, $autoModePrev['proposal']['terms']['total_max']);
+            $repriceCmd = $this->command($ref, 'edit', [
+                'items' => [['sku' => $skuA, 'quantity' => 1], ['sku' => $skuB, 'quantity' => 1], ['sku' => $skuC, 'quantity' => 2]],
+                'reprice' => true,
+            ]);
+            $repricePrev = $flow->preview($ownerEpoch2, $repriceCmd);
+            self::assertSame('live_reprice', $repricePrev['proposal']['pricing_basis']['mode']);
+            self::assertSame(244000, $repricePrev['proposal']['terms']['total_max']);
+        } finally {
+            DB::table('users')->where('id', 1)->update(['epoch' => 1]);
+        }
+
+        // Downstream D4 & D2 check on dispatched bdt-net-v5 order!
+        $flow->perform($this->manual, random_bytes(32), $this->command($ref, 'pack', ['checked' => true]));
+        $flow->perform($this->manual, random_bytes(32), $this->command($ref, 'dispatch', ['tracking' => 'V5-REDX', 'handed_over' => true]));
+        $today = now('Asia/Dhaka')->toDateString();
+        $rev4Lines = DB::table('order_lines as l')->join('order_revisions as r', 'r.id', 'l.revision_id')
+            ->where('r.order_id', $this->order($ref)->id)->where('r.revision', 4)->pluck('l.id', 'l.sku_id')->all();
+        // Partial acceptance: accept A (108,000 under C2, NOT C1's 96,000!), reject B & C -> retained 108,000 + 8,000 = 116,000!
+        $outPrev = $flow->preview($this->manual, $this->command($ref, 'outcome', [
+            'day' => $today, 'fee' => 8000,
+            'lines' => [
+                ['line' => (int) $rev4Lines[$skuA], 'accepted' => 1, 'returning' => 0, 'missing' => 0],
+                ['line' => (int) $rev4Lines[$skuB], 'accepted' => 0, 'returning' => 1, 'missing' => 0],
+                ['line' => (int) $rev4Lines[$skuC], 'accepted' => 0, 'returning' => 1, 'missing' => 0],
+            ],
+        ]));
+        self::assertTrue($outPrev['advanced_promotional']);
+        self::assertSame(108000, $outPrev['merchandise']);
+        self::assertSame([$c2['campaign']], array_column($outPrev['promotion_adjustment']['sealed_winning_campaigns'], 'campaign'));
+        $flow->perform($this->manual, random_bytes(32), $this->command($ref, 'outcome', [
+            'day' => $today, 'fee' => 8000, 'verified' => true, 'agreed' => true, 'fingerprint' => $outPrev['fingerprint'],
+            'lines' => [
+                ['line' => (int) $rev4Lines[$skuA], 'accepted' => 1, 'returning' => 0, 'missing' => 0],
+                ['line' => (int) $rev4Lines[$skuB], 'accepted' => 0, 'returning' => 1, 'missing' => 0],
+                ['line' => (int) $rev4Lines[$skuC], 'accepted' => 0, 'returning' => 1, 'missing' => 0],
+            ],
+        ]));
+        self::assertSame(116000, Ledger::read($this->order($ref))->summary()['total']);
+        $usedMap = array_column(Offers::listing(), 'used', 'campaign');
+        self::assertSame(1, $usedMap[$c2['campaign']]);
+        self::assertSame(0, $usedMap[$c1['campaign']]);
+    }
+
+    public function test_r1_discarded_delivery_benefit_basis_differs_and_unknown_zone_resolution(): void
+    {
+        $skuA = $this->piece(120000, 10);
+        $skuB = $this->piece(60000, 10);
+        $itemsA = [['sku' => $skuA, 'quantity' => 1]];
+        $itemsAB = [['sku' => $skuA, 'quantity' => 1], ['sku' => $skuB, 'quantity' => 1]];
+
+        // Case 1: Previously discarded delivery benefit!
+        // Auto C_deliv: BDT 80 off delivery (scoped to A -> auto total 1,200, delivery benefit 80).
+        // Selected alternative C_alt: BDT 50 off A (total 1,230 -> higher payable +30 AND delivery benefit lost 80!).
+        $cDeliv = $this->publishSimple(['name' => 'Free Deliv A', 'type' => 'delivery', 'value' => 8000, 'skus' => [$skuA]], $itemsA);
+        $cAlt = $this->publishSimple(['name' => 'Fixed 50 A', 'type' => 'fixed', 'value' => 5000, 'skus' => [$skuA]], $itemsA);
+
+        $ovAlt = ['mode' => 'alternative', 'campaigns' => [$cAlt['campaign']], 'reason_code' => 'customer_request'];
+        $qDeliv = $this->orders->quote($this->manual, $itemsA, Zone::Inside, '', $ovAlt);
+        self::assertTrue($qDeliv->price->removesDeliveryBenefit());
+        self::assertSame(8000, $qDeliv->price->data['override']['comparison'][0]['delivery_benefit_lost']);
+        $refDeliv = $this->orders->createConfirmed(
+            $this->manual,
+            random_bytes(32),
+            $this->body($qDeliv, ['items' => $itemsA, 'override' => $ovAlt + ['customer_agreed' => true, 'higher_payable_agreed' => true, 'delivery_benefit_loss_agreed' => true]]),
+            Zone::Inside,
+        )->reference;
+
+        // Add unrelated B (600): preserved C_alt on A (1,150) + B (600) + fee (80) = 1,830.
+        // Historical full-offer comparison with C_deliv: A (1,200) + B (600) + fee (0, delivery benefit 80) = 1,800!
+        // Must truthfully show removes_delivery_benefit = true & delivery_benefit_lost = 8000!
+        $flow = new Lifecycle;
+        $addB = $this->command($refDeliv, 'edit', ['items' => $itemsAB]);
+        $prevDeliv = $flow->preview($this->manual, $addB);
+        self::assertSame(183000, $prevDeliv['proposal']['terms']['total_max']);
+        self::assertSame('equivalent', $prevDeliv['proposal']['override']['historical_automatic']['status']);
+        self::assertTrue($prevDeliv['proposal']['override']['historical_automatic']['any_removes_delivery_benefit']);
+        self::assertSame(180000, $prevDeliv['proposal']['override']['historical_automatic']['comparison'][0]['automatic']['total']);
+        self::assertSame(8000, $prevDeliv['proposal']['override']['historical_automatic']['comparison'][0]['delivery_benefit_lost']);
+        self::assertTrue($prevDeliv['proposal']['override']['origin_comparison']['comparison'][0]['removes_delivery_benefit']);
+        $flow->perform($this->manual, random_bytes(32), $addB + ['agreed' => true, 'fingerprint' => $prevDeliv['proposal']['fingerprint']]);
+        self::assertSame(183000, Ledger::read($this->order($refDeliv))->summary()['total']);
+
+        // End C_deliv so we can test Case 2: storewide C_wide (basis differs!).
+        Offers::change($this->manual, random_bytes(32), ['action' => 'end'] + $cDeliv);
+
+        // Case 2: Commercial basis differs — C_wide is 20% off ALL items (not restricted to A!).
+        // On [A]: auto C_wide = 1,040, chosen C_alt (50 off A) = 1,230.
+        // When B (600) is added, C_wide would also discount B (basis differs from original basket!).
+        // Must report historical_automatic.status = 'basis_differs' (scenarios = null, comparison = null)
+        // while keeping origin_comparison = 1,040 vs 1,230 intact!
+        $cWide = $this->publishSimple(['name' => 'Storewide 20%', 'type' => 'percent', 'value' => 2000], $itemsA);
+        $qWide = $this->orders->quote($this->manual, $itemsA, Zone::Inside, '', $ovAlt);
+        $refWide = $this->orders->createConfirmed(
+            $this->manual,
+            random_bytes(32),
+            $this->body($qWide, ['items' => $itemsA, 'override' => $ovAlt + ['customer_agreed' => true, 'higher_payable_agreed' => true]]),
+            Zone::Inside,
+        )->reference;
+        $addBWide = $this->command($refWide, 'edit', ['items' => $itemsAB]);
+        $prevWide = $flow->preview($this->manual, $addBWide);
+        self::assertSame(183000, $prevWide['proposal']['terms']['total_max']);
+        self::assertSame('basis_differs', $prevWide['proposal']['override']['historical_automatic']['status']);
+        self::assertNull($prevWide['proposal']['override']['historical_automatic']['comparison']);
+        self::assertSame(104000, $prevWide['proposal']['override']['origin_comparison']['comparison'][0]['automatic']['total']);
+        self::assertSame(123000, $prevWide['proposal']['override']['origin_comparison']['comparison'][0]['agreed']['total']);
+        $flow->perform($this->manual, random_bytes(32), $addBWide + ['agreed' => true, 'fingerprint' => $prevWide['proposal']['fingerprint']]);
+        self::assertSame(183000, Ledger::read($this->order($refWide))->summary()['total']);
+
+        // Case 3: Unknown-zone resolution (Zone::Unknown -> Zone::Inside) on bdt-net-v4 -> emits bdt-net-v5!
+        $qUnk = $this->orders->quote($this->manual, $itemsA, Zone::Unknown, '', $ovAlt);
+        $refUnk = $this->orders->submit(
+            $this->manual,
+            random_bytes(32),
+            $this->body($qUnk, ['items' => $itemsA, 'override' => $ovAlt + ['customer_agreed' => true, 'higher_payable_agreed' => true]]),
+            Zone::Unknown,
+        )->reference;
+        $resolveCmd = $this->command($refUnk, 'edit', ['items' => $itemsA, 'zone' => 'inside']);
+        $resolvePrev = $flow->preview($this->manual, $resolveCmd);
+        self::assertSame(PreservedOverridePrice::VERSION, $resolvePrev['proposal']['terms']['pricing_version']);
+        self::assertSame('preserved_override', $resolvePrev['proposal']['override']['provenance_kind']);
+        self::assertTrue($resolvePrev['proposal']['override']['commercial_terms_changed']);
+        self::assertTrue($resolvePrev['proposal']['override']['requires_renewed_agreement']);
+        self::assertFalse($resolvePrev['proposal']['override']['prior_comparison']['prior_delivery_agreed']);
+        self::assertSame(123000, $resolvePrev['proposal']['override']['prior_comparison']['prior_total_min']);
+        self::assertSame(127000, $resolvePrev['proposal']['override']['prior_comparison']['prior_total_max']);
+        self::assertSame('equivalent', $resolvePrev['proposal']['override']['historical_automatic']['status']);
+        self::assertSame(104000, $resolvePrev['proposal']['override']['historical_automatic']['comparison'][0]['automatic']['total']);
+        $flow->perform($this->manual, random_bytes(32), $resolveCmd + ['agreed' => true, 'fingerprint' => $resolvePrev['proposal']['fingerprint']]);
+        self::assertSame(123000, Ledger::read($this->order($refUnk))->summary()['total']);
+
+        Offers::change($this->manual, random_bytes(32), ['action' => 'end'] + $cWide);
+        Offers::change($this->manual, random_bytes(32), ['action' => 'end'] + $cAlt);
+    }
+
+    public function test_r1_r2_sql_and_php_tampering_controls_and_http_single_campaign_enforcement(): void
+    {
+        $skuA = $this->piece(120000, 10);
+        $skuB = $this->piece(60000, 10);
+        $itemsA = [['sku' => $skuA, 'quantity' => 1]];
+        $itemsAB = [['sku' => $skuA, 'quantity' => 1], ['sku' => $skuB, 'quantity' => 1]];
+
+        $c1 = $this->publishSimple(['name' => 'C1 20% A', 'type' => 'percent', 'value' => 2000, 'skus' => [$skuA]], $itemsA);
+        $c2 = $this->publishSimple(['name' => 'C2 10% A', 'type' => 'percent', 'value' => 1000, 'skus' => [$skuA]], $itemsA);
+        $c3 = $this->publishSimple(['name' => 'C3 Free Deliv', 'type' => 'delivery', 'value' => 8000, 'skus' => [$skuA]], $itemsA);
+        Offers::setCompatibility($this->manual, random_bytes(32), [[$c2['campaign'], $c3['campaign']]]);
+
+        // R2 HTTP surface verification: /desk/quote, /desk/pending, /desk/direct, /desk/preview & /desk/change all reject multi-campaign manual alternatives!
+        $this->loginWith($this->device);
+        $autoHttp = $this->desk('quote', ['items' => $itemsA, 'contact' => $this->contact()])->assertOk();
+        foreach ($autoHttp->json('override_options.eligible_alternatives') as $opt) {
+            self::assertCount(1, $opt['campaigns'], 'R2 violated: eligible_alternatives emitted multi-campaign option');
+        }
+        $multiOv = ['mode' => 'alternative', 'campaigns' => [$c2['campaign'], $c3['campaign']], 'reason_code' => 'customer_request'];
+        $this->desk('quote', ['items' => $itemsA, 'contact' => $this->contact(), 'override' => $multiOv])->assertStatus(422);
+        $this->desk('pending', [
+            'items' => $itemsA, 'contact' => $this->contact(), 'agreed' => true, 'fingerprint' => str_repeat('a', 64),
+            'override' => $multiOv + ['customer_agreed' => true],
+        ])->assertStatus(422);
+        $this->desk('direct', [
+            'items' => $itemsA, 'contact' => $this->contact(), 'agreed' => true, 'fingerprint' => str_repeat('a', 64),
+            'override' => $multiOv + ['customer_agreed' => true],
+        ])->assertStatus(422);
+
+        // Create a real Rev 1 (bdt-net-v4) + Rev 2 (bdt-net-v5 adding B) order as canonical SQL tamper baseline.
+        $ovC2 = ['mode' => 'alternative', 'campaigns' => [$c2['campaign']], 'reason_code' => 'customer_request'];
+        $q1 = $this->orders->quote($this->manual, $itemsA, Zone::Inside, '', $ovC2);
+        $ref = $this->orders->createConfirmed(
+            $this->manual,
+            random_bytes(32),
+            $this->body($q1, ['items' => $itemsA, 'override' => $ovC2 + ['customer_agreed' => true, 'higher_payable_agreed' => true]]),
+            Zone::Inside,
+        )->reference;
+        $orderObj = $this->order($ref);
+
+        // HTTP edit preview & change reject multi-campaign override (422)!
+        $this->desk('preview', $this->command($ref, 'edit', ['items' => $itemsA, 'override' => $multiOv]))->assertStatus(422);
+        $this->desk('change', $this->command($ref, 'edit', [
+            'items' => $itemsA, 'agreed' => true, 'fingerprint' => str_repeat('a', 64),
+            'override' => $multiOv + ['customer_agreed' => true],
+        ]))->assertStatus(422);
+
+        $flow = new Lifecycle;
+        $addCmd = $this->command($ref, 'edit', ['items' => $itemsAB]);
+        $addPrev = $flow->preview($this->manual, $addCmd);
+        $flow->perform($this->manual, random_bytes(32), $addCmd + ['agreed' => true, 'fingerprint' => $addPrev['proposal']['fingerprint']]);
+
+        $rev2 = DB::table('order_revisions')->where('order_id', $orderObj->id)->where('revision', 2)->sole();
+        $rev2Doc = json_decode($rev2->pricing, true, flags: JSON_THROW_ON_ERROR);
+        $rev2Lines = DB::table('order_lines')->where('revision_id', $rev2->id)->orderBy('id')->get()->map(fn ($r) => (array) $r)->all();
+
+        // Helper for testing MariaDB SEAL_V5 rejections on a tampered Rev 3 (bdt-net-v5) insert on $orderObj!
+        $assertV5SqlRejects = function (array $doc, string $expectedError, ?int $revOverride = null, ?string $sourceOverride = null) use ($orderObj, $rev2Lines): void {
+            DB::beginTransaction();
+            try {
+                $opId = hash('sha256', random_bytes(32));
+                DB::table('operations')->insert([
+                    'id' => $opId, 'request_digest' => hash('sha256', 'v5-tamper'), 'action' => 'order.change', 'result' => null,
+                ]);
+                $recordedAt = (string) DB::scalar('SELECT UTC_TIMESTAMP(6)');
+                if (isset($doc['provenance']['amendment_attestation']) && is_array($doc['provenance']['amendment_attestation'])) {
+                    $doc['provenance']['amendment_attestation']['recorded_at'] = $recordedAt;
+                }
+                $targetOid = $orderObj->id;
+                $targetRev = $revOverride ?? 3;
+                if ($sourceOverride !== null) {
+                    $targetOid = DB::table('orders')->insertGetId([
+                        'reference' => bin2hex(random_bytes(16)), 'source' => $sourceOverride, 'status' => 'building', 'revision' => null,
+                        'duplicate_key' => hash('sha256', random_bytes(16)), 'possible_duplicate' => false,
+                    ]);
+                }
+                $scen0 = $doc['scenarios'][0];
+                $rid = DB::table('order_revisions')->insertGetId([
+                    'order_id' => $targetOid, 'revision' => $targetRev, 'operation_id' => $opId, 'fingerprint' => hash('sha256', 'fp'),
+                    'policy_version' => 1, 'terms' => 'Test terms', 'pricing_version' => PreservedOverridePrice::VERSION,
+                    'contact' => Crypt::encryptString(json_encode($this->contact(), JSON_THROW_ON_ERROR)),
+                    'phone_index' => hash('sha256', 'p'), 'zone' => 'inside', 'delivery_agreed' => 1,
+                    'subtotal' => (int) $doc['gross'], 'fee_min' => $scen0['fee'], 'fee_max' => $scen0['fee'],
+                    'total_min' => $scen0['total'], 'total_max' => $scen0['total'],
+                    'pricing' => json_encode($doc, JSON_THROW_ON_ERROR),
+                    'agreed_at' => $recordedAt,
+                ]);
+                foreach ($rev2Lines as $l) {
+                    DB::table('order_lines')->insert([
+                        'revision_id' => $rid, 'sku_id' => $l['sku_id'], 'edition_id' => $l['edition_id'],
+                        'name' => $l['name'], 'kind' => $l['kind'], 'colour' => $l['colour'], 'size' => $l['size'],
+                        'quantity' => $l['quantity'], 'unit_price' => $l['unit_price'], 'line_total' => $l['line_total'],
+                    ]);
+                }
+                DB::table('order_seals')->insert(['order_id' => $targetOid, 'revision' => $targetRev, 'line_count' => count($rev2Lines)]);
+                self::fail("MariaDB SEAL_V5 accepted tampered bdt-net-v5 document (expected: {$expectedError}).");
+            } catch (QueryException $e) {
+                self::assertStringContainsString($expectedError, $e->getMessage());
+            } finally {
+                DB::rollBack();
+            }
+        };
+
+        // Build a valid-looking Rev 3 candidate doc anchored to Rev 2 before applying specific tampers.
+        $baseRev3 = $rev2Doc;
+        $baseRev3['provenance']['prior_revision'] = 2;
+        $baseRev3['provenance']['prior_seal'] = hash('sha256', (string) $rev2->pricing);
+        $baseRev3['provenance']['amendment_attestation']['commercial_terms_changed'] = false;
+        $baseRev3['provenance']['amendment_attestation']['renewed_agreement_recorded'] = false;
+        $baseRev3['provenance']['amendment_attestation']['kind'] = OverrideRequest::PRESERVED_AMENDMENT_RECORDED_KIND;
+        $baseRev3['prior_comparison']['prior_gross'] = 180000;
+        $baseRev3['prior_comparison']['prior_total_min'] = 176000;
+        $baseRev3['prior_comparison']['prior_total_max'] = 176000;
+        $baseRev3['prior_comparison']['comparison'][0] = PreservedOverridePrice::buildPriorComparisonRow($rev2Doc['scenarios'][0], $rev2Doc['scenarios'][0]);
+
+        // SQL tamper 1: bdt-net-v5 on revision 1 rejected!
+        $assertV5SqlRejects($baseRev3, 'amended Instagram orders only', revOverride: 1, sourceOverride: 'instagram');
+        // SQL tamper 2: website source rejected!
+        $assertV5SqlRejects($baseRev3, 'amended Instagram orders only', revOverride: 2, sourceOverride: 'website');
+        // SQL tamper 3: tampered origin_seal rejected!
+        $tOrigSeal = $baseRev3;
+        $tOrigSeal['provenance']['origin_seal'] = str_repeat('0', 64);
+        $assertV5SqlRejects($tOrigSeal, 'Invalid preserved origin provenance');
+        // SQL tamper 4: tampered prior_seal rejected!
+        $tPriorSeal = $baseRev3;
+        $tPriorSeal['provenance']['prior_seal'] = str_repeat('0', 64);
+        $assertV5SqlRejects($tPriorSeal, 'Invalid preserved prior provenance');
+        // SQL tamper 5: tampered origin_attestation (concealing higher_payable_agreed) rejected!
+        $tOrigAtt = $baseRev3;
+        $tOrigAtt['provenance']['origin_attestation']['higher_payable_agreed'] = false;
+        $assertV5SqlRejects($tOrigAtt, 'Tampered preserved origin attestation');
+        // SQL tamper 6: tampered override campaigns rejected!
+        $tCamp = $baseRev3;
+        $tCamp['override']['campaigns'] = [$c1['campaign']];
+        $assertV5SqlRejects($tCamp, 'Tampered preserved override terms');
+        // SQL tamper 7: stale amendment owner epoch rejected!
+        $tEpoch = $baseRev3;
+        $tEpoch['provenance']['amendment_attestation']['epoch'] = 99;
+        $assertV5SqlRejects($tEpoch, 'Unauthorized preserved override operation');
+        // SQL tamper 8: forged basis_differs with non-null scenarios rejected!
+        $tHistNull = $baseRev3;
+        $tHistNull['historical_automatic']['status'] = 'basis_differs';
+        $assertV5SqlRejects($tHistNull, 'Invalid preserved historical comparison');
+        // SQL tamper 9: forged origin_comparison totals rejected!
+        $tOrigComp = $baseRev3;
+        $tOrigComp['origin_comparison']['automatic_scenarios'][0]['total'] = 116000;
+        $tOrigComp['origin_comparison']['comparison'][0]['automatic_total'] = 116000;
+        $tOrigComp['origin_comparison']['comparison'][0]['payable_delta'] = 0;
+        $tOrigComp['origin_comparison']['comparison'][0]['higher_payable'] = false;
+        $assertV5SqlRejects($tOrigComp, 'Invalid preserved origin comparison');
+
+        // SQL R2 tamper: direct MariaDB INSERT of a NEW multi-campaign bdt-net-v4 [C2, C3] rejected by SEAL_V5!
+        DB::beginTransaction();
+        try {
+            $active = Offers::activeSet();
+            $scopedA = Agreement::scope([['sku_id' => $skuA, 'edition_id' => (int) $rev2Lines[0]['edition_id'], 'quantity' => 1, 'unit_price' => 120000, 'line_total' => 120000]]);
+            $multiHist = OverrideRequest::fromStoredData([
+                'mode' => 'alternative', 'campaigns' => [$c2['campaign'], $c3['campaign']], 'discretionary_discount' => null,
+                'reason_code' => 'customer_request', 'reason_detail' => null,
+                'attestation' => ['customer_agreed' => true, 'higher_payable_agreed' => true, 'delivery_benefit_loss_agreed' => false],
+            ]);
+            $recordedAt = (string) DB::scalar('SELECT UTC_TIMESTAMP(6)');
+            $multiPrice = AdvancedEvaluator::evaluateOverride(
+                $scopedA, [8000], $active['rules'], $active['compatibility'], now('UTC')->toDateTimeString(), null,
+                $active['availability'], $active['compatibility_version'], $multiHist, 'owner:1', 1, allowHistoricalMultiCampaign: true,
+            )->withRecordedAt($recordedAt);
+            $opId = hash('sha256', random_bytes(32));
+            DB::table('operations')->insert(['id' => $opId, 'request_digest' => hash('sha256', 'r2-sql'), 'action' => 'order.pending', 'result' => null]);
+            $oid = DB::table('orders')->insertGetId([
+                'reference' => bin2hex(random_bytes(16)), 'source' => 'instagram', 'status' => 'building', 'revision' => null,
+                'duplicate_key' => hash('sha256', random_bytes(16)), 'possible_duplicate' => false,
+            ]);
+            $rid = DB::table('order_revisions')->insertGetId([
+                'order_id' => $oid, 'revision' => 1, 'operation_id' => $opId, 'fingerprint' => hash('sha256', 'r2-fp'),
+                'policy_version' => 1, 'terms' => 'Test terms', 'pricing_version' => OverridePrice::VERSION,
+                'contact' => Crypt::encryptString(json_encode($this->contact(), JSON_THROW_ON_ERROR)),
+                'phone_index' => hash('sha256', 'p'), 'zone' => 'inside', 'delivery_agreed' => 1,
+                'subtotal' => 120000, 'fee_min' => 0, 'fee_max' => 0, 'total_min' => 108000, 'total_max' => 108000,
+                'pricing' => $multiPrice->encode(), 'agreed_at' => $recordedAt,
+            ]);
+            DB::table('order_lines')->insert([
+                'revision_id' => $rid, 'sku_id' => $skuA, 'edition_id' => $rev2Lines[0]['edition_id'],
+                'name' => $rev2Lines[0]['name'], 'kind' => $rev2Lines[0]['kind'], 'colour' => null, 'size' => null,
+                'quantity' => 1, 'unit_price' => 120000, 'line_total' => 120000,
+            ]);
+            DB::table('order_seals')->insert(['order_id' => $oid, 'revision' => 1, 'line_count' => 1]);
+            self::fail('MariaDB SEAL_V5 accepted new multi-campaign bdt-net-v4 insert');
+        } catch (QueryException $e) {
+            self::assertStringContainsString('Alternative override must select exactly one campaign', $e->getMessage());
+        } finally {
+            DB::rollBack();
+        }
+
+        // PHP Agreement::replay() rejects subtle coherent tampering of bdt-net-v5:
+        // 1) Pretending restricted C2-only (1,760) is the equivalent historical automatic quote!
+        $fakeAuto = $rev2Doc;
+        $fakeAuto['historical_automatic']['scenarios'] = $rev2Doc['scenarios'];
+        $fakeAuto['historical_automatic']['comparison'] = [OverridePrice::buildComparisonRow($rev2Doc['scenarios'][0], $rev2Doc['scenarios'][0])];
+        $fakeRev1 = clone $rev2;
+        $fakeRev1->pricing = json_encode($fakeAuto, JSON_THROW_ON_ERROR);
+        $this->denied(409, fn () => Agreement::replay($fakeRev1, $rev2Lines, 'instagram'));
+
+        // 2) Falsely claiming basis_differs when C1 was actually equivalent!
+        $fakeDiff = $rev2Doc;
+        $fakeDiff['historical_automatic'] = ['status' => 'basis_differs', 'scenarios' => null, 'comparison' => null];
+        $fakeRev2 = clone $rev2;
+        $fakeRev2->pricing = json_encode($fakeDiff, JSON_THROW_ON_ERROR);
+        $this->denied(409, fn () => Agreement::replay($fakeRev2, $rev2Lines, 'instagram'));
     }
 }

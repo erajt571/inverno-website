@@ -8,6 +8,7 @@ use App\Finance\Ledger;
 use App\Integrity\Operation;
 use App\Inventory\Inventory;
 use App\Pricing\Advanced\OverridePrice;
+use App\Pricing\Advanced\PreservedOverridePrice;
 use App\Pricing\Agreement;
 use App\Pricing\Offers;
 use App\Pricing\Rule;
@@ -22,7 +23,7 @@ final class Lifecycle
 {
     private const ACTIONS = [
         'confirm' => [],
-        'edit' => ['coupon', 'reprice', 'override', 'items', 'zone', 'contact', 'agreed', 'fingerprint'],
+        'edit' => ['coupon', 'reprice', 'override', 'compare_live_automatic', 'items', 'zone', 'contact', 'agreed', 'fingerprint'],
         'pack' => ['checked'],
         'cancel' => [],
         'dispatch' => ['handed_over', 'tracking', 'exception', 'exception_verified', 'exact_agreed'],
@@ -151,6 +152,9 @@ final class Lifecycle
         $tracking = null;
         $exception = null;
         if ($action === 'edit') {
+            if (array_key_exists('compare_live_automatic', $input)) {
+                abort_unless($op === null && is_bool($input['compare_live_automatic']), 422);
+            }
             $proposal = Amendment::propose($current, $revision, $lines, $target, $selection, $policy, $input, $channel);
             abort_if(! $proposal->terms['delivery_agreed'] && $ledger->summary()['net'] > 0, 409, 'Agree delivery first');
         } elseif ($action === 'confirm') {
@@ -193,16 +197,35 @@ final class Lifecycle
                     'fingerprint' => $proposal->fingerprint,
                     'pricing_basis' => $proposal->basis,
                 ];
+                if ($proposal->price instanceof OverridePrice || $proposal->price instanceof PreservedOverridePrice) {
+                    $proposalData['selection_mode'] = $proposal->price->selectionMode();
+                    $proposalData['override'] = $proposal->price instanceof OverridePrice
+                        ? OverridePrice::studioSummary($proposal->price->data)
+                        : PreservedOverridePrice::studioSummary($proposal->price->data);
+                }
                 if ($current->source === 'instagram' && Offers::overrideEnabled()) {
                     $revData = Agreement::data($revision);
                     $proposalCoupon = array_key_exists('coupon', $input) ? Rule::coupon($input['coupon']) : ($revData['coupon'] ?? null);
-                    $proposalData['selection_mode'] = $proposal->price instanceof OverridePrice ? $proposal->price->selectionMode() : 'automatic';
-                    $proposalData['override'] = $proposal->price instanceof OverridePrice ? OverridePrice::studioSummary($proposal->price->data) : null;
+                    $proposalData['selection_mode'] ??= 'automatic';
+                    if (! array_key_exists('override', $proposalData)) {
+                        $proposalData['override'] = null;
+                    }
                     $proposalData['override_options'] = Agreement::studioOverrideOptions(
                         Agreement::scope($proposal->lines),
                         $proposal->price->fees(),
                         $from === 'pending' ? [] : Agreement::selectedCampaigns($revision, 0),
                         $proposalCoupon,
+                    );
+                }
+                if (($input['compare_live_automatic'] ?? false) === true) {
+                    $revData = Agreement::data($revision);
+                    $proposalCoupon = array_key_exists('coupon', $input) ? Rule::coupon($input['coupon']) : ($revData['coupon'] ?? null);
+                    $proposalData['live_automatic_alternative'] = Agreement::liveAutomaticComparison(
+                        Agreement::scope($proposal->lines),
+                        $proposal->price->fees(),
+                        $from === 'pending' ? [] : Agreement::selectedCampaigns($revision, 0),
+                        $proposalCoupon,
+                        $proposal->price,
                     );
                 }
                 $preview['proposal'] = $proposalData;

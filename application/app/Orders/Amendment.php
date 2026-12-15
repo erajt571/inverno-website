@@ -8,6 +8,7 @@ use App\Integrity\Poisha;
 use App\Pricing\Advanced\AdvancedPrice;
 use App\Pricing\Advanced\OverridePrice;
 use App\Pricing\Advanced\OverrideRequest;
+use App\Pricing\Advanced\PreservedOverridePrice;
 use App\Pricing\Advanced\PricingException;
 use App\Pricing\Agreement;
 use App\Pricing\NetPrice;
@@ -33,7 +34,7 @@ final readonly class Amendment
         public array $terms,
         public string $fingerprint,
         private array $protected,
-        public NetPrice|AdvancedPrice|OverridePrice $price,
+        public NetPrice|AdvancedPrice|OverridePrice|PreservedOverridePrice $price,
         public array $basis,
     ) {}
 
@@ -105,6 +106,7 @@ final readonly class Amendment
         $terms = ['policy_version' => $version, 'terms' => $text, 'zone' => $zone, 'delivery_agreed' => $zone !== 'unknown'] + $price->totals();
         $priceMaterial = match (true) {
             $price instanceof OverridePrice => ['override_edit', $channel?->actor(), $channel?->ownerEpoch(), $price->proposalSeal()],
+            $price instanceof PreservedOverridePrice => ['preserved_override_edit', $channel?->actor(), $channel?->ownerEpoch(), $price->proposalSeal()],
             $price instanceof AdvancedPrice => $price->seal(),
             default => $price->data,
         };
@@ -128,7 +130,7 @@ final readonly class Amendment
             }
         }
         $extra = [];
-        if ($this->price instanceof OverridePrice) {
+        if ($this->price instanceof OverridePrice || $this->price instanceof PreservedOverridePrice) {
             $recordedAt = (string) DB::scalar('SELECT UTC_TIMESTAMP(6)');
             $extra['agreed_at'] = $recordedAt;
             $extra['pricing'] = $this->price->withRecordedAt($recordedAt)->encode();

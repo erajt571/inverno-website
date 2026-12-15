@@ -433,6 +433,8 @@ final readonly class OverridePrice implements JsonSerializable
         }
 
         return [
+            'is_preserved' => false,
+            'provenance_kind' => 'live_override',
             'selection_mode' => $data['selection_mode'],
             'mode' => $override['mode'],
             'campaigns' => $override['campaigns'],
@@ -459,7 +461,7 @@ final readonly class OverridePrice implements JsonSerializable
      * @param  array<string, mixed>  $scenario
      * @return array<string, mixed>
      */
-    private static function safeScenarioDetail(array $scenario): array
+    public static function safeScenarioDetail(array $scenario): array
     {
         $selected = [];
         foreach ($scenario['selected'] ?? [] as $sel) {
@@ -490,7 +492,7 @@ final readonly class OverridePrice implements JsonSerializable
      * @param  list<mixed>  $scenarios
      * @param  list<BasketLine>  $lines
      */
-    private static function verifyDiscretionaryScenarios(array $scenarios, array $lines, int $expectedGross, int $discountPoisha): void
+    public static function verifyDiscretionaryScenarios(array $scenarios, array $lines, int $expectedGross, int $discountPoisha): void
     {
         if (count($scenarios) < 1 || count($scenarios) > 2) {
             throw PricingException::invariant('Expected 1 or 2 delivery fee scenarios.');
@@ -538,7 +540,7 @@ final readonly class OverridePrice implements JsonSerializable
         }
     }
 
-    private static function assertTimestamp(mixed $value): void
+    public static function assertTimestamp(mixed $value): void
     {
         if (! is_string($value)
             || preg_match('/\A(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})\.\d{6}\z/', $value, $m) !== 1

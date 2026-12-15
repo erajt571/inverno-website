@@ -140,23 +140,65 @@ final class PromotionalOverrideFoundationTest extends TestCase
         self::assertFalse($ov2->data['override']['comparison'][0]['removes_delivery_benefit']);
         self::assertSame(0, $ov2->data['override']['comparison'][0]['delivery_benefit_lost']);
 
-        // Valid compatible alternative stack [2, 3].
-        $req23 = OverrideRequest::alternative([3, 2], 'loyalty_goodwill');
-        $ov23 = AdvancedEvaluator::evaluateOverride($rawLines, [8000], $rules, $compat, '', null, $avail, 7, $req23, 'owner:1', 1);
-        self::assertSame([2, 3], $ov23->selectedCampaigns(0));
-        self::assertSame(36000, $ov23->data['scenarios'][0]['discount']);
-        self::assertSame(8000, $ov23->data['scenarios'][0]['delivery']);
-        self::assertSame(0, $ov23->data['scenarios'][0]['fee']);
-        self::assertSame(204000, $ov23->data['scenarios'][0]['total']);
-        self::assertSame(52000, $ov23->data['override']['comparison'][0]['payable_delta']);
-        self::assertTrue($ov23->hasHigherPayable());
+        // R2: newly selected manual alternative must be exactly one genuine eligible campaign;
+        // attempting to manually choose a multi-campaign stack [2, 3] is rejected (422),
+        // even though [2, 3] are mutually compatible for AUTOMATIC selection!
+        try {
+            OverrideRequest::alternative([3, 2], 'loyalty_goodwill');
+            self::fail('Multi-campaign new alternative override request was accepted');
+        } catch (PricingException $e) {
+            self::assertSame('override_campaigns', $e->codeKey);
+            self::assertSame(422, $e->httpStatus);
+        }
 
-        // Eligible options enumeration lists all 4 valid candidates ordered by total ASC.
+        // Verify AUTOMATIC evaluation still selects mutually compatible stacks untouched!
+        $autoWithCompat = AdvancedEvaluator::evaluate($rawLines, [8000], [$r2, $r3], Compatibility::fromPairs([[2, 3]], [$r2, $r3]), '', null, [2 => true, 3 => true], 7);
+        self::assertSame([2, 3], $autoWithCompat->selectedCampaigns(0));
+        self::assertSame(204000, $autoWithCompat->data['scenarios'][0]['total']);
+
+        // Eligible options enumeration lists ONLY single-campaign candidates (R2), ordered by total ASC,
+        // compared truthfully against the full automatic compatible baseline!
         $options = AdvancedEvaluator::eligibleOptions($rawLines, [8000], $rules, $compat, '', null, $avail);
-        self::assertSame([[1], [2, 3], [2], [3]], array_column($options, 'campaigns'));
+        self::assertSame([[1], [2], [3]], array_column($options, 'campaigns'));
         self::assertTrue($options[0]['is_automatic_winner']);
         self::assertFalse($options[1]['is_automatic_winner']);
         self::assertFalse($options[2]['is_automatic_winner']);
+
+        // When automatic wins a compatible stack [2, 3], every single-campaign option is marked non-automatic
+        // and truthfully compared against automatic [2, 3] (204,000)!
+        $optionsVsStack = AdvancedEvaluator::eligibleOptions($rawLines, [8000], [$r2, $r3], Compatibility::fromPairs([[2, 3]], [$r2, $r3]), '', null, [2 => true, 3 => true]);
+        self::assertSame([[2], [3]], array_column($optionsVsStack, 'campaigns'));
+        self::assertFalse($optionsVsStack[0]['is_automatic_winner']);
+        self::assertSame(204000, $optionsVsStack[0]['scenarios'][0]['automatic_total']);
+        self::assertSame(212000, $optionsVsStack[0]['scenarios'][0]['proposed_total']);
+        self::assertTrue($optionsVsStack[0]['any_removes_delivery_benefit']);
+        self::assertSame(8000, $optionsVsStack[0]['scenarios'][0]['delivery_benefit_lost']);
+
+        // Historical pre-R2 multi-campaign bdt-net-v4 record reconstructed via fromStoredData() STILL replays!
+        $histStoredReq = OverrideRequest::fromStoredData([
+            'mode' => 'alternative',
+            'campaigns' => [2, 3],
+            'discretionary_discount' => null,
+            'reason_code' => 'loyalty_goodwill',
+            'reason_detail' => null,
+            'attestation' => [
+                'customer_agreed' => true,
+                'higher_payable_agreed' => true,
+                'delivery_benefit_loss_agreed' => false,
+            ],
+        ]);
+        self::assertTrue($histStoredReq->fromHistoricalRecord);
+        // Without explicit allowHistoricalMultiCampaign = true, evaluateOverride still rejects multi-campaign!
+        try {
+            AdvancedEvaluator::evaluateOverride($rawLines, [8000], $rules, $compat, '', null, $avail, 7, $histStoredReq, 'owner:1', 1);
+            self::fail('Historical multi-campaign request accepted without explicit replay flag');
+        } catch (PricingException $e) {
+            self::assertSame('override_campaigns', $e->codeKey);
+        }
+        $histReplayed = AdvancedEvaluator::evaluateOverride($rawLines, [8000], $rules, $compat, '', null, $avail, 7, $histStoredReq, 'owner:1', 1, allowHistoricalMultiCampaign: true);
+        self::assertSame([2, 3], $histReplayed->selectedCampaigns(0));
+        self::assertSame(204000, $histReplayed->data['scenarios'][0]['total']);
+        self::assertSame(52000, $histReplayed->data['override']['comparison'][0]['payable_delta']);
     }
 
     public function test_invalid_incompatible_expired_capacity_coupon_and_scope_alternatives_rejected(): void
@@ -216,10 +258,24 @@ final class PromotionalOverrideFoundationTest extends TestCase
             OverrideRequest::alternative([5], 'customer_request'), 'owner:1', 1,
         ));
 
-        // Incompatible pair [1, 2]
+        // Multi-campaign manual alternative rejected under R2
+        $expectCode('override_campaigns', 422, fn () => OverrideRequest::alternative([1, 2], 'customer_request'));
+        $expectCode('override_campaigns', 422, fn () => OverrideRequest::fromInput([
+            'mode' => 'alternative', 'campaigns' => [1, 2], 'reason_code' => 'customer_request',
+        ], false));
+
+        // Incompatible pair [1, 2] on historical replay still rejected
+        $histBadPair = OverrideRequest::fromStoredData([
+            'mode' => 'alternative',
+            'campaigns' => [1, 2],
+            'discretionary_discount' => null,
+            'reason_code' => 'customer_request',
+            'reason_detail' => null,
+            'attestation' => ['customer_agreed' => true, 'higher_payable_agreed' => false, 'delivery_benefit_loss_agreed' => false],
+        ]);
         $expectCode('override_incompatible', 422, fn () => AdvancedEvaluator::evaluateOverride(
             $rawLines, [8000], $rules, $compat, $now, null, $avail, 1,
-            OverrideRequest::alternative([1, 2], 'customer_request'), 'owner:1', 1,
+            $histBadPair, 'owner:1', 1, allowHistoricalMultiCampaign: true,
         ));
 
         // Delivery rule when one scenario in unknown zone has 0 fee requires zone resolution

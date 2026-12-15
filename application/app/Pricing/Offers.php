@@ -75,7 +75,7 @@ FROM (
     JOIN order_revisions AS r ON r.order_id = o.id AND r.revision = o.revision
     JOIN JSON_TABLE(r.pricing, '$.scenarios[0].campaigns[*]' COLUMNS(cid BIGINT UNSIGNED PATH '$')) AS j
     WHERE o.status IN ('confirmed', 'packed', 'dispatched')
-      AND BINARY r.pricing_version IN ('bdt-net-v3', 'bdt-net-v4')
+      AND BINARY r.pricing_version IN ('bdt-net-v3', 'bdt-net-v4', 'bdt-net-v5')
       AND r.pricing IS NOT NULL
 ) AS usage_rows
 WHERE cid > 0

@@ -6,7 +6,8 @@ namespace App\Pricing\Advanced;
 
 // Immutable validated D3 promotional override request for authenticated Instagram orders.
 // Supports two canonical override modes:
-//   - alternative: explicitly select another genuinely eligible offer (or mutually compatible stack)
+//   - alternative: explicitly select exactly one genuinely eligible campaign (R2)
+//     (historical stored bdt-net-v4 records may still replay previously valid 1–4 campaign stacks)
 //   - discretionary: fixed whole-taka merchandise discount replacing automatic promotional selection
 // Plus an explicit `automatic` sentinel (returned as null by fromInput) to clear an override on edit.
 final readonly class OverrideRequest
@@ -34,6 +35,12 @@ final readonly class OverrideRequest
 
     public const ATTESTATION_NOTICE = 'Owner attestation records that the owner disclosed these terms and obtained customer agreement; it is not independently verified customer consent.';
 
+    public const PRESERVED_AMENDMENT_ATTESTED_KIND = 'owner_attested_preserved_amendment';
+
+    public const PRESERVED_AMENDMENT_RECORDED_KIND = 'owner_recorded_preserved_amendment';
+
+    public const PRESERVED_AMENDMENT_NOTICE = 'Preserved amendment carries forward the original agreed override entitlement; commercial changes record owner attestation of renewed customer agreement and are not independently verified customer consent.';
+
     /**
      * @param  list<int>  $campaigns
      */
@@ -46,10 +53,11 @@ final readonly class OverrideRequest
         public bool $customerAgreed,
         public bool $higherPayableAgreed,
         public bool $deliveryBenefitLossAgreed,
+        public bool $fromHistoricalRecord = false,
     ) {}
 
     /**
-     * Construct a validated alternative-offer override request.
+     * Construct a validated single-campaign alternative-offer override request (R2).
      *
      * @param  array<mixed>  $campaigns
      */
@@ -61,7 +69,7 @@ final readonly class OverrideRequest
         bool $higherPayableAgreed = false,
         bool $deliveryBenefitLossAgreed = false,
     ): self {
-        $normalizedCampaigns = self::normalizeCampaigns($campaigns);
+        $normalizedCampaigns = self::normalizeCampaigns($campaigns, allowHistoricalMultiCampaign: false);
         [$code, $detail] = self::normalizeReason($reasonCode, $reasonDetail);
 
         return new self(
@@ -73,6 +81,7 @@ final readonly class OverrideRequest
             customerAgreed: $customerAgreed,
             higherPayableAgreed: $higherPayableAgreed,
             deliveryBenefitLossAgreed: $deliveryBenefitLossAgreed,
+            fromHistoricalRecord: false,
         );
     }
 
@@ -168,16 +177,19 @@ final readonly class OverrideRequest
     }
 
     /**
-     * Reconstruct an OverrideRequest from a persisted bdt-net-v4 `$.override` block for canonical replay.
+     * Reconstruct an OverrideRequest from a persisted bdt-net-v4 `$.override` block (or a bdt-net-v5
+     * `$.override` + `$.provenance.origin_attestation` pair) for canonical historical replay and
+     * preserved amendments. Preserves previously valid historical multi-campaign records (1..4).
      *
      * @param  array<string, mixed>  $overrideData
+     * @param  ?array<string, mixed>  $attestationOverride
      */
-    public static function fromStoredData(array $overrideData): self
+    public static function fromStoredData(array $overrideData, ?array $attestationOverride = null): self
     {
         $mode = $overrideData['mode'] ?? null;
         $reasonCode = $overrideData['reason_code'] ?? null;
         $reasonDetail = $overrideData['reason_detail'] ?? null;
-        $attestation = $overrideData['attestation'] ?? null;
+        $attestation = $attestationOverride ?? ($overrideData['attestation'] ?? null);
 
         if (! is_string($mode) || ! is_string($reasonCode) || ($reasonDetail !== null && ! is_string($reasonDetail))
             || ! is_array($attestation) || ! is_bool($attestation['customer_agreed'] ?? null)
@@ -190,14 +202,19 @@ final readonly class OverrideRequest
             if (($overrideData['discretionary_discount'] ?? null) !== null || ! is_array($overrideData['campaigns'] ?? null)) {
                 throw PricingException::invariant('Malformed stored alternative override parameters.');
             }
+            $normalizedCampaigns = self::normalizeCampaigns($overrideData['campaigns'], allowHistoricalMultiCampaign: true);
+            [$code, $detail] = self::normalizeReason($reasonCode, $reasonDetail);
 
-            return self::alternative(
-                $overrideData['campaigns'],
-                $reasonCode,
-                $reasonDetail,
-                $attestation['customer_agreed'],
-                $attestation['higher_payable_agreed'],
-                $attestation['delivery_benefit_loss_agreed'],
+            return new self(
+                mode: self::MODE_ALTERNATIVE,
+                campaigns: $normalizedCampaigns,
+                discretionaryDiscount: null,
+                reasonCode: $code,
+                reasonDetail: $detail,
+                customerAgreed: $attestation['customer_agreed'],
+                higherPayableAgreed: $attestation['higher_payable_agreed'],
+                deliveryBenefitLossAgreed: $attestation['delivery_benefit_loss_agreed'],
+                fromHistoricalRecord: true,
             );
         }
 
@@ -205,14 +222,19 @@ final readonly class OverrideRequest
             if (($overrideData['campaigns'] ?? null) !== [] || ! is_int($overrideData['discretionary_discount'] ?? null)) {
                 throw PricingException::invariant('Malformed stored discretionary override parameters.');
             }
+            self::validateDiscountAmount($overrideData['discretionary_discount']);
+            [$code, $detail] = self::normalizeReason($reasonCode, $reasonDetail);
 
-            return self::discretionary(
-                $overrideData['discretionary_discount'],
-                $reasonCode,
-                $reasonDetail,
-                $attestation['customer_agreed'],
-                $attestation['higher_payable_agreed'],
-                $attestation['delivery_benefit_loss_agreed'],
+            return new self(
+                mode: self::MODE_DISCRETIONARY,
+                campaigns: [],
+                discretionaryDiscount: $overrideData['discretionary_discount'],
+                reasonCode: $code,
+                reasonDetail: $detail,
+                customerAgreed: $attestation['customer_agreed'],
+                higherPayableAgreed: $attestation['higher_payable_agreed'],
+                deliveryBenefitLossAgreed: $attestation['delivery_benefit_loss_agreed'],
+                fromHistoricalRecord: true,
             );
         }
 
@@ -249,10 +271,14 @@ final readonly class OverrideRequest
      * @param  array<mixed>  $campaigns
      * @return list<int>
      */
-    private static function normalizeCampaigns(array $campaigns): array
+    private static function normalizeCampaigns(array $campaigns, bool $allowHistoricalMultiCampaign): array
     {
-        if (! array_is_list($campaigns) || $campaigns === [] || count($campaigns) > Workload::MAX_STACK_MERCHANDISE_RULES + 1) {
-            throw PricingException::invalid('override_campaigns', 'Select between 1 and '.(Workload::MAX_STACK_MERCHANDISE_RULES + 1).' eligible campaigns.');
+        $max = $allowHistoricalMultiCampaign ? (Workload::MAX_STACK_MERCHANDISE_RULES + 1) : 1;
+        if (! array_is_list($campaigns) || $campaigns === [] || count($campaigns) > $max) {
+            $message = $allowHistoricalMultiCampaign
+                ? 'Select between 1 and '.$max.' eligible campaigns.'
+                : 'Select exactly one eligible campaign for a manual alternative override.';
+            throw PricingException::invalid('override_campaigns', $message);
         }
         $seen = [];
         $out = [];

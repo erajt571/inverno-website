@@ -10,6 +10,7 @@ use App\Pricing\Advanced\Compatibility;
 use App\Pricing\Advanced\ExactMath;
 use App\Pricing\Advanced\OverridePrice;
 use App\Pricing\Advanced\OverrideRequest;
+use App\Pricing\Advanced\PreservedOverridePrice;
 use App\Pricing\Advanced\PricingException;
 use App\Pricing\Advanced\RuleDefinition;
 use App\Pricing\Advanced\Workload;
@@ -60,11 +61,12 @@ final readonly class RetainedPricing
     public static function fromRevision(object $revision, array $shippedLines): ?self
     {
         $version = $revision->pricing_version ?? null;
-        if (! in_array($version, [AdvancedPrice::VERSION, OverridePrice::VERSION], true)) {
+        if (! in_array($version, [AdvancedPrice::VERSION, OverridePrice::VERSION, PreservedOverridePrice::VERSION], true)) {
             return null;
         }
         $data = Agreement::data($revision);
-        if ($version === OverridePrice::VERSION && ($data['selection_mode'] ?? null) === OverrideRequest::MODE_DISCRETIONARY) {
+        $isOverrideVersion = in_array($version, [OverridePrice::VERSION, PreservedOverridePrice::VERSION], true);
+        if ($isOverrideVersion && ($data['selection_mode'] ?? null) === OverrideRequest::MODE_DISCRETIONARY) {
             return null;
         }
         $scenario = $data['scenarios'][0] ?? null;
@@ -84,7 +86,7 @@ final readonly class RetainedPricing
 
         [$applicableDefs, , $compatVersion] = Agreement::advancedRulesAndCompatibility(
             $data,
-            allowNullCompatForOverride: $version === OverridePrice::VERSION,
+            allowNullCompatForOverride: $isOverrideVersion,
         );
 
         $defByCampaign = [];

@@ -6,6 +6,7 @@ namespace App\Finance;
 
 use App\Pricing\Advanced\AdvancedPrice;
 use App\Pricing\Advanced\OverridePrice;
+use App\Pricing\Advanced\PreservedOverridePrice;
 use App\Pricing\Agreement;
 use App\Pricing\NetPrice;
 use Illuminate\Support\Facades\DB;
@@ -20,7 +21,7 @@ final class Obligations
         $revisions = DB::table('order_revisions as r')->join('order_seals as s', fn ($join) => $join
             ->on('r.order_id', 's.order_id')->on('r.revision', 's.revision'))
             ->where('r.order_id', $order->id)->orderBy('r.revision')
-            ->get(['r.id', 'r.pricing', 'r.revision', 'r.pricing_version', 'r.operation_id', 'r.agreed_at', 'r.subtotal',
+            ->get(['r.id', 'r.order_id', 'r.pricing', 'r.revision', 'r.pricing_version', 'r.operation_id', 'r.agreed_at', 'r.subtotal',
                 'r.total_min', 'r.total_max', 'r.fee_min', 'r.fee_max', 'r.delivery_agreed', 's.line_count']);
         $lines = DB::table('order_lines')->whereIn('revision_id', $revisions->pluck('id'))->orderBy('id')
             ->get(['id', 'sku_id', 'edition_id', 'revision_id', 'quantity', 'unit_price', 'line_total'])->groupBy('revision_id');
@@ -34,7 +35,7 @@ final class Obligations
         $facts = [];
         foreach ($revisions as $r) {
             $edit = $edits->get($r->revision);
-            $isNet = in_array($r->pricing_version, [NetPrice::VERSION, AdvancedPrice::VERSION, OverridePrice::VERSION], true);
+            $isNet = in_array($r->pricing_version, [NetPrice::VERSION, AdvancedPrice::VERSION, OverridePrice::VERSION, PreservedOverridePrice::VERSION], true);
             abort_unless($r->revision === count($facts) + 1 && ($r->pricing_version === 'bdt-whole-v1' || $isNet)
                 && ($r->revision === 1 || $edit?->operation_id === $r->operation_id)
                 && $r->total_max <= Funds::MAX && $r->line_count > 0, 409, 'Payment review required');

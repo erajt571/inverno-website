@@ -12,6 +12,10 @@ const rows = ref(
   items
     .map((i) => ({
       line: i.line,
+      name: i.name,
+      kind: i.kind,
+      colour: i.colour ?? null,
+      size: i.size ?? null,
       waiting: i.quantity - i.received - i.lost,
       here: i.received - i.sellable - i.damaged,
       quantity: i.quantity - i.received - i.lost,
@@ -22,6 +26,22 @@ const rows = ref(
     }))
     .filter((i) => i.waiting + i.here > 0),
 )
+function rowLabel(r: (typeof rows.value)[number]) {
+  if (r.name) {
+    return (
+      r.name +
+      ' · ' +
+      variant({
+        name: r.name,
+        kind: r.kind ?? 'single',
+        colour: r.colour,
+        size: r.size,
+      })
+    )
+  }
+  const orig = order.lines[order.balance.delivery!.shipped.indexOf(r.line)]
+  return orig ? orig.name + ' · ' + variant(orig) : 'Returned piece'
+}
 const mode = ref(rows.value.some((i) => i.here) ? 'inspect' : 'together')
 const checked = ref(false)
 const confirmed = ref(false)
@@ -67,15 +87,7 @@ function submit() {
       </select></label
     >
     <div v-for="r in rows" :key="r.line" @input="checked = confirmed = false">
-      <strong v-if="!back"
-        >{{
-          order.lines[order.balance.delivery!.shipped.indexOf(r.line)].name
-        }}
-        ·
-        {{
-          variant(order.lines[order.balance.delivery!.shipped.indexOf(r.line)])
-        }}</strong
-      >
+      <strong v-if="!back">{{ rowLabel(r) }}</strong>
       <p>{{ r.waiting }} expected · {{ r.here }} awaiting inspection</p>
       <label v-if="mode === 'receive'"
         >Received now<input

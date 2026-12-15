@@ -754,7 +754,7 @@ final class ReplacementReturnFoundationTest extends OrderTestCase
         self::assertCount(1, $studio['eligible_replacements']);
         $repElig = $studio['eligible_replacements'][0];
 
-        // Checkpoint 1 safety gate: CaseStock::prepare() MUST NOT expose incomplete live replacement creation yet!
+        // Checkpoint 2 transactional preparation: CaseStock::prepare() accepts valid origin and rejects forged/cross-order origin.
         DB::transaction(function () use ($repElig, $stamp): void {
             $input = [
                 'action' => 'case', 'reference' => $this->ref, 'version' => 4, 'revision' => 1,
@@ -765,7 +765,14 @@ final class ReplacementReturnFoundationTest extends OrderTestCase
                 ],
             ];
             $stock = CaseStock::lock($input);
-            $this->denied(422, fn () => $stock->prepare($input));
+            $prepared = $stock->prepare($input);
+            self::assertSame($repElig['origin'], $prepared['payload']['origin']);
+            $crossOrder = $input;
+            $crossOrder['payload']['origin']['order_id'] = $this->orderId + 999;
+            $this->denied(409, fn () => $stock->prepare($crossOrder));
+            $unaccepted = $input;
+            $unaccepted['payload']['source'] = 'returning';
+            $this->denied(422, fn () => $stock->prepare($unaccepted));
         });
 
         // Persist an authentic version-5 child replacement request directly to prove MariaDB triggers + Ledger::read() replay!

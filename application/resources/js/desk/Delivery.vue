@@ -30,7 +30,9 @@ const {
 const emit = defineEmits<{ go: [string, string] }>()
 const shipped = replacement?.line ? [replacement.line] : order.lines
 const originalFee = replacement?.fee ?? order.terms.fee_max
-const dependent = !replacement && order.balance.dependent
+const dependent = !replacement
+  ? order.balance.dependent
+  : !!replacement.has_committed_child
 const mode = ref(d.state === 'pending' ? 'delivered' : d.state)
 const day = ref(d.day || d.today)
 const charge = ref(decimal(d.fee))
@@ -268,6 +270,10 @@ function record(action: 'outcome' | 'collection') {
           Safeguard applied: suppressed {{ money(d.promotion_adjustment.liability_increase_suppressed) }} liability increase so customer is not charged more than originally agreed.
         </p>
       </div>
+      <p v-if="replacement?.has_committed_child" class="hint">
+        A later return depends on this replacement delivery. Earlier outcome
+        facts stay locked.
+      </p>
       <button
         v-if="
           !dependent && !replacement?.back.some((b) => b.received || b.lost)
@@ -470,7 +476,11 @@ function record(action: 'outcome' | 'collection') {
       </p>
     </template>
     <p v-if="dependent && d.collection">
-      Original receipt linked to return history.
+      {{
+        replacement
+          ? 'Replacement receipt linked to later return history.'
+          : 'Original receipt linked to return history.'
+      }}
       <a href="/settlements">Review REDX corrections</a>
     </p>
     <button v-else-if="!collection" @click="collection = true">

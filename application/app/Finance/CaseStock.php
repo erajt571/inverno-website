@@ -8,6 +8,7 @@ use App\Inventory\Balance;
 use App\Orders\Selection;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 // Live effects only. Replay reads sealed facts without touching today's stock.
 final readonly class CaseStock
@@ -22,10 +23,16 @@ final readonly class CaseStock
         $ids = DB::table('order_lines as l')->join('order_revisions as r', 'r.id', 'l.revision_id')
             ->where('r.order_id', $id)->where('r.revision', $input['revision'])->pluck('l.sku_id')
             ->merge(DB::table('case_tasks')->where('order_id', $id)->whereNotNull('replacement_sku')->distinct()->pluck('replacement_sku'));
+        if (Schema::hasTable('case_origins')) {
+            $ids = $ids->merge(DB::table('case_origins')->where('order_id', $id)->distinct()->pluck('sku_id'));
+        }
         $payload = $input['payload'] ?? null;
         abort_unless(is_array($payload), 422);
         if (is_int($payload['sku'] ?? null)) {
             $ids->push($payload['sku']);
+        }
+        if (is_array($payload['origin'] ?? null) && is_int($payload['origin']['sku_id'] ?? null) && $payload['origin']['sku_id'] > 0) {
+            $ids->push($payload['origin']['sku_id']);
         }
         foreach (is_array($payload['items'] ?? null) ? $payload['items'] : [] as $item) {
             if (is_int($item['actual_sku'] ?? null)) {
@@ -47,7 +54,7 @@ final readonly class CaseStock
             abort_unless($step === 'approve', 422);
         }
         $fields = match ($step) {
-            'request' => ['source', 'reason', 'items', 'received_at', 'requested_at'],
+            'request' => ['source', 'reason', 'items', 'received_at', 'requested_at', 'origin'],
             'approve' => ['treatment', 'agreed', 'fee', 'sku', 'quantity', 'price', 'exception', 'fingerprint'],
             'receive','receive_back' => ['items'],
             'inspect','inspect_back' => ['items', 'received', 'approved'],
@@ -63,6 +70,10 @@ final readonly class CaseStock
             && array_diff(array_keys($p), $fields) === [], 422);
         foreach (['agreed', 'received', 'approved', 'exception', 'handed_over', 'exact_agreed', 'withdraw'] as $field) {
             abort_if(array_key_exists($field, $p) && ! is_bool($p[$field]), 422);
+        }
+        if ($step === 'request' && array_key_exists('origin', $p)) {
+            $p['origin'] = CaseOrigin::validateInput($p['origin'], $this->id);
+            abort_unless(($p['source'] ?? null) === 'accepted', 422, 'Check return source');
         }
         if ($step === 'approve' && array_key_exists('fingerprint', $p)) {
             abort_unless(is_string($p['fingerprint']) && preg_match('/\A[a-f0-9]{64}\z/', $p['fingerprint']), 422);

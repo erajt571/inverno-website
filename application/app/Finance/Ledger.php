@@ -610,6 +610,9 @@ final class Ledger
                         $details['adjustment_version'] = RetainedPricing::ADJUSTMENT_VERSION;
                     }
                 }
+            } elseif ($kind === 'case' && ($details['step'] ?? null) === 'request' && array_key_exists('origin', $details['payload'])) {
+                abort_unless($ledger->book !== null, 409, 'Check return source');
+                $details['payload']['origin'] = $ledger->book->canonicalOrigin($details['payload']['origin']);
             } elseif ($kind === 'case' && ($details['step'] ?? null) === 'approve') {
                 $submittedFp = $details['payload']['fingerprint'] ?? null;
                 unset($details['payload']['fingerprint']);
@@ -670,6 +673,13 @@ final class Ledger
             }
             DB::table('parcel_reports')->insert($report);
             self::check($report, DB::table('parcel_reports')->where('operation_id', $op)->lockForUpdate()->firstOrFail());
+            if ($kind === 'case' && ($details['step'] ?? null) === 'request' && $ledger->book !== null) {
+                $originRecord = $ledger->book->originRecord($ledger->entry, $op, (string) $report['details']);
+                if ($originRecord !== null) {
+                    DB::table('case_origins')->insert($originRecord);
+                    self::check($originRecord, DB::table('case_origins')->where('order_id', $order->id)->where('case_no', $ledger->entry)->lockForUpdate()->firstOrFail());
+                }
+            }
         } else {
             abort_if(isset($input['reason']) || isset($input['case_no']), 422);
             $event = $ledger->payment($data);

@@ -369,6 +369,10 @@ export type ReturnItem = {
   lost: number
   credit?: number
   original_net_credit?: number
+  name?: string
+  kind?: string
+  colour?: string | null
+  size?: string | null
   unit_details?: {
     from: number
     qty: number
@@ -378,6 +382,35 @@ export type ReturnItem = {
     campaign: number | null
     version: number | null
   }[]
+}
+export type EligibleReplacement = {
+  parent_case: number
+  shipment: number
+  outcome: number
+  line: number
+  order_id: number
+  kind: 'replacement'
+  label: string
+  day: string
+  accepted: number
+  remaining: number
+  depth: number
+  sku_id: number
+  edition_id: number
+  unit_price: number
+  name: string
+  item_kind: string
+  colour: string | null
+  size: string | null
+  origin: {
+    kind: 'replacement'
+    order_id: number
+    parent_case: number
+    shipment: number
+    outcome: number
+    sku_id: number
+    edition_id: number
+  }
 }
 export type ServiceCase = {
   history: { step: string; created_at: string; gross: number | null }[]
@@ -428,6 +461,21 @@ export type ServiceCase = {
   deadline: string | null
   inspected: boolean
   back_complete: boolean
+  parent_case?: number | null
+  source_kind?: 'original' | 'replacement'
+  source_label?: string
+  source_day?: string | null
+  has_committed_child?: boolean
+  parent_gross_verified?: boolean
+  source_item?: {
+    name: string
+    kind: string
+    colour: string | null
+    size: string | null
+    unit_price: number
+    sku_id: number
+    edition_id: number
+  }
 }
 export const stages: Record<string, string> = {
   requested: 'Review request',
@@ -450,6 +498,7 @@ export type Order = Header & {
     dependent: boolean
     cases: ServiceCase[]
     eligible: Record<number, Record<string, number>>
+    eligible_replacements?: EligibleReplacement[]
     history: Payment[]
     since?: string
     delivery: Delivery | null
@@ -659,6 +708,18 @@ export const problems: Record<string, string> = {
     'Choose either automatic pricing or an override, not both.',
   'Live automatic comparison is available on preview only.':
     'Remove live comparison mode before saving.',
+  'Check return source':
+    'Choose an eligible delivered piece from this order before saving.',
+  'Source order mismatch':
+    'This return source belongs to another order. Refresh and review the order.',
+  'No accepted replacement units':
+    'Only accepted replacement pieces can open a new return or exchange.',
+  'Return lineage depth exceeded':
+    'This order has reached the maximum linked replacement chain limit.',
+  'Child case depends on replacement outcome':
+    'A later return depends on this replacement delivery. Earlier outcome facts stay locked.',
+  'Replacement returns do not support promotional recalculation':
+    'Replacement returns use their agreed replacement price only.',
 }
 export class Declined extends Error {
   constructor(

@@ -36,19 +36,37 @@ const fee = ref('0')
 const exception = ref(false)
 const agree = ref(false)
 
+const isReplacementReturn = c.source_kind === 'replacement'
+const grossReady =
+  c.parent_gross_verified ?? order.balance.delivery?.gross !== null
 const isAdvancedReturn = computed(
   () =>
+    !isReplacementReturn &&
     c.source === 'accepted' &&
     (!!order.balance.delivery?.advanced_promotional || !!c.promotion_options),
 )
 const isPromoOrDiscretionary = computed(
   () =>
+    !isReplacementReturn &&
     c.source === 'accepted' &&
     (isAdvancedReturn.value ||
       !!order.price[0]?.campaign ||
       (order.price[0]?.campaigns?.length ?? 0) > 0 ||
       (order.price[0]?.discount ?? 0) > 0),
 )
+function itemName(i: ServiceCase['items'][number]) {
+  if (i.name) {
+    const details = variant({
+      name: i.name,
+      kind: i.kind ?? 'single',
+      colour: i.colour ?? null,
+      size: i.size ?? null,
+    })
+    return details ? i.name + ' · ' + details : i.name
+  }
+  const orig = order.lines[order.balance.delivery!.shipped.indexOf(i.line)]
+  return orig ? orig.name : 'Piece'
+}
 
 const originalNet = ref(false)
 const treatment = ref<'original_net' | 'retained_basket'>('original_net')
@@ -200,17 +218,26 @@ function approve() {
     :open="!closed"
     @input="dirty = true"
   >
-    <summary>Case {{ c.number }} · {{ stages[c.stage] }}</summary>
+    <summary>
+      Case {{ c.number }} · {{ stages[c.stage] }}
+      <span v-if="isReplacementReturn"> · {{ c.source_label }}</span>
+    </summary>
+    <p v-if="isReplacementReturn" class="originTag">
+      From {{ c.source_label }} (Case {{ c.parent_case }}) · Delivered
+      {{ c.source_day }}
+    </p>
     <p>
       {{ reasons[c.reason] }} ·
       {{
-        c.source === 'accepted'
-          ? 'Customer return'
-          : 'Already excluded from delivery'
+        isReplacementReturn
+          ? 'Accepted replacement return'
+          : c.source === 'accepted'
+            ? 'Customer return'
+            : 'Already excluded from delivery'
       }}
     </p>
     <p v-for="i in c.items" :key="i.line">
-      {{ order.lines[order.balance.delivery!.shipped.indexOf(i.line)].name }} ×
+      {{ itemName(i) }} ×
       {{ i.quantity }}
       <small v-if="i.received || i.lost">
         {{ i.received }} received · {{ i.sellable }} sellable ·
@@ -449,7 +476,11 @@ function approve() {
 
         <template v-else>
           <p v-if="total !== null">
-            Credit {{ money(c.credit) }} · New charges {{ money(total) }}<br />
+            Credit {{ money(c.credit) }}
+            <span v-if="isReplacementReturn">
+              (against {{ (c.source_label || 'replacement').toLowerCase() }})
+            </span>
+            · New charges {{ money(total) }}<br />
             <strong>
               {{ total > c.credit ? 'Additional charge' : 'Reduction' }} ·
               {{ money(Math.abs(total - c.credit)) }}
@@ -510,8 +541,12 @@ function approve() {
         "
       >
         <strong>Replacement COD · {{ money(c.due) }}</strong>
-        <p v-if="order.balance.delivery?.gross === null" class="risk">
-          Verify original collection first, including zero.
+        <p v-if="!grossReady" class="risk">
+          {{
+            isReplacementReturn
+              ? 'Verify earlier delivery collections first, including zero.'
+              : 'Verify original collection first, including zero.'
+          }}
         </p>
         <label
           >Replacement tracking<input
@@ -530,7 +565,7 @@ function approve() {
         >
         <button
           class="primary full"
-          :disabled="!!shortage || order.balance.delivery?.gross === null"
+          :disabled="!!shortage || !grossReady"
         >
           Record replacement handover
         </button>
@@ -576,8 +611,12 @@ function approve() {
         />
       </template>
       <template v-if="['shipped', 'review'].includes(c.stage)">
-        <p v-if="order.balance.delivery?.gross === null">
-          Check original collection before closing.
+        <p v-if="!grossReady">
+          {{
+            isReplacementReturn
+              ? 'Check earlier delivery collections before closing.'
+              : 'Check original collection before closing.'
+          }}
         </p>
         <button
           v-else-if="
@@ -662,5 +701,13 @@ select {
 .hint {
   font-size: 13px;
   color: #596252;
+}
+.originTag {
+  font-size: 13px;
+  color: #414b36;
+  background: #f3f4ee;
+  border-radius: 6px;
+  padding: 6px 10px;
+  margin: 6px 0 8px;
 }
 </style>

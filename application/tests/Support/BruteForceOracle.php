@@ -426,72 +426,107 @@ final class BruteForceOracle
         $totalDiscTaka = $exactBps > 0 ? intdiv($exactBps + 9999, 10000) : 0;
         $totalDisc = $totalDiscTaka * 100;
 
-        // Stage 1: rule-level whole-taka shares.
+        // Allocate whole-taka discounts across individual flat units U[0..N-1] directly:
+        // - Exact-integer rules keep their exact benefit.
+        // - Fractional rules are ranked by largest exact remainder DESC, breaking ties
+        //   EXCLUSIVELY by the smallest flat unit index u (canonical sku, edition, ordinal)
+        //   whose whole-taka discount increases when the rule goes from floor to ceil.
+        $allocateFlatRule = static function (array $r, array $rIdx, int $targetTaka) use ($units): array {
+            $out = [];
+            if ($r['type'] === 'bxgy' && $r['reward_type'] === 'fixed') {
+                $cap = intdiv($r['value'], 100);
+                foreach ($rIdx as $u) {
+                    $out[$u] = min(intdiv($units[$u]['price'], 100), $cap);
+                }
+
+                return $out;
+            }
+            $denom = 0;
+            foreach ($rIdx as $u) {
+                $denom += intdiv($units[$u]['price'], 100);
+            }
+            $left = $targetTaka;
+            $uRems = [];
+            foreach ($rIdx as $u) {
+                $priceTaka = intdiv($units[$u]['price'], 100);
+                $prod = $targetTaka * $priceTaka;
+                $base = intdiv($prod, $denom);
+                $rem = $prod % $denom;
+                $out[$u] = $base;
+                $left -= $base;
+                if ($rem > 0) {
+                    $uRems[$u] = $rem;
+                }
+            }
+            $uOrder = array_keys($uRems);
+            usort($uOrder, static fn (int $a, int $b): int => [$uRems[$b], $a] <=> [$uRems[$a], $b]);
+            foreach ($uOrder as $u) {
+                if ($left <= 0) {
+                    break;
+                }
+                $out[$u]++;
+                $left--;
+            }
+
+            return $out;
+        };
+
         $ruleDiscTaka = array_fill(0, $p, 0);
+        $unitDiscTaka = array_fill(0, $n, 0);
         if ($p > 0) {
             $left = $totalDiscTaka;
             $rems = [];
+            $floorMaps = [];
+            $ceilMaps = [];
+            $incUnitIdx = [];
+            $rIdxByRule = [];
+
             for ($j = 0; $j < $p; $j++) {
-                $ruleDiscTaka[$j] = intdiv($best['rule_bps'][$j], 10000);
-                $left -= $ruleDiscTaka[$j];
+                $rCode = 2 * $j + 1;
+                $rIdx = [];
+                for ($u = 0; $u < $n; $u++) {
+                    if ($best['assign'][$u] === $rCode) {
+                        $rIdx[] = $u;
+                    }
+                }
+                $rIdxByRule[$j] = $rIdx;
+
+                $floor = intdiv($best['rule_bps'][$j], 10000);
                 $rem = $best['rule_bps'][$j] % 10000;
+                $ruleDiscTaka[$j] = $floor;
+                $left -= $floor;
+                $floorMaps[$j] = $allocateFlatRule($merch[$j], $rIdx, $floor);
+
                 if ($rem > 0) {
                     $rems[$j] = $rem;
+                    $ceilMaps[$j] = $allocateFlatRule($merch[$j], $rIdx, $floor + 1);
+                    $firstInc = $n;
+                    foreach ($rIdx as $u) {
+                        if ($ceilMaps[$j][$u] > $floorMaps[$j][$u]) {
+                            $firstInc = $u;
+                            break;
+                        }
+                    }
+                    $incUnitIdx[$j] = $firstInc;
                 }
             }
+
             $order = array_keys($rems);
-            usort($order, static fn (int $a, int $b): int => [$rems[$b], $a] <=> [$rems[$a], $b]);
+            usort($order, static fn (int $a, int $b): int => [$rems[$b], $incUnitIdx[$a]] <=> [$rems[$a], $incUnitIdx[$b]]);
+            $tookCeil = array_fill(0, $p, false);
             foreach ($order as $j) {
                 if ($left <= 0) {
                     break;
                 }
                 $ruleDiscTaka[$j]++;
+                $tookCeil[$j] = true;
                 $left--;
             }
-        }
 
-        // Stage 2: allocate each rule's whole-taka share directly across individual units u = 0..N-1.
-        $unitDiscTaka = array_fill(0, $n, 0);
-        for ($j = 0; $j < $p; $j++) {
-            $r = $merch[$j];
-            $rCode = 2 * $j + 1;
-            $rIdx = [];
-            for ($u = 0; $u < $n; $u++) {
-                if ($best['assign'][$u] === $rCode) {
-                    $rIdx[] = $u;
-                }
-            }
-            if ($r['type'] === 'bxgy' && $r['reward_type'] === 'fixed') {
-                $cap = intdiv($r['value'], 100);
-                foreach ($rIdx as $u) {
-                    $unitDiscTaka[$u] = min(intdiv($units[$u]['price'], 100), $cap);
-                }
-            } else {
-                $denom = 0;
-                foreach ($rIdx as $u) {
-                    $denom += intdiv($units[$u]['price'], 100);
-                }
-                $left = $ruleDiscTaka[$j];
-                $uRems = [];
-                foreach ($rIdx as $u) {
-                    $priceTaka = intdiv($units[$u]['price'], 100);
-                    $prod = $ruleDiscTaka[$j] * $priceTaka;
-                    $base = intdiv($prod, $denom);
-                    $rem = $prod % $denom;
-                    $unitDiscTaka[$u] = $base;
-                    $left -= $base;
-                    if ($rem > 0) {
-                        $uRems[$u] = $rem;
-                    }
-                }
-                $uOrder = array_keys($uRems);
-                usort($uOrder, static fn (int $a, int $b): int => [$uRems[$b], $a] <=> [$uRems[$a], $b]);
-                foreach ($uOrder as $u) {
-                    if ($left <= 0) {
-                        break;
-                    }
-                    $unitDiscTaka[$u]++;
-                    $left--;
+            for ($j = 0; $j < $p; $j++) {
+                $chosen = $tookCeil[$j] ? $ceilMaps[$j] : $floorMaps[$j];
+                foreach ($rIdxByRule[$j] as $u) {
+                    $unitDiscTaka[$u] = $chosen[$u];
                 }
             }
         }

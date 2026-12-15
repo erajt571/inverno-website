@@ -5,8 +5,14 @@ declare(strict_types=1);
 namespace App\Pricing\Advanced;
 
 // Exact publication-time and evaluation-time workload validator.
-// Designed for P4E2 publication guards to reject unsupported compatibility
-// graphs and repetition combinations before they can reach production quotes.
+// Enforces conservative, measurable upper bounds covering:
+// - published campaign count (32)
+// - stacked merchandise rules per combination (3, +1 delivery = 4)
+// - compatible multi-rule combinations (64)
+// - total Min-Cost Max-Flow solves across standalone BxGy reconstruction,
+//   overlapping search evaluations, and final lexicographic reconstruction (128)
+// - cumulative standalone BxGy minimum-spend scan repetitions (256)
+// - exact immutable rule-version and rule-definition binding to Compatibility.
 final class Workload
 {
     // Preserves existing Inverno technical boundaries without shrinking general basket limits.
@@ -17,12 +23,14 @@ final class Workload
     public const MAX_PUBLISHED_CAMPAIGNS = 32;
 
     // Supported exact stacking and solver complexity limits (calibrated by pinned PHP 8.4.28 benchmarks
-    // so worst-case 100-row / 9,999-unit baskets stay bounded well within A07 checkout latency targets).
+    // so worst-case 100-row / 9,999-unit baskets stay bounded within conservative checkout targets).
     public const MAX_STACK_MERCHANDISE_RULES = 3;
 
     public const MAX_COMPATIBLE_COMBINATIONS = 64;
 
     public const MAX_FLOW_SOLVES = 128;
+
+    public const MAX_STANDALONE_SPEND_BXGY_SCANS = 256;
 
     /** @return array<string, int> */
     public static function limits(): array
@@ -34,6 +42,7 @@ final class Workload
             'max_stack_merchandise_rules' => self::MAX_STACK_MERCHANDISE_RULES,
             'max_compatible_combinations' => self::MAX_COMPATIBLE_COMBINATIONS,
             'max_flow_solves' => self::MAX_FLOW_SOLVES,
+            'max_standalone_spend_bxgy_scans' => self::MAX_STANDALONE_SPEND_BXGY_SCANS,
         ];
     }
 
@@ -61,6 +70,10 @@ final class Workload
             $byId[$rule->campaign] = $rule;
         }
 
+        // Verify the compatibility object was validated against this exact rule set,
+        // immutable versions, and canonical rule definitions (never IDs alone).
+        $compatibility->assertMatchesRules($rules);
+
         $count = count($rules);
         if ($count > self::MAX_PUBLISHED_CAMPAIGNS) {
             $violations[] = [
@@ -68,12 +81,31 @@ final class Workload
                 'message' => 'Active published campaign count exceeds the 32-campaign technical limit.',
             ];
 
-            return new WorkloadReport(false, $count, 0, 0, 0, [], $violations, self::limits());
+            return new WorkloadReport(false, $count, 0, 0, 0, 0, 0, 0, [], $violations, self::limits());
         }
 
-        // Verify the compatibility object covers this exact rule set.
-        if (count($compatibility->adjacency) !== $count || array_diff_key($compatibility->adjacency, $byId) !== []) {
-            throw PricingException::invalid('compatibility_mismatch', 'Compatibility graph does not match the supplied rule set.');
+        // Account for standalone exact solver work (computed once per campaign, fee-independent):
+        // - Every standalone bxgy rule executes at most 1 lexicographic FlowSolver reconstruction.
+        // - Every standalone bxgy rule with spend > 0 may scan up to its effective repetition cap.
+        $standaloneFlowSolves = 0;
+        $standaloneSpendScans = 0;
+        foreach ($rules as $rule) {
+            if ($rule->type === 'bxgy') {
+                $standaloneFlowSolves++;
+                if ($rule->spend > 0) {
+                    $effCap = min($rule->maxRepetitions, intdiv(self::MAX_BASKET_UNITS, $rule->minUnitsPerRepetition()));
+                    $standaloneSpendScans = self::addSaturated($standaloneSpendScans, $effCap, self::MAX_STANDALONE_SPEND_BXGY_SCANS + 1);
+                }
+            }
+        }
+
+        if ($standaloneSpendScans > self::MAX_STANDALONE_SPEND_BXGY_SCANS) {
+            $violations[] = [
+                'code' => 'max_standalone_spend_bxgy_scans',
+                'message' => 'Minimum-spend Buy X Get Y repetition workload exceeds maximum of '.self::MAX_STANDALONE_SPEND_BXGY_SCANS.' cumulative repetitions across active campaigns.',
+            ];
+
+            return new WorkloadReport(false, $count, 0, 0, $standaloneFlowSolves, 0, $standaloneFlowSolves, $standaloneSpendScans, [], $violations, self::limits());
         }
 
         // Canonical order: priority DESC, campaign ASC.
@@ -82,7 +114,7 @@ final class Workload
 
         $compatibleCombinations = 0;
         $maxStackMerchandise = 0;
-        $estimatedFlowSolves = 0;
+        $overlappingFlowSolves = 0;
         $cliques = [];
         /** @var array<string, bool> $countedMerchSubsets */
         $countedMerchSubsets = [];
@@ -93,11 +125,12 @@ final class Workload
             &$extend,
             &$compatibleCombinations,
             &$maxStackMerchandise,
-            &$estimatedFlowSolves,
+            &$overlappingFlowSolves,
             &$cliques,
             &$countedMerchSubsets,
             &$violations,
             &$aborted,
+            $standaloneFlowSolves,
             $ordered,
             $compatibility,
         ): void {
@@ -143,17 +176,18 @@ final class Workload
                         if (! isset($countedMerchSubsets[$merchKey])) {
                             $countedMerchSubsets[$merchKey] = true;
                             $cost = self::cliqueFlowSolves($merchOnly);
-                            if ($cost > self::MAX_FLOW_SOLVES - $estimatedFlowSolves) {
-                                $estimatedFlowSolves = self::MAX_FLOW_SOLVES + 1;
+                            $remainingBudget = self::MAX_FLOW_SOLVES - $standaloneFlowSolves - $overlappingFlowSolves;
+                            if ($cost > $remainingBudget) {
+                                $overlappingFlowSolves = self::MAX_FLOW_SOLVES - $standaloneFlowSolves + 1;
                                 $violations[] = [
                                     'code' => 'max_flow_solves',
-                                    'message' => 'Worst-case exact solver workload exceeds maximum of '.self::MAX_FLOW_SOLVES.' flow evaluations.',
+                                    'message' => 'Worst-case exact solver workload exceeds maximum of '.self::MAX_FLOW_SOLVES.' flow evaluations (including standalone and lexicographic reconstruction).',
                                 ];
                                 $aborted = true;
 
                                 return;
                             }
-                            $estimatedFlowSolves += $cost;
+                            $overlappingFlowSolves += $cost;
                         }
                     }
                     $cliques[] = array_map(static fn (RuleDefinition $r): int => $r->campaign, $cliqueRules);
@@ -174,12 +208,17 @@ final class Workload
 
         $extend([], 0, $candidates);
 
+        $estimatedFlowSolves = $standaloneFlowSolves + $overlappingFlowSolves;
+
         return new WorkloadReport(
             valid: $violations === [],
             publishedCampaigns: $count,
             compatibleCombinations: $compatibleCombinations,
             maxStackMerchandise: $maxStackMerchandise,
+            standaloneFlowSolves: $standaloneFlowSolves,
+            overlappingFlowSolves: $overlappingFlowSolves,
             estimatedFlowSolves: $estimatedFlowSolves,
+            standaloneSpendScans: $standaloneSpendScans,
             cliques: $cliques,
             violations: $violations,
             limits: self::limits(),
@@ -188,7 +227,8 @@ final class Workload
 
     /**
      * Exact worst-case Min-Cost Max-Flow solve count for one compatible clique,
-     * decomposing merchandise rules into static-overlap connected components.
+     * decomposing merchandise rules into static-overlap connected components and
+     * accounting for BOTH search evaluations and final lexicographic reconstruction.
      *
      * @param  list<RuleDefinition>  $cliqueRules
      */
@@ -197,7 +237,6 @@ final class Workload
         $merch = array_values(array_filter($cliqueRules, static fn (RuleDefinition $r): bool => $r->isMerchandise()));
         $mCount = count($merch);
         if ($mCount <= 1) {
-            // Single merchandise rule (plus optional delivery) is solved directly in O(L log L), 0 flow solves.
             return 0;
         }
 
@@ -224,7 +263,6 @@ final class Workload
             }
 
             if (count($component) <= 1) {
-                // Statically disjoint component solved independently in O(L log L).
                 continue;
             }
 
@@ -247,26 +285,25 @@ final class Workload
         $rCount = count($caps);
 
         if ($rCount === 0) {
-            // Overlapping percent-only rules: 1 Min-Cost Max-Flow solve.
+            // Overlapping percent-only rules: 1 direct lex-refined Min-Cost Max-Flow solve.
             return 1;
         }
         if ($rCount === 1) {
-            // 1 repeatable + percent(s): exact concave binary search on k.
-            return self::binarySearchEvalBudget($caps[0]);
+            // 1 repeatable + percent(s): exact concave binary search + 1 final lex reconstruction solve.
+            return self::addSaturated(self::binarySearchEvalBudget($caps[0]), 1);
         }
         if ($rCount === 2) {
-            // 2 overlapping repeatables: iterate smaller cap, binary-search larger cap.
-            $outer = $caps[0];
-            $inner = self::binarySearchEvalBudget($caps[1]);
+            // 2 overlapping repeatables: iterate smaller cap, binary-search larger cap + 1 final lex solve.
+            $search = self::mulSaturated($caps[0], self::binarySearchEvalBudget($caps[1]));
 
-            return self::mulSaturated($outer, $inner);
+            return self::addSaturated($search, 1);
         }
 
-        // 3 overlapping repeatables: iterate two smaller caps, binary-search largest cap.
+        // 3 overlapping repeatables: iterate two smaller caps, binary-search largest cap + 1 final lex solve.
         $outer = self::mulSaturated($caps[0], $caps[1]);
-        $inner = self::binarySearchEvalBudget($caps[2]);
+        $search = self::mulSaturated($outer, self::binarySearchEvalBudget($caps[2]));
 
-        return self::mulSaturated($outer, $inner);
+        return self::addSaturated($search, 1);
     }
 
     // Worst-case flow evaluations needed to binary-search the smallest maximum of a
@@ -286,9 +323,8 @@ final class Workload
         return min($kMax, 2 * $steps + 1);
     }
 
-    private static function addSaturated(int $a, int $b): int
+    private static function addSaturated(int $a, int $b, int $cap = self::MAX_FLOW_SOLVES + 1): int
     {
-        $cap = self::MAX_FLOW_SOLVES + 1;
         if ($a >= $cap || $b >= $cap || $a > $cap - $b) {
             return $cap;
         }
@@ -296,9 +332,8 @@ final class Workload
         return $a + $b;
     }
 
-    private static function mulSaturated(int $a, int $b): int
+    private static function mulSaturated(int $a, int $b, int $cap = self::MAX_FLOW_SOLVES + 1): int
     {
-        $cap = self::MAX_FLOW_SOLVES + 1;
         if ($a === 0 || $b === 0) {
             return 0;
         }

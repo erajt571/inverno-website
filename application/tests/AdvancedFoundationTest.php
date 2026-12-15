@@ -294,7 +294,9 @@ final class AdvancedFoundationTest extends TestCase
         self::assertFalse($r33->valid);
         self::assertSame('max_published_campaigns', $r33->violations[0]['code']);
 
-        // Exact MAX_FLOW_SOLVES=128 boundary: 127 accepted, 129+ rejected
+        // Exact MAX_FLOW_SOLVES=128 boundary (honest accounting: standalone + overlapping search + final lex):
+        // 3 overlapping repeatables (K=2, 3, 16) -> 2 standalone + (7 + 19 + 28 + 55) = 111 valid;
+        // raising K3 to 17 -> 2 + (7 + 23 + 34 + 67) = 133 rejected.
         $bxOkA = RuleDefinition::fromArray([
             'campaign' => 1, 'version' => 1, 'name' => 'OkA', 'type' => 'bxgy',
             'reward_type' => 'percent', 'value' => 5000, 'buy_quantity' => 1, 'get_quantity' => 1, 'max_repetitions' => 2,
@@ -305,24 +307,115 @@ final class AdvancedFoundationTest extends TestCase
         ]);
         $mixOkC = RuleDefinition::fromArray([
             'campaign' => 3, 'version' => 1, 'name' => 'OkC', 'type' => 'mix_match',
-            'reward_type' => 'percent', 'value' => 2500, 'bundle_quantity' => 2, 'max_repetitions' => 25,
+            'reward_type' => 'percent', 'value' => 2500, 'bundle_quantity' => 2, 'max_repetitions' => 16,
         ]);
         $okBoundary = Workload::analyze([$bxOkA, $bxOkB, $mixOkC], Compatibility::fromPairs([[1, 2], [1, 3], [2, 3]], [$bxOkA, $bxOkB, $mixOkC]));
         self::assertTrue($okBoundary->valid);
-        self::assertSame(127, $okBoundary->estimatedFlowSolves);
+        self::assertSame(2, $okBoundary->standaloneFlowSolves);
+        self::assertSame(109, $okBoundary->overlappingFlowSolves);
+        self::assertSame(111, $okBoundary->estimatedFlowSolves);
 
-        // Excessive overlapping repetition budget rejected (> MAX_FLOW_SOLVES = 128)
-        $bx1 = RuleDefinition::fromArray([
-            'campaign' => 1, 'version' => 1, 'name' => 'B1', 'type' => 'bxgy',
-            'reward_type' => 'percent', 'value' => 5000, 'buy_quantity' => 1, 'get_quantity' => 1, 'max_repetitions' => 12,
+        $mixOverC = RuleDefinition::fromArray([
+            'campaign' => 3, 'version' => 1, 'name' => 'OverC', 'type' => 'mix_match',
+            'reward_type' => 'percent', 'value' => 2500, 'bundle_quantity' => 2, 'max_repetitions' => 17,
         ]);
-        $bx2 = RuleDefinition::fromArray([
-            'campaign' => 2, 'version' => 1, 'name' => 'B2', 'type' => 'bxgy',
-            'reward_type' => 'percent', 'value' => 5000, 'buy_quantity' => 1, 'get_quantity' => 1, 'max_repetitions' => 500,
-        ]);
-        $repReport = Workload::analyze([$bx1, $bx2], Compatibility::fromPairs([[1, 2]], [$bx1, $bx2]));
-        self::assertFalse($repReport->valid);
-        self::assertSame('max_flow_solves', $repReport->violations[0]['code']);
+        $overBoundary = Workload::analyze([$bxOkA, $bxOkB, $mixOverC], Compatibility::fromPairs([[1, 2], [1, 3], [2, 3]], [$bxOkA, $bxOkB, $mixOverC]));
+        self::assertFalse($overBoundary->valid);
+        self::assertSame('max_flow_solves', $overBoundary->violations[0]['code']);
+
+        // Exact 128 valid vs 129 rejected including standalone BxGy flow solves:
+        // Two overlapping BxGy (K=6, 512) = 2 + (6*19 + 1) = 117, plus 11 standalone BxGy = exact 128.
+        $b128 = [
+            RuleDefinition::fromArray([
+                'campaign' => 1, 'version' => 1, 'name' => 'B1', 'type' => 'bxgy',
+                'reward_type' => 'percent', 'value' => 5000, 'buy_quantity' => 1, 'get_quantity' => 1, 'max_repetitions' => 6,
+            ]),
+            RuleDefinition::fromArray([
+                'campaign' => 2, 'version' => 1, 'name' => 'B2', 'type' => 'bxgy',
+                'reward_type' => 'percent', 'value' => 5000, 'buy_quantity' => 1, 'get_quantity' => 1, 'max_repetitions' => 512,
+            ]),
+        ];
+        for ($c = 3; $c <= 13; $c++) {
+            $b128[] = RuleDefinition::fromArray([
+                'campaign' => $c, 'version' => 1, 'name' => "Standalone$c", 'type' => 'bxgy',
+                'reward_type' => 'percent', 'value' => 2000, 'buy_quantity' => 1, 'get_quantity' => 1, 'max_repetitions' => 10,
+            ]);
+        }
+        $rep128 = Workload::analyze($b128, Compatibility::fromPairs([[1, 2]], $b128));
+        self::assertTrue($rep128->valid);
+        self::assertSame(13, $rep128->standaloneFlowSolves);
+        self::assertSame(115, $rep128->overlappingFlowSolves);
+        self::assertSame(128, $rep128->estimatedFlowSolves);
+
+        $b129 = [...$b128, RuleDefinition::fromArray([
+            'campaign' => 14, 'version' => 1, 'name' => 'Standalone14', 'type' => 'bxgy',
+            'reward_type' => 'percent', 'value' => 2000, 'buy_quantity' => 1, 'get_quantity' => 1, 'max_repetitions' => 10,
+        ])];
+        $rep129 = Workload::analyze($b129, Compatibility::fromPairs([[1, 2]], $b129));
+        self::assertFalse($rep129->valid);
+        self::assertSame('max_flow_solves', $rep129->violations[0]['code']);
+
+        // Standalone BxGy minimum-spend scan workload guard: exact 256 valid, 257 rejected.
+        $spendOk = [
+            RuleDefinition::fromArray([
+                'campaign' => 1, 'version' => 1, 'name' => 'SpendBxGy1', 'type' => 'bxgy',
+                'reward_type' => 'percent', 'value' => 5000, 'buy_quantity' => 1, 'get_quantity' => 1,
+                'max_repetitions' => 200, 'spend' => 100000,
+            ]),
+            RuleDefinition::fromArray([
+                'campaign' => 2, 'version' => 1, 'name' => 'SpendBxGy2', 'type' => 'bxgy',
+                'reward_type' => 'fixed', 'value' => 20000, 'buy_quantity' => 1, 'get_quantity' => 1,
+                'max_repetitions' => 56, 'spend' => 50000,
+            ]),
+        ];
+        $spendOkReport = Workload::analyze($spendOk, Compatibility::none($spendOk));
+        self::assertTrue($spendOkReport->valid);
+        self::assertSame(256, $spendOkReport->standaloneSpendScans);
+        self::assertSame(2, $spendOkReport->standaloneFlowSolves);
+
+        $spendOver = [
+            $spendOk[0],
+            RuleDefinition::fromArray([
+                'campaign' => 2, 'version' => 1, 'name' => 'SpendBxGy2Over', 'type' => 'bxgy',
+                'reward_type' => 'fixed', 'value' => 20000, 'buy_quantity' => 1, 'get_quantity' => 1,
+                'max_repetitions' => 57, 'spend' => 50000,
+            ]),
+        ];
+        $spendOverReport = Workload::analyze($spendOver, Compatibility::none($spendOver));
+        self::assertFalse($spendOverReport->valid);
+        self::assertSame('max_standalone_spend_bxgy_scans', $spendOverReport->violations[0]['code']);
+
+        // R2: Compatibility graph validated against earlier version or definition MUST NOT authorize updated rules!
+        $v1Rules = [
+            $this->rule(1, 'percent', 1000),
+            $this->rule(2, 'percent', 1500),
+        ];
+        $v1Compat = Compatibility::fromPairs([[1, 2]], $v1Rules);
+        self::assertTrue(Workload::analyze($v1Rules, $v1Compat)->valid);
+
+        // Updated version 2 of campaign 2 changes type to incompatible storewide fixed rule
+        $v2Rules = [
+            $v1Rules[0],
+            RuleDefinition::fromArray(['campaign' => 2, 'version' => 2, 'name' => 'Campaign 2 v2', 'type' => 'fixed', 'value' => 20000]),
+        ];
+        try {
+            Workload::analyze($v2Rules, $v1Compat);
+            self::fail('Expected Compatibility version mismatch to be rejected.');
+        } catch (PricingException $e) {
+            self::assertSame('compatibility_version_mismatch', $e->codeKey);
+        }
+
+        // Even with forged identical version number, mutated definition MUST be rejected via fingerprint binding
+        $forgedSameVersion = [
+            $v1Rules[0],
+            $this->rule(2, 'fixed', 20000, ['version' => 1]),
+        ];
+        try {
+            Workload::analyze($forgedSameVersion, $v1Compat);
+            self::fail('Expected Compatibility definition mismatch to be rejected.');
+        } catch (PricingException $e) {
+            self::assertSame('compatibility_definition_mismatch', $e->codeKey);
+        }
     }
 
     public function test_canonical_advanced_price_verification_and_partial_return_slicing(): void

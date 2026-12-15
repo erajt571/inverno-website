@@ -13,8 +13,9 @@ final class SingleRuleSolver
      * Returns null when the rule cannot qualify or provides zero benefit.
      *
      * @param  list<BasketLine>  $lines
+     * @param  array{standaloneFlowSolves: int, standaloneSpendScans: int}|null  $metrics
      */
-    public static function solve(array $lines, RuleDefinition $rule): ?MerchandiseSolution
+    public static function solve(array $lines, RuleDefinition $rule, ?array &$metrics = null): ?MerchandiseSolution
     {
         if (! $rule->isMerchandise()) {
             throw PricingException::invariant('SingleRuleSolver accepts merchandise rules only.');
@@ -23,7 +24,7 @@ final class SingleRuleSolver
         return match ($rule->type) {
             'percent', 'fixed' => self::solveSimple($lines, $rule),
             'mix_match' => self::solveMixMatch($lines, $rule),
-            'bxgy' => self::solveBxGy($lines, $rule),
+            'bxgy' => self::solveBxGy($lines, $rule, $metrics),
             default => throw PricingException::invariant("Unsupported merchandise rule type {$rule->type}."),
         };
     }
@@ -205,8 +206,11 @@ final class SingleRuleSolver
         );
     }
 
-    /** @param list<BasketLine> $lines */
-    private static function solveBxGy(array $lines, RuleDefinition $rule): ?MerchandiseSolution
+    /**
+     * @param  list<BasketLine>  $lines
+     * @param  array{standaloneFlowSolves: int, standaloneSpendScans: int}|null  $metrics
+     */
+    private static function solveBxGy(array $lines, RuleDefinition $rule, ?array &$metrics = null): ?MerchandiseSolution
     {
         $lineCount = count($lines);
         $qOnly = [];
@@ -293,7 +297,7 @@ final class SingleRuleSolver
             }
 
             // Reconstruct the exact lexicographically optimal (Q, R) assignment via FlowSolver.
-            $sol = self::solveBxGyAtKWithFlow($lines, $rule, $bestK);
+            $sol = self::solveBxGyAtKWithFlow($lines, $rule, $bestK, $metrics);
             if ($sol === null || $sol->totalExactBps !== $bestBenefit) {
                 throw PricingException::invariant('BxGy flow reconstruction disagreed with exact concave bound.');
             }
@@ -337,6 +341,9 @@ final class SingleRuleSolver
                 $uLo = $mid + 1;
             }
         }
+        if ($metrics !== null) {
+            $metrics['standaloneSpendScans']++;
+        }
         $unconstrainedBest = self::bestBxGyWithSpend($uLo * $x, $uLo * $y, $nQ, $nR, $nQR, $spendTaka, $bothPref, $rOnlyPref, $qOnlyPref);
         $uOpt = $evalUnconstrainedK($uLo);
 
@@ -350,9 +357,27 @@ final class SingleRuleSolver
             $bestBenefit = $unconstrainedBest['benefit'];
             $bestM = $unconstrainedBest['m'];
         } else {
-            // Spend actively constrains k: exact scan over [1..kTop] using fast bestBxGyWithSpend.
+            // Spend actively constrains k: exact scan over feasible k in [1..kTop],
+            // reusing the already-evaluated $uLo and pruning k whose unconstrained ceiling <= $bestBenefit.
             for ($k = 1; $k <= $kTop; $k++) {
-                $res = self::bestBxGyWithSpend($k * $x, $k * $y, $nQ, $nR, $nQR, $spendTaka, $bothPref, $rOnlyPref, $qOnlyPref);
+                if ($k === $uLo) {
+                    $res = $unconstrainedBest;
+                } else {
+                    if ($bestBenefit > 0) {
+                        $upper = $evalUnconstrainedK($k)['benefit'];
+                        if ($upper <= $bestBenefit) {
+                            if ($k > $uLo) {
+                                break;
+                            }
+
+                            continue;
+                        }
+                    }
+                    if ($metrics !== null) {
+                        $metrics['standaloneSpendScans']++;
+                    }
+                    $res = self::bestBxGyWithSpend($k * $x, $k * $y, $nQ, $nR, $nQR, $spendTaka, $bothPref, $rOnlyPref, $qOnlyPref);
+                }
                 if ($res !== null && $res['benefit'] > $bestBenefit) {
                     $bestBenefit = $res['benefit'];
                     $bestK = $k;
@@ -366,7 +391,7 @@ final class SingleRuleSolver
         }
 
         // Fast path: check whether the unconstrained lexicographically smallest assignment at bestK already satisfies spend.
-        $unconstrained = self::solveBxGyAtKWithFlow($lines, $rule, $bestK);
+        $unconstrained = self::solveBxGyAtKWithFlow($lines, $rule, $bestK, $metrics);
         if ($unconstrained !== null && $unconstrained->totalExactBps === $bestBenefit) {
             $qrTaka = 0;
             foreach ($lines as $i => $line) {
@@ -383,9 +408,15 @@ final class SingleRuleSolver
         return self::reconstructBxGyWithSpendLex($lines, $rule, $bestK, $bestM, $bestBenefit, $spendTaka);
     }
 
-    /** @param list<BasketLine> $lines */
-    private static function solveBxGyAtKWithFlow(array $lines, RuleDefinition $rule, int $k): ?MerchandiseSolution
+    /**
+     * @param  list<BasketLine>  $lines
+     * @param  array{standaloneFlowSolves: int, standaloneSpendScans: int}|null  $metrics
+     */
+    private static function solveBxGyAtKWithFlow(array $lines, RuleDefinition $rule, int $k, ?array &$metrics = null): ?MerchandiseSolution
     {
+        if ($metrics !== null) {
+            $metrics['standaloneFlowSolves']++;
+        }
         $qWeights = [];
         $rWeights = [];
         $uWeights = [];

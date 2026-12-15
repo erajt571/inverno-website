@@ -11,6 +11,7 @@ require __DIR__.'/../vendor/autoload.php';
 use App\Pricing\Advanced\AdvancedEvaluator;
 use App\Pricing\Advanced\AdvancedPrice;
 use App\Pricing\Advanced\Compatibility;
+use App\Pricing\Advanced\EvaluationMetrics;
 use App\Pricing\Advanced\RuleDefinition;
 use App\Pricing\Advanced\Workload;
 
@@ -138,14 +139,15 @@ $b1Rules = [
 ];
 $b1Compat = Compatibility::fromPairs([[1, 2], [1, 3], [2, 3], [1, 6], [2, 6], [3, 6], [1, 7], [2, 7], [3, 7]], $b1Rules);
 $b1Rep = Workload::assertValid($b1Rules, $b1Compat);
-$m1 = measure('B1', static fn (): AdvancedPrice => AdvancedEvaluator::evaluate($b1Lines, $fees, $b1Rules, $b1Compat, $nowUtc), 50, 2, $quick);
-/** @var AdvancedPrice $p1 */
-$p1 = $m1['result'];
+$m1 = measure('B1', static fn (): array => AdvancedEvaluator::evaluateWithMetrics($b1Lines, $fees, $b1Rules, $b1Compat, $nowUtc), 50, 2, $quick);
+/** @var array{price: AdvancedPrice, metrics: EvaluationMetrics} $r1 */
+$r1 = $m1['result'];
 $rowsOut[] = [
     'id' => 'B1', 'label' => 'Representative storefront (5 rows, 12 units, 8 campaigns)',
     'median_ms' => $m1['median_ms'], 'p95_ms' => $m1['p95_ms'], 'max_ms' => $m1['max_ms'],
-    'flow_budget' => $b1Rep->estimatedFlowSolves, 'combos' => $b1Rep->compatibleCombinations,
-    'segments' => countSegments($p1->data['scenarios'][0]), 'json_bytes' => strlen($p1->encode()),
+    'flow_budget' => $b1Rep->estimatedFlowSolves, 'actual_flows' => $r1['metrics']->totalFlowSolves,
+    'combos' => $b1Rep->compatibleCombinations,
+    'segments' => countSegments($r1['price']->data['scenarios'][0]), 'json_bytes' => strlen($r1['price']->encode()),
 ];
 
 // B2: Max basket (100 rows, 9,999 units), 32 published campaigns (disjoint BxGy high-rep + simple + delivery)
@@ -182,14 +184,15 @@ for ($c = 1; $c <= 32; $c++) {
 }
 $b2Compat = Compatibility::fromPairs([[1, 29], [2, 29], [9, 30], [10, 31], [17, 32]], $b2Rules);
 $b2Rep = Workload::assertValid($b2Rules, $b2Compat);
-$m2 = measure('B2', static fn (): AdvancedPrice => AdvancedEvaluator::evaluate($b2Lines, $fees, $b2Rules, $b2Compat, $nowUtc), 15, 2, $quick);
-/** @var AdvancedPrice $p2 */
-$p2 = $m2['result'];
+$m2 = measure('B2', static fn (): array => AdvancedEvaluator::evaluateWithMetrics($b2Lines, $fees, $b2Rules, $b2Compat, $nowUtc), 15, 2, $quick);
+/** @var array{price: AdvancedPrice, metrics: EvaluationMetrics} $r2 */
+$r2 = $m2['result'];
 $rowsOut[] = [
     'id' => 'B2', 'label' => 'Max basket (100 rows, 9999 units, 32 campaigns, K=4999)',
     'median_ms' => $m2['median_ms'], 'p95_ms' => $m2['p95_ms'], 'max_ms' => $m2['max_ms'],
-    'flow_budget' => $b2Rep->estimatedFlowSolves, 'combos' => $b2Rep->compatibleCombinations,
-    'segments' => countSegments($p2->data['scenarios'][0]), 'json_bytes' => strlen($p2->encode()),
+    'flow_budget' => $b2Rep->estimatedFlowSolves, 'actual_flows' => $r2['metrics']->totalFlowSolves,
+    'combos' => $b2Rep->compatibleCombinations,
+    'segments' => countSegments($r2['price']->data['scenarios'][0]), 'json_bytes' => strlen($r2['price']->encode()),
 ];
 
 // B3: Max basket (100 rows, 9,999 units), single overlapping BxGy K=4,999 (spend=0)
@@ -202,35 +205,62 @@ $b3Rules = [
         'reward' => ['collections' => ['Tops', 'Knits', 'Acc']],
     ]),
 ];
-$m3 = measure('B3', static fn (): AdvancedPrice => AdvancedEvaluator::evaluate($b2Lines, $fees, $b3Rules, null, $nowUtc), 20, 2, $quick);
-/** @var AdvancedPrice $p3 */
-$p3 = $m3['result'];
+$b3Rep = Workload::assertValid($b3Rules, Compatibility::none($b3Rules));
+$m3 = measure('B3', static fn (): array => AdvancedEvaluator::evaluateWithMetrics($b2Lines, $fees, $b3Rules, null, $nowUtc), 20, 2, $quick);
+/** @var array{price: AdvancedPrice, metrics: EvaluationMetrics} $r3 */
+$r3 = $m3['result'];
 $rowsOut[] = [
     'id' => 'B3', 'label' => 'Single overlapping BxGy (100 rows, 9999 units, K=4999, spend=0)',
     'median_ms' => $m3['median_ms'], 'p95_ms' => $m3['p95_ms'], 'max_ms' => $m3['max_ms'],
-    'flow_budget' => 0, 'combos' => 0,
-    'segments' => countSegments($p3->data['scenarios'][0]), 'json_bytes' => strlen($p3->encode()),
+    'flow_budget' => $b3Rep->estimatedFlowSolves, 'actual_flows' => $r3['metrics']->totalFlowSolves,
+    'combos' => 0,
+    'segments' => countSegments($r3['price']->data['scenarios'][0]), 'json_bytes' => strlen($r3['price']->encode()),
 ];
 
-// B4: Max basket (100 rows, 9,999 units), single overlapping BxGy WITH spend > 0, K=4,999
+// B4: Adversarial max basket (100 rows, 9,999 units), single overlapping BxGy WITH ACTIVE spend > 0 scan at exact K=256 boundary.
+// Both pool has exactly 256 units (price ~2,000), Q_only has cheap units (~100), R_only has medium units (~1,800),
+// so unconstrained optimum at k=256 fails spend=700,000 BDT and forces the spend-constrained scan + lex reconstruction.
+$b4Lines = [];
+for ($i = 1; $i <= 100; $i++) {
+    if ($i <= 33) {
+        $col = 'Sets'; // Q_only
+        $qty = $i === 1 ? 3043 : 100;
+        $price = (100 + $i) * 100;
+    } elseif ($i <= 65) {
+        $col = 'Tops'; // Both (32 lines * 8 = 256 units total!)
+        $qty = 8;
+        $price = (2000 + $i) * 100;
+    } else {
+        $col = 'Knits'; // R_only (35 lines = 3,500 units)
+        $qty = 100;
+        $price = (1800 + $i) * 100;
+    }
+    $b4Lines[] = [
+        'sku_id' => $i, 'edition_id' => 100 + $i, 'product_id' => (($i - 1) % 25) + 1,
+        'collection' => $col, 'quantity' => $qty, 'unit_price' => $price, 'line_total' => $qty * $price,
+    ];
+}
 $b4Rules = [
     RuleDefinition::fromArray([
-        'campaign' => 1, 'version' => 1, 'name' => 'Overlap BxGy Spend 4999',
+        'campaign' => 1, 'version' => 1, 'name' => 'Overlap BxGy Spend 256',
         'type' => 'bxgy', 'reward_type' => 'percent', 'value' => 5000,
-        'buy_quantity' => 1, 'get_quantity' => 1, 'max_repetitions' => 4999,
-        'spend' => 100000000,
-        'qualifier' => ['collections' => ['Sets', 'Tops', 'Knits']],
-        'reward' => ['collections' => ['Tops', 'Knits', 'Acc']],
+        'buy_quantity' => 1, 'get_quantity' => 1, 'max_repetitions' => 256,
+        'spend' => 70000000, // 700,000 BDT forces swapping Both from R->Q so unconstrained peak fails spend!
+        'qualifier' => ['collections' => ['Sets', 'Tops']],
+        'reward' => ['collections' => ['Tops', 'Knits']],
     ]),
 ];
-$m4 = measure('B4', static fn (): AdvancedPrice => AdvancedEvaluator::evaluate($b2Lines, $fees, $b4Rules, null, $nowUtc), 10, 2, $quick);
-/** @var AdvancedPrice $p4 */
-$p4 = $m4['result'];
+$b4Rep = Workload::assertValid($b4Rules, Compatibility::none($b4Rules));
+$m4 = measure('B4', static fn (): array => AdvancedEvaluator::evaluateWithMetrics($b4Lines, $fees, $b4Rules, null, $nowUtc), 10, 2, $quick);
+/** @var array{price: AdvancedPrice, metrics: EvaluationMetrics} $r4 */
+$r4 = $m4['result'];
 $rowsOut[] = [
-    'id' => 'B4', 'label' => 'Single overlapping BxGy (100 rows, 9999 units, K=4999, spend>0)',
+    'id' => 'B4', 'label' => 'Adversarial binding spend BxGy at K=256 boundary (100x9999)',
     'median_ms' => $m4['median_ms'], 'p95_ms' => $m4['p95_ms'], 'max_ms' => $m4['max_ms'],
-    'flow_budget' => 0, 'combos' => 0,
-    'segments' => countSegments($p4->data['scenarios'][0]), 'json_bytes' => strlen($p4->encode()),
+    'flow_budget' => $b4Rep->estimatedFlowSolves, 'actual_flows' => $r4['metrics']->totalFlowSolves,
+    'spend_scan_budget' => $b4Rep->standaloneSpendScans, 'actual_spend_scans' => $r4['metrics']->standaloneSpendScans,
+    'combos' => $b4Rep->compatibleCombinations,
+    'segments' => countSegments($r4['price']->data['scenarios'][0]), 'json_bytes' => strlen($r4['price']->encode()),
 ];
 
 // B5: Max basket (100 rows, 9,999 units), overlapping 3-merch + 1-delivery (BxGy K=4999 + 2x Percent + Delivery)
@@ -257,17 +287,18 @@ $b5Rules = [
 ];
 $b5Compat = Compatibility::fromPairs([[1, 2], [1, 3], [2, 3], [1, 4], [2, 4], [3, 4]], $b5Rules);
 $b5Rep = Workload::assertValid($b5Rules, $b5Compat);
-$m5 = measure('B5', static fn (): AdvancedPrice => AdvancedEvaluator::evaluate($b2Lines, $fees, $b5Rules, $b5Compat, $nowUtc), 10, 2, $quick);
-/** @var AdvancedPrice $p5 */
-$p5 = $m5['result'];
+$m5 = measure('B5', static fn (): array => AdvancedEvaluator::evaluateWithMetrics($b2Lines, $fees, $b5Rules, $b5Compat, $nowUtc), 10, 2, $quick);
+/** @var array{price: AdvancedPrice, metrics: EvaluationMetrics} $r5 */
+$r5 = $m5['result'];
 $rowsOut[] = [
     'id' => 'B5', 'label' => '3-merch + 1-del overlapping (BxGy K=4999 + 2xPct + Del, 100x9999)',
     'median_ms' => $m5['median_ms'], 'p95_ms' => $m5['p95_ms'], 'max_ms' => $m5['max_ms'],
-    'flow_budget' => $b5Rep->estimatedFlowSolves, 'combos' => $b5Rep->compatibleCombinations,
-    'segments' => countSegments($p5->data['scenarios'][0]), 'json_bytes' => strlen($p5->encode()),
+    'flow_budget' => $b5Rep->estimatedFlowSolves, 'actual_flows' => $r5['metrics']->totalFlowSolves,
+    'combos' => $b5Rep->compatibleCombinations,
+    'segments' => countSegments($r5['price']->data['scenarios'][0]), 'json_bytes' => strlen($r5['price']->encode()),
 ];
 
-// B6: Permitted upper boundary — 2 overlapping BxGy repeatables near MAX_FLOW_SOLVES=128 (K1=6, K2=500 -> 6*19=114 solves)
+// B6: Permitted upper boundary — 2 overlapping BxGy repeatables near MAX_FLOW_SOLVES=128 (K1=6, K2=500 -> 2 + 115 = 117 solves)
 $b6Rules = [
     RuleDefinition::fromArray([
         'campaign' => 1, 'version' => 1, 'name' => 'BxGy-1', 'priority' => 20,
@@ -282,17 +313,18 @@ $b6Rules = [
 ];
 $b6Compat = Compatibility::fromPairs([[1, 2]], $b6Rules);
 $b6Rep = Workload::assertValid($b6Rules, $b6Compat);
-$m6 = measure('B6', static fn (): AdvancedPrice => AdvancedEvaluator::evaluate($b2Lines, $fees, $b6Rules, $b6Compat, $nowUtc), 5, 1, $quick);
-/** @var AdvancedPrice $p6 */
-$p6 = $m6['result'];
+$m6 = measure('B6', static fn (): array => AdvancedEvaluator::evaluateWithMetrics($b2Lines, $fees, $b6Rules, $b6Compat, $nowUtc), 5, 1, $quick);
+/** @var array{price: AdvancedPrice, metrics: EvaluationMetrics} $r6 */
+$r6 = $m6['result'];
 $rowsOut[] = [
     'id' => 'B6', 'label' => 'Boundary: 2 overlapping BxGy (K1=6, K2=500, 100x9999)',
     'median_ms' => $m6['median_ms'], 'p95_ms' => $m6['p95_ms'], 'max_ms' => $m6['max_ms'],
-    'flow_budget' => $b6Rep->estimatedFlowSolves, 'combos' => $b6Rep->compatibleCombinations,
-    'segments' => countSegments($p6->data['scenarios'][0]), 'json_bytes' => strlen($p6->encode()),
+    'flow_budget' => $b6Rep->estimatedFlowSolves, 'actual_flows' => $r6['metrics']->totalFlowSolves,
+    'combos' => $b6Rep->compatibleCombinations,
+    'segments' => countSegments($r6['price']->data['scenarios'][0]), 'json_bytes' => strlen($r6['price']->encode()),
 ];
 
-// B7: Permitted upper boundary — 3 overlapping repeatables near MAX_FLOW_SOLVES=128 (K=2,3,25 -> 121 solves total across pairs+triple)
+// B7: Permitted upper boundary — 3 overlapping repeatables near MAX_FLOW_SOLVES=128 (K=2,3,16 -> 111 solves incl. standalone + lex)
 $b7Rules = [
     RuleDefinition::fromArray([
         'campaign' => 1, 'version' => 1, 'name' => 'BxGy-A', 'priority' => 30,
@@ -307,31 +339,33 @@ $b7Rules = [
     RuleDefinition::fromArray([
         'campaign' => 3, 'version' => 1, 'name' => 'Mix-C', 'priority' => 10,
         'type' => 'mix_match', 'reward_type' => 'percent', 'value' => 2500,
-        'bundle_quantity' => 2, 'max_repetitions' => 25,
+        'bundle_quantity' => 2, 'max_repetitions' => 16,
     ]),
 ];
 $b7Compat = Compatibility::fromPairs([[1, 2], [1, 3], [2, 3]], $b7Rules);
 $b7Rep = Workload::assertValid($b7Rules, $b7Compat);
-$m7 = measure('B7', static fn (): AdvancedPrice => AdvancedEvaluator::evaluate($b2Lines, $fees, $b7Rules, $b7Compat, $nowUtc), 5, 1, $quick);
-/** @var AdvancedPrice $p7 */
-$p7 = $m7['result'];
+$m7 = measure('B7', static fn (): array => AdvancedEvaluator::evaluateWithMetrics($b2Lines, $fees, $b7Rules, $b7Compat, $nowUtc), 5, 1, $quick);
+/** @var array{price: AdvancedPrice, metrics: EvaluationMetrics} $r7 */
+$r7 = $m7['result'];
 $rowsOut[] = [
-    'id' => 'B7', 'label' => 'Boundary: 3 overlapping repeatables (K=2,3,25, 100x9999)',
+    'id' => 'B7', 'label' => 'Boundary: 3 overlapping repeatables (K=2,3,16, 100x9999)',
     'median_ms' => $m7['median_ms'], 'p95_ms' => $m7['p95_ms'], 'max_ms' => $m7['max_ms'],
-    'flow_budget' => $b7Rep->estimatedFlowSolves, 'combos' => $b7Rep->compatibleCombinations,
-    'segments' => countSegments($p7->data['scenarios'][0]), 'json_bytes' => strlen($p7->encode()),
+    'flow_budget' => $b7Rep->estimatedFlowSolves, 'actual_flows' => $r7['metrics']->totalFlowSolves,
+    'combos' => $b7Rep->compatibleCombinations,
+    'segments' => countSegments($r7['price']->data['scenarios'][0]), 'json_bytes' => strlen($r7['price']->encode()),
 ];
 
 // B8: Adversarial equal-price degeneracy (all 100 lines BDT 1,200 -> maximum tight-edge tie-break stress)
 $b8Lines = buildBasket(100, 9999, true);
-$m8 = measure('B8', static fn (): AdvancedPrice => AdvancedEvaluator::evaluate($b8Lines, $fees, $b5Rules, $b5Compat, $nowUtc), 10, 2, $quick);
-/** @var AdvancedPrice $p8 */
-$p8 = $m8['result'];
+$m8 = measure('B8', static fn (): array => AdvancedEvaluator::evaluateWithMetrics($b8Lines, $fees, $b5Rules, $b5Compat, $nowUtc), 10, 2, $quick);
+/** @var array{price: AdvancedPrice, metrics: EvaluationMetrics} $r8 */
+$r8 = $m8['result'];
 $rowsOut[] = [
     'id' => 'B8', 'label' => 'Equal-price degeneracy tie-break stress (100x9999, 3-merch+del)',
     'median_ms' => $m8['median_ms'], 'p95_ms' => $m8['p95_ms'], 'max_ms' => $m8['max_ms'],
-    'flow_budget' => $b5Rep->estimatedFlowSolves, 'combos' => $b5Rep->compatibleCombinations,
-    'segments' => countSegments($p8->data['scenarios'][0]), 'json_bytes' => strlen($p8->encode()),
+    'flow_budget' => $b5Rep->estimatedFlowSolves, 'actual_flows' => $r8['metrics']->totalFlowSolves,
+    'combos' => $b5Rep->compatibleCombinations,
+    'segments' => countSegments($r8['price']->data['scenarios'][0]), 'json_bytes' => strlen($r8['price']->encode()),
 ];
 
 // B9: 32 published campaigns at exact MAX_COMPATIBLE_COMBINATIONS = 64 on 100 rows / 9,999 units
@@ -378,14 +412,15 @@ $b9Pairs[] = [22, 31];
 $b9Pairs[] = [23, 32];
 $b9Compat = Compatibility::fromPairs($b9Pairs, $b9Rules);
 $b9Rep = Workload::assertValid($b9Rules, $b9Compat);
-$m9 = measure('B9', static fn (): AdvancedPrice => AdvancedEvaluator::evaluate($b2Lines, $fees, $b9Rules, $b9Compat, $nowUtc), 10, 2, $quick);
-/** @var AdvancedPrice $p9 */
-$p9 = $m9['result'];
+$m9 = measure('B9', static fn (): array => AdvancedEvaluator::evaluateWithMetrics($b2Lines, $fees, $b9Rules, $b9Compat, $nowUtc), 10, 2, $quick);
+/** @var array{price: AdvancedPrice, metrics: EvaluationMetrics} $r9 */
+$r9 = $m9['result'];
 $rowsOut[] = [
     'id' => 'B9', 'label' => 'Boundary: 32 campaigns, 64 compatible combos (100x9999)',
     'median_ms' => $m9['median_ms'], 'p95_ms' => $m9['p95_ms'], 'max_ms' => $m9['max_ms'],
-    'flow_budget' => $b9Rep->estimatedFlowSolves, 'combos' => $b9Rep->compatibleCombinations,
-    'segments' => countSegments($p9->data['scenarios'][0]), 'json_bytes' => strlen($p9->encode()),
+    'flow_budget' => $b9Rep->estimatedFlowSolves, 'actual_flows' => $r9['metrics']->totalFlowSolves,
+    'combos' => $b9Rep->compatibleCombinations,
+    'segments' => countSegments($r9['price']->data['scenarios'][0]), 'json_bytes' => strlen($r9['price']->encode()),
 ];
 
 // B10: Adversarial K_32 publication guard rejection latency
@@ -404,6 +439,20 @@ $m10 = measure('B10', static fn (): bool => Workload::analyze($k32Rules, $k32Com
 $rowsOut[] = [
     'id' => 'B10', 'label' => 'Adversarial K_32 workload guard fail-fast rejection',
     'median_ms' => $m10['median_ms'], 'p95_ms' => $m10['p95_ms'], 'max_ms' => $m10['max_ms'],
+    'flow_budget' => -1, 'combos' => -1, 'segments' => 0, 'json_bytes' => 0,
+];
+
+// B11: Adversarial high-repetition spend BxGy guard rejection (K=4,999, spend>0 -> fail-fast rejected)
+$advSpendRule = [RuleDefinition::fromArray([
+    'campaign' => 1, 'version' => 1, 'name' => 'AdvSpend4999', 'type' => 'bxgy',
+    'reward_type' => 'percent', 'value' => 5000, 'buy_quantity' => 1, 'get_quantity' => 1,
+    'max_repetitions' => 4999, 'spend' => 100000000,
+])];
+$advSpendCompat = Compatibility::none($advSpendRule);
+$m11 = measure('B11', static fn (): bool => Workload::analyze($advSpendRule, $advSpendCompat)->valid, 50, 2, $quick);
+$rowsOut[] = [
+    'id' => 'B11', 'label' => 'Adversarial spend-BxGy K=4999 workload guard fail-fast rejection',
+    'median_ms' => $m11['median_ms'], 'p95_ms' => $m11['p95_ms'], 'max_ms' => $m11['max_ms'],
     'flow_budget' => -1, 'combos' => -1, 'segments' => 0, 'json_bytes' => 0,
 ];
 

@@ -336,6 +336,62 @@ final readonly class RuleDefinition
         return ExactMath::takaBps($benefitTaka, ExactMath::BPS_SCALE);
     }
 
+    /**
+     * Canonical normalized array representation of this immutable rule definition
+     * (used for compatibility version/definition binding and historical replay).
+     *
+     * @return array<string, mixed>
+     */
+    public function toArray(): array
+    {
+        $base = [
+            'campaign' => $this->campaign,
+            'version' => $this->version,
+            'name' => $this->name,
+            'type' => $this->type,
+            'priority' => $this->priority,
+            'coupon' => $this->coupon,
+            'start' => $this->start,
+            'end' => $this->end,
+            'spend' => $this->spend,
+        ];
+
+        if (in_array($this->type, self::SIMPLE_TYPES, true)) {
+            return $base + [
+                'value' => $this->value,
+                'quantity' => $this->quantity,
+            ] + $this->qualifier->toArray();
+        }
+
+        if ($this->type === 'bxgy') {
+            return $base + [
+                'reward_type' => $this->rewardType,
+                'value' => $this->value,
+                'buy_quantity' => $this->buyQuantity,
+                'get_quantity' => $this->getQuantity,
+                'max_repetitions' => $this->maxRepetitions,
+                'qualifier' => $this->qualifier->toArray(),
+                'reward' => $this->reward->toArray(),
+            ];
+        }
+
+        return $base + [
+            'reward_type' => $this->rewardType,
+            'value' => $this->value,
+            'bundle_quantity' => $this->bundleQuantity,
+            'max_repetitions' => $this->maxRepetitions,
+        ] + $this->qualifier->toArray();
+    }
+
+    /**
+     * Canonical SHA-256 digest binding campaign identity, immutable rule version,
+     * and every semantic field of this rule definition.
+     */
+    public function fingerprint(): string
+    {
+        return hash('sha256', json_encode($this->toArray(), JSON_THROW_ON_ERROR));
+    }
+
     private static function validateBenefitValue(mixed $value, string $rewardType): int
     {
         if ($rewardType === 'percent') {

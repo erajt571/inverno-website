@@ -29,6 +29,31 @@ final class AdvancedEvaluator
         ?string $couponDigest = null,
         ?array $availability = null,
     ): AdvancedPrice {
+        return self::evaluateWithMetrics($rawLines, $fees, $rules, $compatibility, $nowUtc, $couponDigest, $availability)['price'];
+    }
+
+    /**
+     * Evaluate optimal valid promotions and return both the canonical bdt-net-v3 result
+     * and exact instrumented execution metrics verifying runtime work against Workload bounds.
+     *
+     * @param  array<mixed>  $rawLines  Basket lines in P4D Agreement::scope format.
+     * @param  array<mixed>  $fees  1 or 2 delivery fee scenarios in whole-taka poisha.
+     * @param  list<RuleDefinition>  $rules  Validated promotion definitions (<= 32).
+     * @param  ?Compatibility  $compatibility  Mutual compatibility graph (null = single offers only).
+     * @param  string  $nowUtc  UTC timestamp ('Y-m-d H:i:s'), or '' when no rule has schedule bounds.
+     * @param  ?string  $couponDigest  Optional 64-hex HMAC coupon digest.
+     * @param  ?array<mixed>  $availability  D2 campaign availability map (null = all available; array = fail-closed).
+     * @return array{price: AdvancedPrice, metrics: EvaluationMetrics}
+     */
+    public static function evaluateWithMetrics(
+        array $rawLines,
+        array $fees,
+        array $rules,
+        ?Compatibility $compatibility = null,
+        string $nowUtc = '',
+        ?string $couponDigest = null,
+        ?array $availability = null,
+    ): array {
         ExactMath::assert64Bit();
 
         $normalized = BasketLine::normalizeAll($rawLines);
@@ -41,7 +66,18 @@ final class AdvancedEvaluator
         self::validateAvailability($availability);
 
         $compat = $compatibility ?? Compatibility::none($rules);
+        $compat->assertMatchesRules($rules);
         $workload = Workload::assertValid($rules, $compat);
+
+        $counters = [
+            'standaloneRuleSolves' => 0,
+            'standaloneFlowSolves' => 0,
+            'standaloneSpendScans' => 0,
+            'cliqueComponentsSolved' => 0,
+            'cliqueComponentCacheHits' => 0,
+            'overlappingSearchFlowSolves' => 0,
+            'overlappingLexFlowSolves' => 0,
+        ];
 
         // Canonical rule ordering: priority DESC, campaign ASC.
         $orderedRules = $rules;
@@ -104,7 +140,11 @@ final class AdvancedEvaluator
         $merchSolutions = [];
 
         foreach ($activeMerch as $rule) {
-            $sol = SingleRuleSolver::solve($lines, $rule);
+            $counters['standaloneRuleSolves']++;
+            $singleMetrics = ['standaloneFlowSolves' => 0, 'standaloneSpendScans' => 0];
+            $sol = SingleRuleSolver::solve($lines, $rule, $singleMetrics);
+            $counters['standaloneFlowSolves'] += $singleMetrics['standaloneFlowSolves'];
+            $counters['standaloneSpendScans'] += $singleMetrics['standaloneSpendScans'];
             if ($sol !== null && $sol->totalExactBps > 0) {
                 $singleMerchSolutions[$rule->campaign] = $sol;
                 $merchSolutions[(string) $rule->campaign] = $sol;
@@ -146,9 +186,12 @@ final class AdvancedEvaluator
             $uniqueMerchCliques[$key] = $merchInClique;
         }
 
-        // Solve each unique merchandise clique (size 2..3) once (fee-independent).
+        // Solve each unique merchandise clique (size 2..3) once (fee-independent),
+        // memoizing overlapping connected components across cliques for genuine computation reuse.
+        /** @var array<string, ?MerchandiseSolution> $componentCache */
+        $componentCache = [];
         foreach ($uniqueMerchCliques as $key => $cliqueMerch) {
-            $sol = self::solveMerchandiseClique($lines, $totalUnits, $cliqueMerch, $singleMerchSolutions);
+            $sol = self::solveMerchandiseClique($lines, $totalUnits, $cliqueMerch, $singleMerchSolutions, $componentCache, $counters);
             if ($sol !== null) {
                 $merchSolutions[$key] = $sol;
             }
@@ -167,7 +210,7 @@ final class AdvancedEvaluator
             $applicable[] = ['campaign' => $cid, 'version' => $ver];
         }
 
-        return AdvancedPrice::fromData([
+        $price = AdvancedPrice::fromData([
             'version' => AdvancedPrice::VERSION,
             'currency' => 'BDT',
             'coupon' => $couponDigest,
@@ -175,6 +218,27 @@ final class AdvancedEvaluator
             'applicable' => $applicable,
             'scenarios' => $scenarios,
         ], $lines);
+
+        $metrics = new EvaluationMetrics(
+            standaloneRuleSolves: $counters['standaloneRuleSolves'],
+            standaloneFlowSolves: $counters['standaloneFlowSolves'],
+            standaloneSpendScans: $counters['standaloneSpendScans'],
+            cliqueComponentsSolved: $counters['cliqueComponentsSolved'],
+            cliqueComponentCacheHits: $counters['cliqueComponentCacheHits'],
+            overlappingSearchFlowSolves: $counters['overlappingSearchFlowSolves'],
+            overlappingLexFlowSolves: $counters['overlappingLexFlowSolves'],
+            feeScenariosEvaluated: count($sortedFees),
+            workloadReport: $workload,
+        );
+
+        if ($metrics->totalFlowSolves > $workload->estimatedFlowSolves
+            || $metrics->standaloneFlowSolves > $workload->standaloneFlowSolves
+            || $metrics->overlappingFlowSolves > $workload->overlappingFlowSolves
+            || $metrics->standaloneSpendScans > $workload->standaloneSpendScans) {
+            throw PricingException::invariant('Actual evaluation workload exceeded conservative publication bound.');
+        }
+
+        return ['price' => $price, 'metrics' => $metrics];
     }
 
     /**
@@ -184,12 +248,16 @@ final class AdvancedEvaluator
      * @param  list<BasketLine>  $lines
      * @param  list<RuleDefinition>  $cliqueMerch  Sorted canonically (priority DESC, campaign ASC).
      * @param  array<int, MerchandiseSolution>  $singleSolutions
+     * @param  array<string, ?MerchandiseSolution>  $componentCache
+     * @param  array{standaloneRuleSolves: int, standaloneFlowSolves: int, standaloneSpendScans: int, cliqueComponentsSolved: int, cliqueComponentCacheHits: int, overlappingSearchFlowSolves: int, overlappingLexFlowSolves: int}  $counters
      */
     private static function solveMerchandiseClique(
         array $lines,
         int $totalUnits,
         array $cliqueMerch,
         array $singleSolutions,
+        array &$componentCache,
+        array &$counters,
     ): ?MerchandiseSolution {
         $mCount = count($cliqueMerch);
         $lineCount = count($lines);
@@ -267,7 +335,15 @@ final class AdvancedEvaluator
             sort($compLineList, SORT_NUMERIC);
             $compLines = array_map(static fn (int $li): BasketLine => $lines[$li], $compLineList);
 
-            $compSol = self::solveOverlappingLinearComponent($compLines, $compRules);
+            $compKey = implode(',', array_map(static fn (RuleDefinition $r): string => (string) $r->campaign, $compRules));
+            if (array_key_exists($compKey, $componentCache)) {
+                $counters['cliqueComponentCacheHits']++;
+                $compSol = $componentCache[$compKey];
+            } else {
+                $counters['cliqueComponentsSolved']++;
+                $compSol = self::solveOverlappingLinearComponent($compLines, $compRules, $counters);
+                $componentCache[$compKey] = $compSol;
+            }
             if ($compSol === null) {
                 return null;
             }
@@ -317,8 +393,9 @@ final class AdvancedEvaluator
      *
      * @param  list<BasketLine>  $lines
      * @param  list<RuleDefinition>  $rules
+     * @param  array{standaloneRuleSolves: int, standaloneFlowSolves: int, standaloneSpendScans: int, cliqueComponentsSolved: int, cliqueComponentCacheHits: int, overlappingSearchFlowSolves: int, overlappingLexFlowSolves: int}  $counters
      */
-    private static function solveOverlappingLinearComponent(array $lines, array $rules): ?MerchandiseSolution
+    private static function solveOverlappingLinearComponent(array $lines, array $rules, array &$counters): ?MerchandiseSolution
     {
         $p = count($rules);
         $lineCount = count($lines);
@@ -416,12 +493,13 @@ final class AdvancedEvaluator
 
         /** @var array<string, int> $memo */
         $memo = [];
-        $evalBenefit = static function (array $reps) use ($lines, $rules, $roleSpecs, $compUnits, &$memo): int {
+        $evalBenefit = static function (array $reps) use ($lines, $rules, $roleSpecs, $compUnits, &$memo, &$counters): int {
             $key = implode(':', $reps);
             if (isset($memo[$key])) {
                 return $memo[$key];
             }
             $roles = self::buildRolesForReps($rules, $roleSpecs, $reps, $compUnits);
+            $counters['overlappingSearchFlowSolves']++;
             $res = FlowSolver::solve($lines, $roles, false);
 
             return $memo[$key] = $res === null ? -1 : $res['benefit_bps'];
@@ -430,6 +508,7 @@ final class AdvancedEvaluator
         $rCount = count($repIndices);
         $bestReps = null;
         $bestBenefit = -1;
+        $directFinal = null;
 
         $consider = static function (array $reps, int $benefit) use (&$bestReps, &$bestBenefit): void {
             if ($benefit <= 0) {
@@ -442,8 +521,16 @@ final class AdvancedEvaluator
         };
 
         if ($rCount === 0) {
+            // Overlapping percent-only rules: single direct lex-refined FlowSolver call (no redundant search solve).
             $reps = array_fill(0, $p, 1);
-            $consider($reps, $evalBenefit($reps));
+            $roles = self::buildRolesForReps($rules, $roleSpecs, $reps, $compUnits);
+            $counters['overlappingLexFlowSolves']++;
+            $directFinal = FlowSolver::solve($lines, $roles, true);
+            if ($directFinal === null || $directFinal['benefit_bps'] <= 0) {
+                return null;
+            }
+            $bestReps = $reps;
+            $bestBenefit = $directFinal['benefit_bps'];
         } elseif ($rCount === 1) {
             $j0 = $repIndices[0];
             $base = array_fill(0, $p, 1);
@@ -508,11 +595,16 @@ final class AdvancedEvaluator
             return null;
         }
 
-        // Single final FlowSolver run with exact complementary-slackness lexicographic refinement.
-        $finalRoles = self::buildRolesForReps($rules, $roleSpecs, $bestReps, $compUnits);
-        $final = FlowSolver::solve($lines, $finalRoles, true);
-        if ($final === null || $final['benefit_bps'] !== $bestBenefit) {
-            throw PricingException::invariant('Final lexicographic flow solve disagreed with optimal benefit.');
+        if ($directFinal !== null) {
+            $final = $directFinal;
+        } else {
+            // Single final FlowSolver run with exact complementary-slackness lexicographic refinement.
+            $finalRoles = self::buildRolesForReps($rules, $roleSpecs, $bestReps, $compUnits);
+            $counters['overlappingLexFlowSolves']++;
+            $final = FlowSolver::solve($lines, $finalRoles, true);
+            if ($final === null || $final['benefit_bps'] !== $bestBenefit) {
+                throw PricingException::invariant('Final lexicographic flow solve disagreed with optimal benefit.');
+            }
         }
 
         $qualCounts = array_fill(0, $lineCount, array_fill(0, $p, 0));
@@ -806,85 +898,88 @@ final class AdvancedEvaluator
         if ($merch !== null) {
             $p = count($merch->rules);
 
-            // Stage 1: rule-level whole-taka shares conserving aggregate D1 discount.
+            // Precompute 1-based start ordinal of each rule's reward segment on each line.
+            // Segment ordinals are fully determined by MerchandiseSolution before taka rounding.
+            /** @var list<list<int>> $rewardStartOrd $rewardStartOrd[$j][$i] */
+            $rewardStartOrd = array_fill(0, $p, array_fill(0, $lineCount, 0));
+            for ($i = 0; $i < $lineCount; $i++) {
+                $ord = 1;
+                for ($j = 0; $j < $p; $j++) {
+                    $ord += $merch->qualCounts[$i][$j];
+                    $rewardStartOrd[$j][$i] = $ord;
+                    $ord += $merch->rewardCounts[$i][$j];
+                }
+            }
+
+            // D1 whole-taka allocation conserving aggregate ceiling and per-rule exact [floor, ceil] bounds:
+            // - Exact-integer rules (rem = 0) keep their exact whole-taka benefit untouched.
+            // - Fractional rules (rem > 0) start at floor(E_j); the remaining whole taka are assigned
+            //   by largest exact remainder DESC, breaking ties EXCLUSIVELY by stable unit identity
+            //   (sku_id ASC, edition_id ASC, ordinal ASC) of the earliest unit receiving the incremental taka
+            //   (never by campaign priority or campaign ID).
+            // - Within each rule, units receive proportional largest-remainder whole-taka allocation
+            //   matching P4D NetPrice::allocate() identically (exact per-unit cap for bxgy(fixed)).
             $leftRules = $totalDiscountTaka;
             $ruleRemainders = [];
+            /** @var list<array{base: list<int>, extra: list<int>}> $floorAllocs */
+            $floorAllocs = [];
+            /** @var array<int, array{base: list<int>, extra: list<int>}> $ceilAllocs */
+            $ceilAllocs = [];
+            /** @var array<int, array{int, int, int}> $incrementalUnitKey */
+            $incrementalUnitKey = [];
+            /** @var list<list<int>> $rewardCountsByRule */
+            $rewardCountsByRule = [];
+
             for ($j = 0; $j < $p; $j++) {
+                $rCounts = [];
+                for ($i = 0; $i < $lineCount; $i++) {
+                    $rCounts[] = $merch->rewardCounts[$i][$j];
+                }
+                $rewardCountsByRule[$j] = $rCounts;
+
                 $base = intdiv($merch->exactBenefitBps[$j], ExactMath::BPS_SCALE);
                 $rem = $merch->exactBenefitBps[$j] % ExactMath::BPS_SCALE;
                 $ruleDiscountTaka[$j] = $base;
                 $leftRules -= $base;
+                $floorAllocs[$j] = self::allocateRuleUnits($lines, $merch->rules[$j], $rCounts, $base);
+
                 if ($rem > 0) {
                     $ruleRemainders[$j] = $rem;
+                    $ceilAllocs[$j] = self::allocateRuleUnits($lines, $merch->rules[$j], $rCounts, $base + 1);
+                    $incrementalUnitKey[$j] = self::earliestIncrementalUnit(
+                        $lines,
+                        $rCounts,
+                        $rewardStartOrd[$j],
+                        $floorAllocs[$j],
+                        $ceilAllocs[$j],
+                    );
                 }
             }
 
-            // Largest remainder first; ties broken by canonical rule order (priority DESC, campaign ASC -> $j ASC).
             $remRuleOrder = array_keys($ruleRemainders);
-            usort($remRuleOrder, static fn (int $a, int $b): int => [$ruleRemainders[$b], $a] <=> [$ruleRemainders[$a], $b]);
+            usort(
+                $remRuleOrder,
+                static fn (int $a, int $b): int => [$ruleRemainders[$b], $incrementalUnitKey[$a]] <=> [$ruleRemainders[$a], $incrementalUnitKey[$b]],
+            );
+
+            $tookCeil = array_fill(0, $p, false);
             foreach ($remRuleOrder as $j) {
                 if ($leftRules <= 0) {
                     break;
                 }
                 $ruleDiscountTaka[$j]++;
+                $tookCeil[$j] = true;
                 $leftRules--;
             }
             if ($leftRules !== 0) {
-                throw PricingException::invariant('Stage 1 rule remainder distribution failed conservation.');
+                throw PricingException::invariant('Rule remainder distribution failed conservation.');
             }
 
-            // Stage 2: within each rule, allocate $ruleDiscountTaka[$j] across its rewarded units.
             for ($j = 0; $j < $p; $j++) {
                 $rule = $merch->rules[$j];
-                $basePerLine = array_fill(0, $lineCount, 0);
-                $extraPerLine = array_fill(0, $lineCount, 0);
-
-                if ($rule->type === 'bxgy' && $rule->rewardType === 'fixed') {
-                    // Exact per-unit fixed discount (zero fractional remainder).
-                    $capTaka = ExactMath::takaFromPoisha($rule->value);
-                    for ($i = 0; $i < $lineCount; $i++) {
-                        if ($merch->rewardCounts[$i][$j] > 0) {
-                            $basePerLine[$i] = min($lines[$i]->unitPriceTaka, $capTaka);
-                        }
-                    }
-                } else {
-                    // Proportional largest-remainder allocation by unit price, canonical line index tie-break
-                    // (identical to P4D NetPrice::allocate when single rule).
-                    $denomTaka = 0;
-                    for ($i = 0; $i < $lineCount; $i++) {
-                        $denomTaka += $merch->rewardCounts[$i][$j] * $lines[$i]->unitPriceTaka;
-                    }
-                    $leftInRule = $ruleDiscountTaka[$j];
-                    $lineRemainders = [];
-                    for ($i = 0; $i < $lineCount; $i++) {
-                        $cnt = $merch->rewardCounts[$i][$j];
-                        if ($cnt <= 0) {
-                            continue;
-                        }
-                        [$baseUnit, $remUnit] = ExactMath::mulDivMod($ruleDiscountTaka[$j], $lines[$i]->unitPriceTaka, $denomTaka);
-                        $basePerLine[$i] = $baseUnit;
-                        $leftInRule -= $cnt * $baseUnit;
-                        if ($remUnit > 0) {
-                            $lineRemainders[$i] = $remUnit;
-                        }
-                    }
-                    $lineOrder = array_keys($lineRemainders);
-                    usort($lineOrder, static fn (int $a, int $b): int => [$lineRemainders[$b], $a] <=> [$lineRemainders[$a], $b]);
-                    foreach ($lineOrder as $i) {
-                        if ($leftInRule <= 0) {
-                            break;
-                        }
-                        $take = min($leftInRule, $merch->rewardCounts[$i][$j]);
-                        $extraPerLine[$i] = $take;
-                        $leftInRule -= $take;
-                    }
-                    if ($leftInRule !== 0) {
-                        throw PricingException::invariant('Stage 2 unit remainder distribution failed conservation.');
-                    }
-                }
-
-                $unitBaseDiscTaka[$j] = $basePerLine;
-                $unitExtraCount[$j] = $extraPerLine;
+                $chosenAlloc = $tookCeil[$j] ? $ceilAllocs[$j] : $floorAllocs[$j];
+                $unitBaseDiscTaka[$j] = $chosenAlloc['base'];
+                $unitExtraCount[$j] = $chosenAlloc['extra'];
 
                 $qUnits = 0;
                 $rUnits = 0;
@@ -1035,6 +1130,114 @@ final class AdvancedEvaluator
             'selected' => $selected,
             'lines' => $resultLines,
         ];
+    }
+
+    /**
+     * Proportional whole-taka unit allocation for one rule (exact P4D NetPrice::allocate parity;
+     * exact per-unit cap for bxgy(fixed)).
+     *
+     * @param  list<BasketLine>  $lines
+     * @param  list<int>  $rewardCountsForRule
+     * @return array{base: list<int>, extra: list<int>}
+     */
+    private static function allocateRuleUnits(
+        array $lines,
+        RuleDefinition $rule,
+        array $rewardCountsForRule,
+        int $ruleDiscountTaka,
+    ): array {
+        $lineCount = count($lines);
+        $basePerLine = array_fill(0, $lineCount, 0);
+        $extraPerLine = array_fill(0, $lineCount, 0);
+
+        if ($rule->type === 'bxgy' && $rule->rewardType === 'fixed') {
+            $capTaka = ExactMath::takaFromPoisha($rule->value);
+            for ($i = 0; $i < $lineCount; $i++) {
+                if ($rewardCountsForRule[$i] > 0) {
+                    $basePerLine[$i] = min($lines[$i]->unitPriceTaka, $capTaka);
+                }
+            }
+
+            return ['base' => $basePerLine, 'extra' => $extraPerLine];
+        }
+
+        $denomTaka = 0;
+        for ($i = 0; $i < $lineCount; $i++) {
+            $denomTaka += $rewardCountsForRule[$i] * $lines[$i]->unitPriceTaka;
+        }
+        $leftInRule = $ruleDiscountTaka;
+        $lineRemainders = [];
+        for ($i = 0; $i < $lineCount; $i++) {
+            $cnt = $rewardCountsForRule[$i];
+            if ($cnt <= 0) {
+                continue;
+            }
+            [$baseUnit, $remUnit] = ExactMath::mulDivMod($ruleDiscountTaka, $lines[$i]->unitPriceTaka, $denomTaka);
+            $basePerLine[$i] = $baseUnit;
+            $leftInRule -= $cnt * $baseUnit;
+            if ($remUnit > 0) {
+                $lineRemainders[$i] = $remUnit;
+            }
+        }
+        $lineOrder = array_keys($lineRemainders);
+        usort($lineOrder, static fn (int $a, int $b): int => [$lineRemainders[$b], $a] <=> [$lineRemainders[$a], $b]);
+        foreach ($lineOrder as $i) {
+            if ($leftInRule <= 0) {
+                break;
+            }
+            $take = min($leftInRule, $rewardCountsForRule[$i]);
+            $extraPerLine[$i] = $take;
+            $leftInRule -= $take;
+        }
+        if ($leftInRule !== 0) {
+            throw PricingException::invariant('Unit remainder distribution failed conservation.');
+        }
+
+        return ['base' => $basePerLine, 'extra' => $extraPerLine];
+    }
+
+    /**
+     * Find the canonical earliest unit (sku_id, edition_id, 1-based ordinal) whose whole-taka
+     * discount strictly increases when a fractional rule moves from floor(E_j) to ceil(E_j).
+     *
+     * @param  list<BasketLine>  $lines
+     * @param  list<int>  $rewardCountsForRule
+     * @param  list<int>  $rewardStartOrdForRule
+     * @param  array{base: list<int>, extra: list<int>}  $floorAlloc
+     * @param  array{base: list<int>, extra: list<int>}  $ceilAlloc
+     * @return array{int, int, int}
+     */
+    private static function earliestIncrementalUnit(
+        array $lines,
+        array $rewardCountsForRule,
+        array $rewardStartOrdForRule,
+        array $floorAlloc,
+        array $ceilAlloc,
+    ): array {
+        $lineCount = count($lines);
+        for ($i = 0; $i < $lineCount; $i++) {
+            $rCnt = $rewardCountsForRule[$i];
+            if ($rCnt <= 0) {
+                continue;
+            }
+            $bf = $floorAlloc['base'][$i];
+            $ef = $floorAlloc['extra'][$i];
+            $bc = $ceilAlloc['base'][$i];
+            $ec = $ceilAlloc['extra'][$i];
+
+            if ($bc > $bf) {
+                if ($bc > $bf + 1 || $ef === 0 || $ec > 0) {
+                    return [$lines[$i]->skuId, $lines[$i]->editionId, $rewardStartOrdForRule[$i]];
+                }
+                if ($ef < $rCnt) {
+                    return [$lines[$i]->skuId, $lines[$i]->editionId, $rewardStartOrdForRule[$i] + $ef];
+                }
+            } elseif ($bc === $bf && $ec > $ef) {
+                return [$lines[$i]->skuId, $lines[$i]->editionId, $rewardStartOrdForRule[$i] + $ef];
+            }
+        }
+
+        throw PricingException::invariant('Failed to locate incremental unit for fractional rule rounding.');
     }
 
     /**

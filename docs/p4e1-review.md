@@ -19,6 +19,7 @@ All definitions are validated via `RuleDefinition::fromArray()` (and `RuleDefini
 ### Compatibility contract (`Compatibility`)
 
 - Stacking requires explicit **mutual symmetry** (`b ∈ compat[a] ⇔ a ∈ compat[b]`). Asymmetric declarations, self-compatibility, duplicates, and unknown campaign IDs are rejected (`422`).
+- **Exact immutable rule-version and definition binding (R2)**: every `Compatibility` instance captures the exact `version` and canonical SHA-256 `RuleDefinition::fingerprint()` of every campaign at validation time. Both `Workload::analyze()` and `AdvancedEvaluator::evaluate()` call `Compatibility::assertMatchesRules($rules)` and fail closed (`compatibility_version_mismatch` / `compatibility_definition_mismatch`) if any campaign version or definition changes — preventing a compatibility graph validated against an earlier version from silently authorizing an incompatible update.
 - **Delivery non-reuse**: two `delivery` campaigns cannot be declared compatible because the order delivery charge is a single reward target.
 - **Merchandise unit non-reuse**: across all selected merchandise rules and repetitions, every physical basket unit `(sku_id, edition_id, ordinal)` is assigned to at most one role (`qualifier` for one rule, `reward` for one rule, or `unused`). No unit may qualify or be rewarded twice.
 - **Exactness boundary for overlapping stacks**: two merchandise rules are considered statically disjoint only when `Scope::staticallyDisjointFrom()` proves disjointness across all six sound structural cases (disjoint products-only, skus-only, collections-only, or inclusions subset of peer exclusions). If two compatible merchandise rules may overlap on a line, neither may be `fixed`, `mix_match(fixed)`, or carry `spend > 0` — preventing NP-hard subset-sum/knapsack configurations from entering production rather than approximating them. Fixed-amount and minimum-spend merchandise offers remain fully stackable with `delivery` offers and with statically disjoint merchandise offers.
@@ -52,17 +53,21 @@ For each delivery fee scenario, valid candidate combinations (where every select
 5. Repetition count tuple `(k_0, k_1, ...)` lexicographically ASC.
 6. Expanded per-unit role code vector (`2*j` qualifier, `2*j+1` reward, `2*p` unused across canonical units `(sku_id, edition_id, ordinal)`) lexicographically ASC.
 
-### D1 exact rational arithmetic and two-stage allocation
+### D1 exact rational arithmetic and deterministic unit-identity rounding (R1 reconciled)
 
 - Exact merchandise benefits are tracked in integer `1/10,000` taka (`taka-bps`), bounded by `MAX_TAKA * 10,000 = 900,719,925,474,090,000 < PHP_INT_MAX / 10`.
 - Aggregate merchandise discount rounds UP **once**: `ceil(sum(exact_benefit_bps) / 10000) * 100` poisha.
-- **Stage 1** distributes the aggregate whole-taka merchandise discount across selected merchandise rules using largest fractional remainder (`exact_benefit_bps % 10000`), breaking ties by `(priority DESC, campaign ASC)`. Exact-integer rules (`rem = 0`) keep their exact benefit untouched.
-- **Stage 2** distributes each rule's whole-taka share across its rewarded units proportionally to unit price via exact 94-bit-safe `ExactMath::mulDivMod` largest remainder with `(sku_id ASC, edition_id ASC, ordinal ASC)` tie-breaking (matching P4D `NetPrice::allocate()` identically for single simple rules; exact per-unit `min(price, value)` for `bxgy(fixed)`).
+- **Reconciliation of D1 unit-identity rounding with per-rule bounds, nonnegativity and P4D simple-rule parity**:
+  - Pure unscaled single-stage unit remainders break both P4D `NetPrice::allocate()` parity (e.g. `[14, 15, 72] @ 10%` yields `2/2/7` instead of P4D's `1/2/8`) and exact-integer rule benefit bounds (e.g. `4×16 @ 10% = 6.40` stacked with `2×15 @ 10% = 3.00` gives `8` to the `6.40` rule and `2` to the exact `3.00` rule). Single-stage scaling by `D_tot / E` breaks nonnegativity (e.g. `100% off 800` stacked with `10% off 333` allocates `801` off an `800` unit).
+  - The reconciled exact policy preserves every approved invariant simultaneously:
+    1. Every exact-integer rule (`rem = 0`, including all `fixed`, `mix_match(fixed)`, `bxgy(fixed)` and exact-integer percentage rules) keeps its exact whole-taka benefit untouched (`floor = ceil`).
+    2. Fractional rules (`rem > 0`) start at `floor(E_j)` and receive the remaining `L = D_tot - sum(floor(E_j))` whole taka ranked by largest exact remainder (`exact_benefit_bps % 10000`) DESC, breaking equal-remainder ties **exclusively by stable unit identity `(sku_id ASC, edition_id ASC, ordinal ASC)` of the earliest unit whose whole-taka discount strictly increases when moving from `floor(E_j)` to `ceil(E_j)`** — never by campaign priority or campaign ID. Because rewarded units are mutually disjoint across rules, this unit tie-breaker is strictly unique.
+    3. Within each rule, whole-taka shares distribute across rewarded units via exact 94-bit-safe `ExactMath::mulDivMod` largest remainder with `(sku_id ASC, edition_id ASC, ordinal ASC)` tie-breaking (byte-identical to P4D `NetPrice::allocate()` for single simple rules; exact per-unit `min(price, value)` for `bxgy(fixed)`).
 - Every line's units are encoded as compact contiguous 1-based ordinal segments (`role`, `campaign`, `version`, `unit_net`, `unit_discount`). `AdvancedPrice::verify()` mechanically enforces every conservation, contiguity, nonnegativity, D1 rounding, and D2 uniqueness invariant on every result.
 
-## 3. Publication workload limits and pinned PHP 8.4.28 benchmarks
+## 3. Publication workload limits and pinned PHP 8.4.28 benchmarks (R2 corrected)
 
-`Workload::assertValid($rules, $compatibility)` is designed for P4E2 to invoke inside `Offers::change()` before publishing or resuming any campaign.
+`Workload::assertValid($rules, $compatibility)` is designed for P4E2 to invoke inside `Offers::change()` before publishing, resuming, or altering compatibility of any campaign. `AdvancedEvaluator::evaluateWithMetrics()` instruments actual runtime execution and mechanically verifies `actualFlowSolves <= report.estimatedFlowSolves <= MAX_FLOW_SOLVES` and `actualSpendScans <= report.standaloneSpendScans <= MAX_STANDALONE_SPEND_BXGY_SCANS`.
 
 | Limit | Constant | Value | Justification |
 |---|---|---|---|
@@ -70,8 +75,9 @@ For each delivery fee scenario, valid candidate combinations (where every select
 | Basket units | `Workload::MAX_BASKET_UNITS` | `9,999` | Preserves existing `Quote::MAX_UNITS` unchanged |
 | Published campaigns | `Workload::MAX_PUBLISHED_CAMPAIGNS` | `32` | Preserves existing `Offers::LIMIT` unchanged |
 | Stacked merchandise rules | `Workload::MAX_STACK_MERCHANDISE_RULES` | `3` | Up to 3 merchandise + 1 delivery = 4 stacked offers; keeps flow role graph `<= 7` nodes |
-| Compatible combinations | `Workload::MAX_COMPATIBLE_COMBINATIONS` | `64` | Bounds clique enumeration with fail-fast cutoff (rejects `K_32` in `< 0.2 ms`) |
-| Overlapping flow solves | `Workload::MAX_FLOW_SOLVES` | `128` | Deduplicated across delivery variants; keeps 100-row / 9,999-unit worst-case evaluations below A07 checkout targets (standalone & disjoint rules cost `0` solves and support up to `K = 4,999`) |
+| Compatible combinations | `Workload::MAX_COMPATIBLE_COMBINATIONS` | `64` | Bounds clique enumeration with fail-fast cutoff (rejects `K_32` in `< 0.25 ms`) |
+| Total flow solves (standalone + search + final lex) | `Workload::MAX_FLOW_SOLVES` | `128` | Honestly counts 1 flow solve per standalone `bxgy`, plus deduplicated overlapping clique search solves **and** final lexicographic reconstruction (`1` direct lex solve for 0-repeatable overlapping percent components; `search + 1` for repeatable components), reused across both delivery fee scenarios and cached across overlapping components |
+| Cumulative standalone spend-BxGy scans | `Workload::MAX_STANDALONE_SPEND_BXGY_SCANS` | `256` | Bounds cumulative `min(max_repetitions, floor(9999 / (buy+get)))` across active `bxgy` rules with `spend > 0` so adversarial minimum-spend scans stay bounded (`~157 ms` median at exact `256` boundary; rejects `K=4,999` in `< 0.01 ms`), while `spend = 0` BxGy, `mix_match`, and simple rules retain up to `K = 4,999` |
 
 ### Reproducible benchmark results
 
@@ -81,20 +87,21 @@ Executed on pinned container `inverno-p1-check` (`PHP 8.4.28`, `Linux x86_64`) v
 docker compose run --rm --no-deps check php tests/advanced-pricing-benchmark.php
 ```
 
-Peak memory across the entire benchmark run: **6.47 MB real / 8.00 MB allocated**.
+Peak memory across the entire benchmark run: **6.65 MB real / 8.00 MB allocated**.
 
-| ID | Workload (2 delivery fee scenarios `[8000, 12000]`) | Flow budget | Combos | Median | p95 | Max | Segments | JSON bytes |
-|---|---|---:|---:|---:|---:|---:|---:|---:|
-| B1 | Representative storefront (5 rows, 12 units, 8 campaigns) | 0 | 18 | 0.349 ms | 0.870 ms | 1.082 ms | 7 | 4,247 |
-| B2 | Max basket (100 rows, 9,999 units, 32 campaigns, K=4,999) | 0 | 5 | 33.369 ms | 55.891 ms | 55.891 ms | 101 | 46,084 |
-| B3 | Single overlapping BxGy (100 rows, 9,999 units, K=4,999, spend=0) | 0 | 0 | 10.156 ms | 14.155 ms | 16.984 ms | 101 | 44,478 |
-| B4 | Single overlapping BxGy (100 rows, 9,999 units, K=4,999, spend>0) | 0 | 0 | 10.332 ms | 11.128 ms | 11.128 ms | 101 | 44,478 |
-| B5 | 3-merch + 1-del overlapping (`BxGy K=4,999 + 2xPct + Del`, 100×9,999) | 82 | 11 | 707.503 ms | 913.163 ms | 913.163 ms | 101 | 45,467 |
-| B6 | Boundary: 2 overlapping BxGy (`K1=6, K2=500`, 100×9,999) | 114 | 1 | 212.814 ms | 239.158 ms | 239.158 ms | 106 | 45,729 |
-| B7 | Boundary: 3 overlapping repeatables (`K=2,3,25`, 100×9,999) | 127 | 4 | 142.123 ms | 169.360 ms | 169.360 ms | 106 | 46,146 |
-| B8 | Equal-price degeneracy tie-break stress (100×9,999, 3-merch+del) | 82 | 11 | 52.056 ms | 156.529 ms | 156.529 ms | 101 | 45,467 |
-| B9 | Boundary: 32 campaigns, 64 compatible combos (100×9,999) | 1 | 64 | 9.664 ms | 11.425 ms | 11.425 ms | 101 | 46,130 |
-| B10 | Adversarial `K_32` workload guard fail-fast rejection | rejected | rejected | 0.034 ms | 0.147 ms | 0.154 ms | 0 | 0 |
+| ID | Workload (2 delivery fee scenarios `[8000, 12000]`) | Flow budget | Actual flows | Combos | Median | p95 | Max | Segments | JSON bytes |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| B1 | Representative storefront (5 rows, 12 units, 8 campaigns) | 2 | 2 | 18 | 0.402 ms | 0.602 ms | 0.898 ms | 7 | 4,247 |
+| B2 | Max basket (100 rows, 9,999 units, 32 campaigns, K=4,999) | 8 | 8 | 5 | 33.841 ms | 40.423 ms | 40.423 ms | 101 | 46,084 |
+| B3 | Single overlapping BxGy (100 rows, 9,999 units, K=4,999, spend=0) | 1 | 1 | 0 | 10.211 ms | 11.669 ms | 12.493 ms | 101 | 44,478 |
+| B4 | Adversarial binding spend BxGy at K=256 boundary (256/256 scans, 100×9,999) | 1 | 1 | 0 | 157.442 ms | 400.152 ms | 400.152 ms | 104 | 44,485 |
+| B5 | 3-merch + 1-del overlapping (`BxGy K=4,999 + 2xPct + Del`, 100×9,999) | 86 | 73 | 11 | 674.863 ms | 879.558 ms | 879.558 ms | 101 | 45,467 |
+| B6 | Boundary: 2 overlapping BxGy (`K1=6, K2=500`, 100×9,999) | 117 | 105 | 1 | 202.360 ms | 232.421 ms | 232.421 ms | 106 | 45,729 |
+| B7 | Boundary: 3 overlapping repeatables (`K=2,3,16`, 100×9,999) | 111 | 100 | 4 | 114.230 ms | 121.169 ms | 121.169 ms | 106 | 46,146 |
+| B8 | Equal-price degeneracy tie-break stress (100×9,999, 3-merch+del) | 86 | 74 | 11 | 53.494 ms | 55.597 ms | 55.597 ms | 101 | 45,467 |
+| B9 | Boundary: 32 campaigns, 64 compatible combos (100×9,999) | 13 | 13 | 64 | 10.345 ms | 10.719 ms | 10.719 ms | 101 | 46,130 |
+| B10 | Adversarial `K_32` workload guard fail-fast rejection | rejected | 0 | rejected | 0.091 ms | 0.188 ms | 0.230 ms | 0 | 0 |
+| B11 | Adversarial spend-BxGy `K=4,999` workload guard fail-fast rejection | rejected | 0 | rejected | 0.004 ms | 0.006 ms | 0.006 ms | 0 | 0 |
 
 Note: these are lab benchmarks on the pinned Docker runtime, not target Bangladesh shared-host production latency claims (target-host qualification remains a P5 gate).
 

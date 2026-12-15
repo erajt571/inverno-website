@@ -336,8 +336,10 @@ final class AdvancedEvaluatorTest extends TestCase
         self::assertSame(666000, $s0['exact_discount_bps']);
         self::assertSame(6700, $s0['discount']); // 67 BDT, NOT 68!
         self::assertSame(59900, $s0['net']);
-        // Higher priority rule (campaign 1) wins remainder tie -> 34 BDT vs 33 BDT.
+        // Stable unit identity (SKU 1 < SKU 2) governs the extra taka -> SKU 1 gets 34 BDT, SKU 2 gets 33 BDT.
         self::assertSame([3400, 3300], array_column($s0['selected'], 'discount'));
+        self::assertSame(29900, $s0['lines'][0]['net']);
+        self::assertSame(30000, $s0['lines'][1]['net']);
 
         // Three compatible 10% offers on BDT 101 each: 10.10 * 3 = 30.30 -> BDT 31 (NOT 33!).
         $lines3 = [
@@ -391,6 +393,236 @@ final class AdvancedEvaluatorTest extends TestCase
         $pPars = $this->assertMatchesOracle($linesPars, [0], $rulesPars, [[1, 2]], label: 'case7-parsimony');
         self::assertSame(1600, $pPars->data['scenarios'][0]['discount']);
         self::assertSame([1], $pPars->data['scenarios'][0]['campaigns']);
+    }
+
+    public function test_r1_mandatory_reversed_priority_and_unit_identity_rounding_regressions(): void
+    {
+        // Mandatory R1 regression:
+        // Two disjoint compatible 10% promotions on SKU 1 (BDT 333) and SKU 2 (BDT 333).
+        // SKU 2's campaign has HIGHER priority than SKU 1's campaign (and test all 4 priority/ID combinations).
+        // Aggregate exact benefit = 66.60 -> effective discount = BDT 67.
+        // Stable unit identity (SKU 1 < SKU 2) MUST govern the extra taka, NOT campaign priority or ID!
+        $pairLines = [
+            $this->line(1, 33300, 1, product: 1, collection: 'A'),
+            $this->line(2, 33300, 1, product: 2, collection: 'B'),
+        ];
+
+        $priorityIdConfigs = [
+            ['cidA' => 1, 'prioA' => 5, 'cidB' => 2, 'prioB' => 20],  // SKU 2 higher priority, higher ID
+            ['cidA' => 2, 'prioA' => 5, 'cidB' => 1, 'prioB' => 20],  // SKU 2 higher priority AND lower ID
+            ['cidA' => 2, 'prioA' => 20, 'cidB' => 1, 'prioB' => 5],  // SKU 1 higher priority, higher ID
+            ['cidA' => 1, 'prioA' => 20, 'cidB' => 2, 'prioB' => 5],  // SKU 1 higher priority, lower ID
+            ['cidA' => 9, 'prioA' => 10, 'cidB' => 3, 'prioB' => 10], // Equal priority, SKU 2 lower ID
+        ];
+
+        foreach ($priorityIdConfigs as $idx => $cfg) {
+            $rules = [
+                ['campaign' => $cfg['cidA'], 'version' => 1, 'name' => '10% A', 'priority' => $cfg['prioA'], 'type' => 'percent', 'value' => 1000, 'collections' => ['A']],
+                ['campaign' => $cfg['cidB'], 'version' => 1, 'name' => '10% B', 'priority' => $cfg['prioB'], 'type' => 'percent', 'value' => 1000, 'collections' => ['B']],
+            ];
+            $price = $this->assertMatchesOracle($pairLines, [0], $rules, [[$cfg['cidA'], $cfg['cidB']]], label: "r1-pair-$idx");
+            $s0 = $price->data['scenarios'][0];
+            self::assertSame(666000, $s0['exact_discount_bps']);
+            self::assertSame(6700, $s0['discount']);
+            self::assertSame(59900, $s0['net']);
+            // SKU 1 MUST always get BDT 34 off (net BDT 299) and SKU 2 BDT 33 off (net BDT 300).
+            self::assertSame(3400, $s0['lines'][0]['discount'], "SKU 1 must receive extra taka (config #$idx)");
+            self::assertSame(29900, $s0['lines'][0]['net']);
+            self::assertSame(3300, $s0['lines'][1]['discount'], "SKU 2 must receive floor taka (config #$idx)");
+            self::assertSame(30000, $s0['lines'][1]['net']);
+
+            // Shuffled input order produces identical unit net prices
+            $perm = $this->assertMatchesOracle(
+                array_reverse($pairLines),
+                [0],
+                array_reverse($rules),
+                [[$cfg['cidB'], $cfg['cidA']]],
+                label: "r1-pair-perm-$idx",
+            );
+            self::assertSame($price->encode(), $perm->encode());
+        }
+
+        // Differing group sizes and rates with EQUAL rule remainder (0.30 each), SKU 2 higher priority:
+        // SKU 1 (qty 3 @ BDT 111 = BDT 333) @ 10% -> exact 33.30 (rem 0.30), incremental unit (SKU 1, ord 1)
+        // SKU 2 (qty 1 @ BDT 222 = BDT 222) @ 15% -> exact 33.30 (rem 0.30), incremental unit (SKU 2, ord 1)
+        $diffGroupLines = [
+            $this->line(1, 11100, 3, product: 1, collection: 'A'),
+            $this->line(2, 22200, 1, product: 2, collection: 'B'),
+        ];
+        $diffGroupRules = [
+            ['campaign' => 5, 'version' => 1, 'name' => '10% A', 'priority' => 1, 'type' => 'percent', 'value' => 1000, 'collections' => ['A']],
+            ['campaign' => 1, 'version' => 1, 'name' => '15% B', 'priority' => 99, 'type' => 'percent', 'value' => 1500, 'collections' => ['B']],
+        ];
+        $dg = $this->assertMatchesOracle($diffGroupLines, [0], $diffGroupRules, [[1, 5]], label: 'r1-diff-group');
+        $dgs = $dg->data['scenarios'][0];
+        self::assertSame(6700, $dgs['discount']);
+        // SKU 1 ord 1 gets 12 BDT, ords 2..3 get 11 BDT (total 34); SKU 2 gets 33 BDT.
+        self::assertSame(3400, $dgs['lines'][0]['discount']);
+        self::assertSame(9900, AdvancedPrice::sliceLine($dgs['lines'][0], 0, 1));  // 111 - 12 = 99
+        self::assertSame(10000, AdvancedPrice::sliceLine($dgs['lines'][0], 1, 1)); // 111 - 11 = 100
+        self::assertSame(3300, $dgs['lines'][1]['discount']);
+
+        // Multi-line rule where earliest SKU is exact integer (100 @ 10% = 10.00):
+        // Rule A (prio 99) covers SKU 1 (100) + SKU 3 (333) @ 10% -> exact 43.30, incremental unit is SKU 3 (NOT SKU 1!).
+        // Rule B (prio 1) covers SKU 2 (333) @ 10% -> exact 33.30, incremental unit is SKU 2.
+        // Because SKU 2 < SKU 3, SKU 2 MUST receive the extra taka!
+        $multiLines = [
+            $this->line(1, 10000, 1, product: 1, collection: 'A'),
+            $this->line(2, 33300, 1, product: 2, collection: 'B'),
+            $this->line(3, 33300, 1, product: 3, collection: 'A'),
+        ];
+        $multiRules = [
+            ['campaign' => 1, 'version' => 1, 'name' => '10% A', 'priority' => 99, 'type' => 'percent', 'value' => 1000, 'collections' => ['A']],
+            ['campaign' => 2, 'version' => 1, 'name' => '10% B', 'priority' => 1, 'type' => 'percent', 'value' => 1000, 'collections' => ['B']],
+        ];
+        $ml = $this->assertMatchesOracle($multiLines, [0], $multiRules, [[1, 2]], label: 'r1-multiline-inc');
+        $mls = $ml->data['scenarios'][0];
+        self::assertSame(7700, $mls['discount']); // 43.30 + 33.30 = 76.60 -> 77
+        self::assertSame(1000, $mls['lines'][0]['discount']); // SKU 1: 10
+        self::assertSame(3400, $mls['lines'][1]['discount']); // SKU 2: 34 (wins incremental tie vs SKU 3!)
+        self::assertSame(3300, $mls['lines'][2]['discount']); // SKU 3: 33
+
+        // Unequal rule remainders: larger remainder wins regardless of SKU order or priority
+        // SKU 1 = BDT 332 @ 10% (33.20, rem 0.20, prio 99) vs SKU 2 = BDT 334 @ 10% (33.40, rem 0.40, prio 1)
+        $uneqLines = [
+            $this->line(1, 33200, 1, product: 1, collection: 'A'),
+            $this->line(2, 33400, 1, product: 2, collection: 'B'),
+        ];
+        $uneqRules = [
+            ['campaign' => 1, 'version' => 1, 'name' => '10% A', 'priority' => 99, 'type' => 'percent', 'value' => 1000, 'collections' => ['A']],
+            ['campaign' => 2, 'version' => 1, 'name' => '10% B', 'priority' => 1, 'type' => 'percent', 'value' => 1000, 'collections' => ['B']],
+        ];
+        $ue = $this->assertMatchesOracle($uneqLines, [0], $uneqRules, [[1, 2]], label: 'r1-unequal-rem');
+        self::assertSame(3300, $ue->data['scenarios'][0]['lines'][0]['discount']);
+        self::assertSame(3400, $ue->data['scenarios'][0]['lines'][1]['discount']);
+
+        // Three compatible fractional rules with L=2 extra taka and reversed priorities (prio 30 on SKU 3, 20 on SKU 2, 10 on SKU 1):
+        // 3 * (104 @ 10% = 10.40) = 31.20 -> 32; floors = 30, L = 2 -> SKU 1 and SKU 2 get 11, SKU 3 gets 10.
+        $tripleLines = [
+            $this->line(1, 10400, 1, product: 1, collection: 'A'),
+            $this->line(2, 10400, 1, product: 2, collection: 'B'),
+            $this->line(3, 10400, 1, product: 3, collection: 'C'),
+        ];
+        $tripleRules = [
+            ['campaign' => 30, 'version' => 1, 'name' => 'A', 'priority' => 10, 'type' => 'percent', 'value' => 1000, 'collections' => ['A']],
+            ['campaign' => 20, 'version' => 1, 'name' => 'B', 'priority' => 20, 'type' => 'percent', 'value' => 1000, 'collections' => ['B']],
+            ['campaign' => 10, 'version' => 1, 'name' => 'C', 'priority' => 30, 'type' => 'percent', 'value' => 1000, 'collections' => ['C']],
+        ];
+        $tr = $this->assertMatchesOracle($tripleLines, [0], $tripleRules, [[10, 20], [10, 30], [20, 30]], label: 'r1-triple-rev');
+        self::assertSame(3200, $tr->data['scenarios'][0]['discount']);
+        self::assertSame([1100, 1100, 1000], array_column($tr->data['scenarios'][0]['lines'], 'discount'));
+
+        // Overlapping heterogeneous same-SKU stack (BxGy 31% + Percent 11% on same SKU 1 qty 3 @ BDT 310):
+        // BxGy 31% on 1 unit = 96.10 (rem 0.10); Percent 11% on 1 unit = 34.10 (rem 0.10);
+        // Combined = 130.20 -> BDT 131 (strictly beats Percent alone 102.30 -> 103 and BxGy alone 96.10 -> 97).
+        // When BxGy has higher priority (ord 1=qual, ord 2=BxGy reward, ord 3=Pct reward): ord 2 gets 97, ord 3 gets 34.
+        $sameSkuLines = [$this->line(1, 31000, 3, product: 1, collection: 'A')];
+        $sameSkuRulesA = [
+            [
+                'campaign' => 2, 'version' => 1, 'name' => 'BxGy 31%', 'priority' => 20,
+                'type' => 'bxgy', 'reward_type' => 'percent', 'value' => 3100,
+                'buy_quantity' => 1, 'get_quantity' => 1, 'max_repetitions' => 1,
+                'qualifier' => ['collections' => ['A']], 'reward' => ['collections' => ['A']],
+            ],
+            ['campaign' => 1, 'version' => 1, 'name' => 'Pct 11%', 'priority' => 5, 'type' => 'percent', 'value' => 1100, 'collections' => ['A']],
+        ];
+        $ssA = $this->assertMatchesOracle($sameSkuLines, [0], $sameSkuRulesA, [[1, 2]], label: 'r1-same-sku-overlap-A');
+        $ssLineA = $ssA->data['scenarios'][0]['lines'][0];
+        self::assertSame(13100, $ssLineA['discount']);
+        self::assertSame(31000, AdvancedPrice::sliceLine($ssLineA, 0, 1)); // ord 1 qualifier
+        self::assertSame(21300, AdvancedPrice::sliceLine($ssLineA, 1, 1)); // ord 2 BxGy reward gets extra taka (310 - 97 = 213)
+        self::assertSame(27600, AdvancedPrice::sliceLine($ssLineA, 2, 1)); // ord 3 Pct reward gets floor (310 - 34 = 276)
+
+        // When Percent has higher priority (ord 1=Pct reward, ord 2=BxGy qual, ord 3=BxGy reward): ord 1 gets 35, ord 3 gets 96.
+        $sameSkuRulesB = [
+            [
+                'campaign' => 2, 'version' => 1, 'name' => 'BxGy 31%', 'priority' => 5,
+                'type' => 'bxgy', 'reward_type' => 'percent', 'value' => 3100,
+                'buy_quantity' => 1, 'get_quantity' => 1, 'max_repetitions' => 1,
+                'qualifier' => ['collections' => ['A']], 'reward' => ['collections' => ['A']],
+            ],
+            ['campaign' => 1, 'version' => 1, 'name' => 'Pct 11%', 'priority' => 20, 'type' => 'percent', 'value' => 1100, 'collections' => ['A']],
+        ];
+        $ssB = $this->assertMatchesOracle($sameSkuLines, [0], $sameSkuRulesB, [[1, 2]], label: 'r1-same-sku-overlap-B');
+        $ssLineB = $ssB->data['scenarios'][0]['lines'][0];
+        self::assertSame(13100, $ssLineB['discount']);
+        self::assertSame(27500, AdvancedPrice::sliceLine($ssLineB, 0, 1)); // ord 1 Pct reward gets extra taka (310 - 35 = 275)
+        self::assertSame(31000, AdvancedPrice::sliceLine($ssLineB, 1, 1)); // ord 2 qualifier
+        self::assertSame(21400, AdvancedPrice::sliceLine($ssLineB, 2, 1)); // ord 3 BxGy reward gets floor (310 - 96 = 214)
+    }
+
+    public function test_r2_instrumented_workload_bounds_reuse_and_version_binding(): void
+    {
+        // 1. Overlapping percent-only pair uses 1 direct lex solve (0 search + 1 lex = 1 == budget 1).
+        $pctLines = [
+            $this->line(1, 100000, 2, product: 1, collection: 'A'),
+            $this->line(2, 80000, 2, product: 2, collection: 'A'),
+        ];
+        $pctRules = [
+            RuleDefinition::fromArray(['campaign' => 1, 'version' => 1, 'name' => 'P1', 'priority' => 10, 'type' => 'percent', 'value' => 1500, 'quantity' => 1, 'collections' => ['A']]),
+            RuleDefinition::fromArray(['campaign' => 2, 'version' => 1, 'name' => 'P2', 'priority' => 5, 'type' => 'percent', 'value' => 2000, 'quantity' => 1, 'collections' => ['A']]),
+        ];
+        $pctCompat = Compatibility::fromPairs([[1, 2]], $pctRules);
+        $pctOneFee = AdvancedEvaluator::evaluateWithMetrics($pctLines, [8000], $pctRules, $pctCompat);
+        $pctTwoFees = AdvancedEvaluator::evaluateWithMetrics($pctLines, [8000, 12000], $pctRules, $pctCompat);
+
+        self::assertSame(0, $pctOneFee['metrics']->standaloneFlowSolves);
+        self::assertSame(0, $pctOneFee['metrics']->overlappingSearchFlowSolves);
+        self::assertSame(1, $pctOneFee['metrics']->overlappingLexFlowSolves);
+        self::assertSame(1, $pctOneFee['metrics']->totalFlowSolves);
+        self::assertSame(1, $pctOneFee['metrics']->workloadReport->estimatedFlowSolves);
+        // Fee-independent reuse: 2 delivery scenarios execute the exact same flow solve count as 1 scenario!
+        self::assertSame($pctOneFee['metrics']->totalFlowSolves, $pctTwoFees['metrics']->totalFlowSolves);
+        self::assertSame(2, $pctTwoFees['metrics']->feeScenariosEvaluated);
+
+        // 2. Overlapping BxGy + Percent + Delivery + disjoint Percent: verify standalone + search + lex + component reuse!
+        $mixLines = [
+            $this->line(1, 120000, 4, product: 1, collection: 'A'),
+            $this->line(2, 80000, 4, product: 2, collection: 'B'),
+        ];
+        $mixRules = [
+            RuleDefinition::fromArray([
+                'campaign' => 1, 'version' => 1, 'name' => 'BxGy', 'priority' => 20,
+                'type' => 'bxgy', 'reward_type' => 'percent', 'value' => 5000,
+                'buy_quantity' => 1, 'get_quantity' => 1, 'max_repetitions' => 4,
+                'qualifier' => ['collections' => ['A']], 'reward' => ['collections' => ['A']],
+            ]),
+            RuleDefinition::fromArray(['campaign' => 2, 'version' => 1, 'name' => 'PctA', 'priority' => 10, 'type' => 'percent', 'value' => 1500, 'collections' => ['A']]),
+            RuleDefinition::fromArray(['campaign' => 3, 'version' => 1, 'name' => 'PctB', 'priority' => 5, 'type' => 'percent', 'value' => 1000, 'collections' => ['B']]),
+            RuleDefinition::fromArray(['campaign' => 4, 'version' => 1, 'name' => 'Del', 'priority' => 1, 'type' => 'delivery', 'value' => 8000]),
+        ];
+        $mixCompat = Compatibility::fromPairs([[1, 2], [1, 3], [2, 3], [1, 4], [2, 4], [3, 4]], $mixRules);
+        $mixRes = AdvancedEvaluator::evaluateWithMetrics($mixLines, [8000, 12000], $mixRules, $mixCompat);
+        $m = $mixRes['metrics'];
+        self::assertSame(1, $m->standaloneFlowSolves);
+        self::assertGreaterThanOrEqual(1, $m->overlappingLexFlowSolves);
+        // Clique {1, 2, 3} decomposes at runtime into {1, 2} + {3}, reusing cached component {1, 2}!
+        self::assertGreaterThanOrEqual(1, $m->cliqueComponentCacheHits);
+        self::assertLessThanOrEqual($m->workloadReport->estimatedFlowSolves, $m->totalFlowSolves);
+        self::assertLessThanOrEqual(Workload::MAX_FLOW_SOLVES, $m->workloadReport->estimatedFlowSolves);
+
+        // 3. Standalone BxGy spend > 0 instrumentation never exceeds standaloneSpendScans budget.
+        $spendRule = RuleDefinition::fromArray([
+            'campaign' => 10, 'version' => 1, 'name' => 'SpendBxGy', 'type' => 'bxgy',
+            'reward_type' => 'percent', 'value' => 5000, 'buy_quantity' => 1, 'get_quantity' => 1,
+            'max_repetitions' => 3, 'spend' => 250000,
+            'qualifier' => ['collections' => ['A', 'B']], 'reward' => ['collections' => ['A', 'B']],
+        ]);
+        $spendRes = AdvancedEvaluator::evaluateWithMetrics($mixLines, [8000], [$spendRule]);
+        self::assertLessThanOrEqual($spendRes['metrics']->workloadReport->standaloneSpendScans, $spendRes['metrics']->standaloneSpendScans);
+        self::assertSame(1, $spendRes['metrics']->standaloneFlowSolves);
+
+        // 4. AdvancedEvaluator rejects Compatibility bound to an older campaign version or mutated definition.
+        $updatedPctRules = [
+            $pctRules[0],
+            RuleDefinition::fromArray(['campaign' => 2, 'version' => 2, 'name' => 'P2v2', 'priority' => 5, 'type' => 'fixed', 'value' => 20000, 'collections' => ['A']]),
+        ];
+        try {
+            AdvancedEvaluator::evaluate($pctLines, [8000], $updatedPctRules, $pctCompat);
+            self::fail('Expected stale Compatibility version to be rejected by AdvancedEvaluator.');
+        } catch (PricingException $e) {
+            self::assertSame('compatibility_version_mismatch', $e->codeKey);
+        }
     }
 
     public function test_explicit_case_8_overflow_malformed_and_availability_guards(): void

@@ -4,24 +4,40 @@ declare(strict_types=1);
 
 namespace App\Pricing\Advanced;
 
-// Immutable validated mutual compatibility graph over promotion campaigns.
-// Enforces symmetry, no self-compatibility, no dangling campaign IDs,
-// no delivery+delivery reward reuse, and no overlapping NP-hard (fixed/spend) stacks.
+// Immutable validated mutual compatibility graph bound to exact immutable rule versions
+// and canonical rule definitions. Enforces symmetry, no self-compatibility, no dangling
+// campaign IDs, no delivery+delivery reward reuse, no overlapping NP-hard (fixed/spend)
+// stacks, and strict fail-closed rejection if any rule version or definition changes.
 final readonly class Compatibility
 {
-    /** @param array<int, list<int>> $adjacency Sorted unique neighbor campaign IDs keyed by campaign ID. */
-    private function __construct(public array $adjacency) {}
+    /**
+     * @param  array<int, list<int>>  $adjacency  Sorted unique neighbor campaign IDs keyed by campaign ID.
+     * @param  array<int, int>  $ruleVersions  Exact immutable rule version bound per campaign ID.
+     * @param  array<int, string>  $ruleFingerprints  Exact SHA-256 rule-definition fingerprint bound per campaign ID.
+     */
+    private function __construct(
+        public array $adjacency,
+        public array $ruleVersions,
+        public array $ruleFingerprints,
+    ) {}
 
     /** @param list<RuleDefinition> $rules */
     public static function none(array $rules): self
     {
+        $byId = self::indexRules($rules);
         $map = [];
-        foreach ($rules as $rule) {
-            $map[$rule->campaign] = [];
+        $versions = [];
+        $fingerprints = [];
+        foreach ($byId as $campaign => $rule) {
+            $map[$campaign] = [];
+            $versions[$campaign] = $rule->version;
+            $fingerprints[$campaign] = $rule->fingerprint();
         }
         ksort($map, SORT_NUMERIC);
+        ksort($versions, SORT_NUMERIC);
+        ksort($fingerprints, SORT_NUMERIC);
 
-        return new self($map);
+        return new self($map, $versions, $fingerprints);
     }
 
     /**
@@ -34,8 +50,12 @@ final readonly class Compatibility
     {
         $byId = self::indexRules($rules);
         $adjacency = [];
-        foreach ($byId as $campaign => $_) {
+        $versions = [];
+        $fingerprints = [];
+        foreach ($byId as $campaign => $rule) {
             $adjacency[$campaign] = [];
+            $versions[$campaign] = $rule->version;
+            $fingerprints[$campaign] = $rule->fingerprint();
         }
 
         foreach ($rawMap as $campaign => $peers) {
@@ -76,8 +96,10 @@ final readonly class Compatibility
         }
 
         ksort($adjacency, SORT_NUMERIC);
+        ksort($versions, SORT_NUMERIC);
+        ksort($fingerprints, SORT_NUMERIC);
 
-        return new self($adjacency);
+        return new self($adjacency, $versions, $fingerprints);
     }
 
     /**
@@ -90,8 +112,12 @@ final readonly class Compatibility
     {
         $byId = self::indexRules($rules);
         $adjacency = [];
-        foreach ($byId as $campaign => $_) {
+        $versions = [];
+        $fingerprints = [];
+        foreach ($byId as $campaign => $rule) {
             $adjacency[$campaign] = [];
+            $versions[$campaign] = $rule->version;
+            $fingerprints[$campaign] = $rule->fingerprint();
         }
         $seenEdges = [];
         foreach ($pairs as $pair) {
@@ -120,8 +146,39 @@ final readonly class Compatibility
         }
         unset($peers);
         ksort($adjacency, SORT_NUMERIC);
+        ksort($versions, SORT_NUMERIC);
+        ksort($fingerprints, SORT_NUMERIC);
 
-        return new self($adjacency);
+        return new self($adjacency, $versions, $fingerprints);
+    }
+
+    /**
+     * Verify this compatibility object was validated against the EXACT supplied
+     * rule set, immutable versions, and canonical rule definitions.
+     *
+     * @param  list<RuleDefinition>  $rules
+     */
+    public function assertMatchesRules(array $rules): void
+    {
+        $byId = self::indexRules($rules);
+        if (count($this->adjacency) !== count($byId) || array_diff_key($this->adjacency, $byId) !== []) {
+            throw PricingException::invalid('compatibility_mismatch', 'Compatibility graph does not match the supplied rule set.');
+        }
+
+        foreach ($byId as $campaign => $rule) {
+            if (($this->ruleVersions[$campaign] ?? null) !== $rule->version) {
+                throw PricingException::invalid(
+                    'compatibility_version_mismatch',
+                    "Compatibility graph was validated against campaign {$campaign} version ".($this->ruleVersions[$campaign] ?? 'none').", not version {$rule->version}.",
+                );
+            }
+            if (! isset($this->ruleFingerprints[$campaign]) || ! hash_equals($this->ruleFingerprints[$campaign], $rule->fingerprint())) {
+                throw PricingException::invalid(
+                    'compatibility_definition_mismatch',
+                    "Compatibility graph definition binding does not match campaign {$campaign} version {$rule->version}.",
+                );
+            }
+        }
     }
 
     public function areCompatible(int $a, int $b): bool
@@ -133,6 +190,37 @@ final readonly class Compatibility
     public function neighbors(int $campaign): array
     {
         return $this->adjacency[$campaign] ?? [];
+    }
+
+    /**
+     * Canonical sorted list of undirected compatible pairs [[a, b], ...] with a < b.
+     *
+     * @return list<array{int, int}>
+     */
+    public function pairs(): array
+    {
+        $pairs = [];
+        foreach ($this->adjacency as $a => $peers) {
+            foreach ($peers as $b) {
+                if ($a < $b) {
+                    $pairs[] = [$a, $b];
+                }
+            }
+        }
+
+        return $pairs;
+    }
+
+    /**
+     * Canonical SHA-256 digest of compatibility edges and bound immutable rule definitions.
+     */
+    public function fingerprint(): string
+    {
+        return hash('sha256', json_encode([
+            'pairs' => $this->pairs(),
+            'versions' => $this->ruleVersions,
+            'fingerprints' => $this->ruleFingerprints,
+        ], JSON_THROW_ON_ERROR));
     }
 
     /**

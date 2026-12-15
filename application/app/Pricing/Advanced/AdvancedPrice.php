@@ -61,12 +61,46 @@ final readonly class AdvancedPrice implements JsonSerializable
             throw PricingException::invariant('Invalid applicable campaign list.');
         }
         $prevApp = 0;
+        $applicableIds = [];
         foreach ($applicable as $entry) {
             if (! is_array($entry) || ! is_int($entry['campaign'] ?? null) || ! is_int($entry['version'] ?? null)
                 || $entry['campaign'] <= $prevApp || $entry['version'] <= 0) {
                 throw PricingException::invariant('Applicable campaign list must be strictly sorted and unique.');
             }
             $prevApp = $entry['campaign'];
+            $applicableIds[$entry['campaign']] = $entry['version'];
+        }
+
+        // Canonical immutable compatibility snapshot evidence (version + canonical induced pairs among applicable campaigns).
+        $compatData = $data['compatibility'] ?? null;
+        if (! is_array($compatData) || array_keys($compatData) !== ['version', 'pairs']) {
+            throw PricingException::invariant('Missing or malformed compatibility snapshot metadata.');
+        }
+        $compatVersion = $compatData['version'];
+        if ($compatVersion !== null && (! is_int($compatVersion) || $compatVersion <= 0 || $compatVersion > ExactMath::MAX_AMOUNT)) {
+            throw PricingException::invariant('Invalid compatibility snapshot version.');
+        }
+        $compatPairs = $compatData['pairs'];
+        if (! is_array($compatPairs) || ! array_is_list($compatPairs)) {
+            throw PricingException::invariant('Invalid compatibility pairs list.');
+        }
+        $compatEdgeSet = [];
+        $prevPair = null;
+        foreach ($compatPairs as $pair) {
+            if (! is_array($pair) || ! array_is_list($pair) || count($pair) !== 2
+                || ! is_int($pair[0]) || ! is_int($pair[1]) || $pair[0] <= 0 || $pair[0] >= $pair[1]
+                || ! isset($applicableIds[$pair[0]]) || ! isset($applicableIds[$pair[1]])) {
+                throw PricingException::invariant('Compatibility pair must reference two distinct applicable campaigns in canonical order.');
+            }
+            if ($prevPair !== null && ($pair <=> $prevPair) <= 0) {
+                throw PricingException::invariant('Compatibility pairs must be strictly sorted and unique.');
+            }
+            $prevPair = $pair;
+            $compatEdgeSet[$pair[0].':'.$pair[1]] = true;
+        }
+        if ($compatVersion === null && $compatPairs !== []) {
+            // Standalone non-persisted evaluations (e.g. unit tests / oracle) may supply pairs with null snapshot version;
+            // persisted replay separately validates compatibility.version against offer_compatibilities.
         }
 
         $scenarios = $data['scenarios'] ?? null;
@@ -169,6 +203,20 @@ final readonly class AdvancedPrice implements JsonSerializable
             sort($expectedCampaigns, SORT_NUMERIC);
             if ($campaigns !== $expectedCampaigns) {
                 throw PricingException::invariant('Unique sorted selected campaigns list mismatch.');
+            }
+            // Verify every selected rule version appears in applicable and every selected pair is mutually compatible.
+            foreach ($selected as $sel) {
+                if (($applicableIds[$sel['campaign']] ?? null) !== $sel['version']) {
+                    throw PricingException::invariant('Selected rule version missing from applicable list.');
+                }
+            }
+            $selCount = count($expectedCampaigns);
+            for ($ci = 0; $ci < $selCount; $ci++) {
+                for ($cj = $ci + 1; $cj < $selCount; $cj++) {
+                    if (! isset($compatEdgeSet[$expectedCampaigns[$ci].':'.$expectedCampaigns[$cj]])) {
+                        throw PricingException::invariant('Selected campaign combination is not authorized by compatibility pairs.');
+                    }
+                }
             }
             if ($sumDeliveryDiscount !== $delivery || $sumMerchExactBps !== $exactBps || $sumMerchDiscount !== $discount) {
                 throw PricingException::invariant('Rule-level discount conservation failed.');
@@ -452,9 +500,92 @@ final readonly class AdvancedPrice implements JsonSerializable
         return hash('sha256', $this->encode());
     }
 
-    /** @return array<string, mixed> */
+    /**
+     * Customer-safe bounded scenario summaries.
+     * Deliberately strips internal segments, exact_discount_bps / exact_benefit_bps (which may exceed JS Number.MAX_SAFE_INTEGER),
+     * compatibility graphs, applicable lists, and private coupon HMAC digests.
+     *
+     * @param  array<string, mixed>  $data
+     * @return list<array<string, mixed>>
+     */
+    public static function customerScenarios(array $data): array
+    {
+        $out = [];
+        foreach ($data['scenarios'] ?? [] as $scenario) {
+            $hasCoupon = false;
+            foreach ($scenario['selected'] ?? [] as $sel) {
+                if (($sel['coupon'] ?? false) === true) {
+                    $hasCoupon = true;
+                    break;
+                }
+            }
+            $campaigns = $scenario['campaigns'] ?? [];
+            $out[] = [
+                'campaign' => $campaigns[0] ?? null,
+                'campaigns' => $campaigns,
+                'coupon' => $hasCoupon,
+                'gross_fee' => $scenario['gross_fee'],
+                'delivery' => $scenario['delivery'],
+                'fee' => $scenario['fee'],
+                'discount' => $scenario['discount'],
+                'net' => $scenario['net'],
+                'total' => $scenario['total'],
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Owner-safe Studio display summaries (safe whole-taka integers only; omits exact_benefit_bps and private coupon digest).
+     *
+     * @param  array<string, mixed>  $data
+     * @return list<array<string, mixed>>
+     */
+    public static function studioScenarios(array $data): array
+    {
+        $out = [];
+        foreach ($data['scenarios'] ?? [] as $scenario) {
+            $hasCoupon = false;
+            $selected = [];
+            foreach ($scenario['selected'] ?? [] as $sel) {
+                if (($sel['coupon'] ?? false) === true) {
+                    $hasCoupon = true;
+                }
+                $selected[] = [
+                    'campaign' => $sel['campaign'],
+                    'version' => $sel['version'],
+                    'type' => $sel['type'],
+                    'scope' => $sel['scope'],
+                    'repetitions' => $sel['repetitions'],
+                    'discount' => $sel['discount'],
+                    'coupon' => $sel['coupon'],
+                ];
+            }
+            $campaigns = $scenario['campaigns'] ?? [];
+            $primary = $scenario['selected'][0] ?? null;
+            $out[] = [
+                'campaign' => $campaigns[0] ?? null,
+                'version' => $primary['version'] ?? null,
+                'campaigns' => $campaigns,
+                'selected' => $selected,
+                'coupon' => $hasCoupon,
+                'gross_fee' => $scenario['gross_fee'],
+                'delivery' => $scenario['delivery'],
+                'fee' => $scenario['fee'],
+                'discount' => $scenario['discount'],
+                'net' => $scenario['net'],
+                'total' => $scenario['total'],
+                'units' => [],
+            ];
+        }
+
+        return $out;
+    }
+
+    /** @return list<array<string, mixed>> */
     public function jsonSerialize(): array
     {
-        return $this->data;
+        return self::customerScenarios($this->data);
     }
 }

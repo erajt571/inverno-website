@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Pricing;
 
 use App\Finance\Funds;
+use App\Pricing\Advanced\PricingException;
+use App\Pricing\Advanced\RuleDefinition;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Crypt;
 use SensitiveParameter;
@@ -64,6 +66,36 @@ final class Rule
         }
 
         return $rule;
+    }
+
+    /**
+     * Domain-only validator for P4E2A advanced promotion definitions (simple + bxgy + mix_match).
+     * Simple rules keep exact P4D Rule::make() semantics; advanced rules are canonicalized via RuleDefinition.
+     *
+     * @param  array<string,mixed>  $input
+     * @return array<string,mixed>
+     */
+    public static function makeAdvanced(#[SensitiveParameter] array $input): array
+    {
+        $type = $input['type'] ?? null;
+        if (in_array($type, RuleDefinition::SIMPLE_TYPES, true)) {
+            return self::make($input);
+        }
+        abort_unless(is_string($type) && in_array($type, RuleDefinition::ALL_TYPES, true), 422, 'Check offer');
+        abort_if(array_key_exists('campaign', $input) || array_key_exists('version', $input), 422, 'Check offer');
+
+        $normalized = $input;
+        $normalized['coupon'] = self::coupon($input['coupon'] ?? '');
+        $normalized['start'] = self::date($input['start'] ?? null);
+        $normalized['end'] = self::date($input['end'] ?? null);
+
+        try {
+            $def = RuleDefinition::fromArray(['campaign' => 1, 'version' => 1] + $normalized);
+        } catch (PricingException $e) {
+            abort(422, $e->getMessage());
+        }
+
+        return array_diff_key($def->toArray(), ['campaign' => true, 'version' => true]);
     }
 
     /** @param array<string,mixed> $rule

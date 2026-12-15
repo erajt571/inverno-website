@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace Tests;
 
+use App\Finance\Ledger;
 use App\Finance\SettlementQueue;
 use App\Orders\Lifecycle;
 use App\Orders\Zone;
+use App\Pricing\Offers;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use PHPUnit\Framework\Attributes\Group;
@@ -30,6 +32,8 @@ final class FinanceUpgradeTest extends OrderTestCase
         $other = $this->orders->submit($this->web, random_bytes(32), $this->body($this->orders->quote($this->web, $this->items)));
         $flow->perform($this->manual, random_bytes(32), ['reference' => $other->reference, 'revision' => 1, 'version' => 1, 'action' => 'cancel']);
 
+        $advanced = require database_path('migrations/2026_12_15_000019_advanced_pricing.php');
+        $advanced->down();
         $pricing = require database_path('migrations/2026_12_15_000018_pricing.php');
         DB::statement('DROP TRIGGER net_terms');
         $history = fn () => array_map(fn ($table) => DB::table($table)->get()->all(),
@@ -189,5 +193,68 @@ final class FinanceUpgradeTest extends OrderTestCase
         }
         DB::statement('DROP TRIGGER net_seal');
         $pricing->up();
+
+        // Populate a live P4D bdt-net-v2 order on migration 018 before upgrading to 019.
+        $legacyOffer = OfferFixture::publish($this->manual, $this->sku, ['name' => 'Legacy 10%', 'type' => 'percent', 'value' => 1000]);
+        $v2Quote = $this->orders->quote($this->manual, $this->items, Zone::Inside);
+        self::assertSame('bdt-net-v2', $v2Quote->terms['pricing_version']);
+        $v2Ref = $this->orders->createConfirmed($this->manual, random_bytes(32), $this->body($v2Quote), Zone::Inside)->reference;
+        $v2Order = DB::table('orders')->where('reference', $v2Ref)->sole();
+        $v2SummaryBefore = Ledger::read($v2Order)->summary();
+        $beforeV3 = [$rows(), DB::table('parcel_reports')->orderBy('order_id')->orderBy('entry')->get()->all(), $history(), DB::table('offer_versions')->orderBy('campaign')->orderBy('version')->get()->all()];
+
+        // Upgrade populated historical gross-v1 + bdt-net-v2 database to migration 019.
+        $advanced->up();
+        $advanced->down();
+        $advanced->up();
+        $advanced->up();
+        self::assertEquals($beforeV3, [$rows(), DB::table('parcel_reports')->orderBy('order_id')->orderBy('entry')->get()->all(), $history(), DB::table('offer_versions')->orderBy('campaign')->orderBy('version')->get()->all()]);
+        self::assertSame($v2SummaryBefore, Ledger::read($v2Order)->summary());
+
+        // Partial DDL / altered schema & trigger refusals on migration 019.
+        DB::statement('DROP TRIGGER net_seal');
+        DB::unprepared('CREATE TRIGGER net_seal BEFORE INSERT ON order_seals FOR EACH ROW SET @dummy=1');
+        try {
+            $advanced->up();
+            self::fail('Unexpected v3 net_seal accepted');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('net_seal', $e->getMessage());
+        }
+        DB::statement('DROP TRIGGER net_seal');
+        $advanced->up();
+
+        DB::statement('ALTER TABLE offer_compatibilities MODIFY digest CHAR(65) NOT NULL');
+        try {
+            $advanced->up();
+            self::fail('Altered offer_compatibilities accepted');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('offer_compatibilities', $e->getMessage());
+        }
+        DB::statement('ALTER TABLE offer_compatibilities MODIFY digest CHAR(64) NOT NULL');
+        DB::statement('DROP TRIGGER offer_compat_delete');
+        DB::unprepared('CREATE TRIGGER offer_compat_delete BEFORE DELETE ON offer_compatibilities FOR EACH ROW SET @dummy=1');
+        try {
+            $advanced->up();
+            self::fail('Altered offer_compat_delete accepted');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('offer_compat_delete', $e->getMessage());
+        }
+        DB::statement('DROP TRIGGER offer_compat_delete');
+        $advanced->up();
+
+        // Once advanced compatibility or bdt-net-v3 history exists, downgrade must refuse.
+        config(['commerce.advanced_promotions' => true]);
+        try {
+            Offers::setCompatibility($this->manual, random_bytes(32), []);
+            try {
+                $advanced->down();
+                self::fail('Destructive advanced downgrade accepted');
+            } catch (RuntimeException $e) {
+                self::assertStringContainsString('Preserve advanced pricing history', $e->getMessage());
+            }
+            Offers::change($this->manual, random_bytes(32), ['action' => 'end'] + $legacyOffer);
+        } finally {
+            config(['commerce.advanced_promotions' => false]);
+        }
     }
 }

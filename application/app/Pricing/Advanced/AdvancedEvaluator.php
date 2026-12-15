@@ -28,8 +28,9 @@ final class AdvancedEvaluator
         string $nowUtc = '',
         ?string $couponDigest = null,
         ?array $availability = null,
+        ?int $compatibilityVersion = null,
     ): AdvancedPrice {
-        return self::evaluateWithMetrics($rawLines, $fees, $rules, $compatibility, $nowUtc, $couponDigest, $availability)['price'];
+        return self::evaluateWithMetrics($rawLines, $fees, $rules, $compatibility, $nowUtc, $couponDigest, $availability, $compatibilityVersion)['price'];
     }
 
     /**
@@ -43,6 +44,7 @@ final class AdvancedEvaluator
      * @param  string  $nowUtc  UTC timestamp ('Y-m-d H:i:s'), or '' when no rule has schedule bounds.
      * @param  ?string  $couponDigest  Optional 64-hex HMAC coupon digest.
      * @param  ?array<mixed>  $availability  D2 campaign availability map (null = all available; array = fail-closed).
+     * @param  ?int  $compatibilityVersion  Immutable persisted offer_compatibilities version (null when non-persisted).
      * @return array{price: AdvancedPrice, metrics: EvaluationMetrics}
      */
     public static function evaluateWithMetrics(
@@ -53,6 +55,7 @@ final class AdvancedEvaluator
         string $nowUtc = '',
         ?string $couponDigest = null,
         ?array $availability = null,
+        ?int $compatibilityVersion = null,
     ): array {
         ExactMath::assert64Bit();
 
@@ -210,12 +213,24 @@ final class AdvancedEvaluator
             $applicable[] = ['campaign' => $cid, 'version' => $ver];
         }
 
+        // Canonical induced compatibility pairs restricted to applicable campaigns.
+        $inducedPairs = [];
+        foreach ($compat->pairs() as [$a, $b]) {
+            if (isset($applicableMap[$a]) && isset($applicableMap[$b])) {
+                $inducedPairs[] = [$a, $b];
+            }
+        }
+
         $price = AdvancedPrice::fromData([
             'version' => AdvancedPrice::VERSION,
             'currency' => 'BDT',
             'coupon' => $couponDigest,
             'gross' => $gross,
             'applicable' => $applicable,
+            'compatibility' => [
+                'version' => $compatibilityVersion,
+                'pairs' => $inducedPairs,
+            ],
             'scenarios' => $scenarios,
         ], $lines);
 

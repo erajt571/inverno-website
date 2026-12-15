@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Finance;
 
+use App\Pricing\Advanced\AdvancedPrice;
 use App\Pricing\Agreement;
 use App\Pricing\NetPrice;
 use Illuminate\Support\Facades\DB;
@@ -32,7 +33,8 @@ final class Obligations
         $facts = [];
         foreach ($revisions as $r) {
             $edit = $edits->get($r->revision);
-            abort_unless($r->revision === count($facts) + 1 && in_array($r->pricing_version, ['bdt-whole-v1', NetPrice::VERSION], true)
+            $isNet = in_array($r->pricing_version, [NetPrice::VERSION, AdvancedPrice::VERSION], true);
+            abort_unless($r->revision === count($facts) + 1 && ($r->pricing_version === 'bdt-whole-v1' || $isNet)
                 && ($r->revision === 1 || $edit?->operation_id === $r->operation_id)
                 && $r->total_max <= Funds::MAX && $r->line_count > 0, 409, 'Payment review required');
             $net = [];
@@ -44,12 +46,12 @@ final class Obligations
                 $subtotal += $line->line_total;
             }
             abort_unless(count($net) === $r->line_count && $subtotal === $r->subtotal
-                && ($r->pricing_version === NetPrice::VERSION || ($r->pricing === null && $r->total_max === $subtotal + $r->fee_max && $r->total_min === $subtotal + $r->fee_min))
+                && ($isNet || ($r->pricing === null && $r->total_max === $subtotal + $r->fee_max && $r->total_min === $subtotal + $r->fee_min))
                 && (! $r->delivery_agreed || $r->total_min === $r->total_max), 409, 'Payment review required');
             $facts[] = ['kind' => 'terms', 'revision' => $r->revision, 'operation_id' => $r->operation_id,
                 'actor' => $edit->actor ?? $order->source, 'epoch' => $edit->epoch ?? null, 'created_at' => $r->agreed_at,
                 'amount' => $r->delivery_agreed ? $r->total_max : null,
-                'allocation' => $r->pricing_version === NetPrice::VERSION ? Agreement::replay($r, $lines->get($r->id)->map(fn ($l) => (array) $l)->values()->all()) : ['version' => 1, 'lines' => $net, 'delivery' => $r->delivery_agreed ? $r->fee_max : null]];
+                'allocation' => $isNet ? Agreement::replay($r, $lines->get($r->id)->map(fn ($l) => (array) $l)->values()->all()) : ['version' => 1, 'lines' => $net, 'delivery' => $r->delivery_agreed ? $r->fee_max : null]];
         }
         $parcel = DB::table('parcels')->where('order_id', $order->id)->first(['revision', 'operation_id', 'cod']);
         $closing = $events->whereIn('action', ['cancel', 'dispatch']);

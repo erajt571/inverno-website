@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Orders;
 
 use App\Integrity\Poisha;
+use App\Pricing\Advanced\AdvancedPrice;
 use App\Pricing\Agreement;
 use App\Pricing\NetPrice;
 use Illuminate\Support\Facades\Crypt;
@@ -21,7 +22,7 @@ final readonly class Amendment
         public array $lines,
         public array $terms,
         public string $fingerprint,
-        private array $protected, public NetPrice $price,
+        private array $protected, public NetPrice|AdvancedPrice $price,
     ) {}
 
     /**
@@ -78,7 +79,7 @@ final readonly class Amendment
         $zone = $input['zone'] ?? $revision->zone;
         abort_unless(in_array($zone, ['inside', 'outside', 'unknown'], true), 422);
         abort_if($zone === 'unknown' && $order->status !== 'pending', 409, 'Agree delivery first');
-        $fees = array_column(Agreement::display($revision), 'gross_fee') ?: ($revision->delivery_agreed ? [$revision->fee_max] : [$revision->fee_min, $revision->fee_max]);
+        $fees = Agreement::grossFees($revision);
         $version = $revision->policy_version;
         $text = $revision->terms;
         if ($zone !== $revision->zone || $moved) {
@@ -89,7 +90,8 @@ final readonly class Amendment
         }
         $price = Agreement::amend($order, $revision, $old, $result, $fees, $input);
         $terms = ['policy_version' => $version, 'terms' => $text, 'zone' => $zone, 'delivery_agreed' => $zone !== 'unknown'] + $price->totals();
-        $bytes = json_encode([$order->reference, $order->version, $order->revision, $input['finance'] ?? 0, $result, $terms, $price->data, $contact], JSON_THROW_ON_ERROR);
+        $priceMaterial = $price instanceof AdvancedPrice ? $price->seal() : $price->data;
+        $bytes = json_encode([$order->reference, $order->version, $order->revision, $input['finance'] ?? 0, $result, $terms, $priceMaterial, $contact], JSON_THROW_ON_ERROR);
 
         return new self($result, $terms, hash_hmac('sha256', "edit\0".$bytes, Crypt::getKey()), Snapshot::protect($contact), $price);
     }

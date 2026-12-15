@@ -154,10 +154,11 @@ final class Lifecycle
             $allocation->packable();
             abort_unless($revision->delivery_agreed, 409, 'Agree delivery first');
         }
-        $price = Agreement::display($revision);
+        $price = Agreement::display($revision, studio: true);
         if ($next === 'confirmed') {
-            $campaign = $proposal ? ($proposal->price->data['scenarios'][0]['campaign'] ?? null) : ($price[0]['campaign'] ?? null);
-            Offers::available($campaign, $from === 'pending' ? null : ($price[0]['campaign'] ?? null));
+            $nextCampaigns = $proposal ? Agreement::priceCampaigns($proposal->price, 0) : Agreement::selectedCampaigns($revision, 0);
+            $heldCampaigns = $from === 'pending' ? [] : Agreement::selectedCampaigns($revision, 0);
+            Offers::availableAll($nextCampaigns, $heldCampaigns);
         }
         if ($op === null) {
             // A bare preview checks readiness. Supplied final fields must pass the write guards.
@@ -171,7 +172,7 @@ final class Lifecycle
             $preview = ['reference' => $reference, 'version' => $order->version, 'revision' => $order->revision, 'balance' => $ledger->summary(),
                 'status' => $from, 'price' => $price, 'lines' => $lines, 'total_min' => $revision->total_min, 'total_max' => $revision->total_max];
             if ($proposal) {
-                $preview['proposal'] = ['price' => $proposal->price, 'lines' => $proposal->lines, 'terms' => $proposal->terms, 'fingerprint' => $proposal->fingerprint];
+                $preview['proposal'] = ['price' => Agreement::displayPrice($proposal->price, studio: true), 'lines' => $proposal->lines, 'terms' => $proposal->terms, 'fingerprint' => $proposal->fingerprint];
             }
 
             return $preview;

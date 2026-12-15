@@ -427,6 +427,7 @@ final class AdvancedFoundationTest extends TestCase
             'coupon' => null,
             'gross' => 360000,
             'applicable' => [['campaign' => 1, 'version' => 2]],
+            'compatibility' => ['version' => null, 'pairs' => []],
             'scenarios' => [
                 [
                     'gross_fee' => 8000,

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Orders;
 
 use App\Integrity\Poisha;
+use App\Pricing\Advanced\AdvancedPrice;
 use App\Pricing\Agreement;
 use App\Pricing\NetPrice;
 use App\Pricing\Offers;
@@ -24,7 +25,7 @@ final readonly class Quote
      * @param  list<array<string,mixed>>  $lines
      * @param  array<string,mixed>  $terms
      */
-    private function __construct(public array $lines, public array $terms, public string $fingerprint, public NetPrice $price) {}
+    private function __construct(public array $lines, public array $terms, public string $fingerprint, public NetPrice|AdvancedPrice $price) {}
 
     /**
      * Both preview and submission take the same current reads inside their transaction.
@@ -42,7 +43,6 @@ final readonly class Quote
         $policy = DB::table('order_policy')->where('id', 1)->sharedLock()->first();
         abort_unless($policy && trim($policy->terms) !== '', 409);
 
-        $rules = Offers::active();
         $selection = Selection::lock(array_keys($basket));
         $lines = [];
         foreach ($basket as $id => $quantity) {
@@ -60,10 +60,11 @@ final readonly class Quote
             $gross = $gross->plus(new Poisha($row['line_total']));
         }
         $gross->plus(new Poisha(max($fees)));
-        $price = NetPrice::best(Agreement::scope($lines), $fees, $rules, now('UTC')->toDateTimeString(), Rule::coupon($coupon));
+        $price = Agreement::evaluateLive(Agreement::scope($lines), $fees, [], Rule::coupon($coupon));
         $terms = ['policy_version' => $policy->version, 'terms' => $policy->terms,
             'zone' => $zone->value, 'delivery_agreed' => $zone !== Zone::Unknown] + $price->totals();
-        $bytes = json_encode([$channel->actor(), $lines, $terms, $price->data], JSON_THROW_ON_ERROR);
+        $priceMaterial = $price instanceof AdvancedPrice ? $price->seal() : $price->data;
+        $bytes = json_encode([$channel->actor(), $lines, $terms, $priceMaterial], JSON_THROW_ON_ERROR);
 
         return new self($lines, $terms, hash_hmac('sha256', "quote\0".$bytes, Crypt::getKey()), $price);
     }

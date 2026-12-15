@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Finance;
 
+use App\Pricing\Advanced\AdvancedPrice;
 use App\Pricing\Agreement;
 use App\Pricing\NetPrice;
 use Carbon\CarbonImmutable;
@@ -20,6 +21,8 @@ final class Delivery
 
     /** @var array<int,array<string,mixed>> */
     public private(set) array $units = [];
+
+    public private(set) bool $advancedPricing = false;
 
     /** @var array<int,int> Outstanding original gross per collection increment, before refunds. */
     private array $credits = [];
@@ -69,7 +72,7 @@ final class Delivery
         $this->parcel = DB::table('parcels')->where('order_id', $id)->sole();
         $revision = DB::table('order_revisions')->where('order_id', $id)->where('revision', $this->parcel->revision)
             ->sole(['id', 'fee_max', 'pricing_version', 'pricing']);
-        abort_unless(in_array($revision->pricing_version, ['bdt-whole-v1', NetPrice::VERSION], true), 409, 'Payment review required');
+        abort_unless(in_array($revision->pricing_version, ['bdt-whole-v1', NetPrice::VERSION, AdvancedPrice::VERSION], true), 409, 'Payment review required');
         $this->originalFee = $this->delivery = $revision->fee_max;
         $this->shipped = DB::table('order_lines')->where('revision_id', $revision->id)->orderBy('id')
             ->get(['id', 'quantity', 'line_total', 'sku_id', 'edition_id'])->keyBy('id')->all();
@@ -80,6 +83,18 @@ final class Delivery
             }
             foreach ($this->shipped as $line) {
                 $this->units[$line->id] = $runs[$line->sku_id][$line->edition_id] ?? abort(409, 'Check unit history');
+            }
+        } elseif ($revision->pricing_version === AdvancedPrice::VERSION) {
+            $scenario = Agreement::data($revision)['scenarios'][0] ?? null;
+            if (is_array($scenario) && ($scenario['campaigns'] ?? []) !== []) {
+                $this->advancedPricing = true;
+                $runs = [];
+                foreach ($scenario['lines'] as $unitLine) {
+                    $runs[$unitLine['sku']][$unitLine['edition']] = $unitLine;
+                }
+                foreach ($this->shipped as $line) {
+                    $this->units[$line->id] = $runs[$line->sku_id][$line->edition_id] ?? abort(409, 'Check unit history');
+                }
             }
         }
         $this->earliest = self::date($this->parcel->handed_over_at);
@@ -119,7 +134,11 @@ final class Delivery
             }
             abort_unless($left === 0, 422, 'Check shipped quantities');
             // Accepted ordinals first, then returning, then missing.
-            $net = isset($this->units[$id]) ? NetPrice::slice($this->units[$id], 0, $line['accepted']) : intdiv($original->line_total, $original->quantity) * $line['accepted'];
+            $net = isset($this->units[$id])
+                ? ($this->advancedPricing
+                    ? AdvancedPrice::sliceLine($this->units[$id], 0, $line['accepted'])
+                    : NetPrice::slice($this->units[$id], 0, $line['accepted']))
+                : intdiv($original->line_total, $original->quantity) * $line['accepted'];
             abort_unless($net <= Funds::MAX - $total, 422, 'Check amount');
             $total += $net;
             $this->lines[$id] = $line + ['net' => $net];

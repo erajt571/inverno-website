@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Finance;
 
+use App\Pricing\Advanced\AdvancedPrice;
 use App\Pricing\NetPrice;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Crypt;
@@ -148,9 +149,22 @@ final class CaseBook
             $value = 0;
             if ($run) {
                 $claim['ranges'] = $this->ranges($id, $source, $qty);
+                if ($this->delivery->advancedPricing) {
+                    $details = [];
+                    foreach ($claim['ranges'] as [$offset, $length]) {
+                        foreach (AdvancedPrice::unitDetails($run, $offset, $length) as $seg) {
+                            $details[] = $seg;
+                        }
+                    }
+                    $claim['unit_details'] = $details;
+                }
                 if ($source === 'accepted') {
-                    foreach ($claim['ranges'] as [$offset,$length]) {
-                        $value += NetPrice::slice($run, $offset, $length);
+                    if ($this->delivery->advancedPricing) {
+                        $value = AdvancedPrice::sliceRanges($run, $claim['ranges']);
+                    } else {
+                        foreach ($claim['ranges'] as [$offset, $length]) {
+                            $value += NetPrice::slice($run, $offset, $length);
+                        }
                     }
                 }
             } elseif ($source === 'accepted') {

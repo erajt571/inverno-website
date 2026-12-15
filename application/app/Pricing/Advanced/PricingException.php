@@ -21,6 +21,11 @@ final class PricingException extends DomainException
         return new self($codeKey, 422, $message);
     }
 
+    public static function conflict(string $codeKey, string $message): self
+    {
+        return new self($codeKey, 409, $message);
+    }
+
     public static function workload(string $codeKey, string $message): self
     {
         return new self($codeKey, 422, $message);

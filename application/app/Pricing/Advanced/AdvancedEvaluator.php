@@ -57,6 +57,446 @@ final class AdvancedEvaluator
         ?array $availability = null,
         ?int $compatibilityVersion = null,
     ): array {
+        $state = self::prepareEvaluation($rawLines, $fees, $rules, $compatibility, $nowUtc, $couponDigest, $availability);
+
+        $price = AdvancedPrice::fromData([
+            'version' => AdvancedPrice::VERSION,
+            'currency' => 'BDT',
+            'coupon' => $couponDigest,
+            'gross' => $state['gross'],
+            'applicable' => $state['applicable'],
+            'compatibility' => [
+                'version' => $compatibilityVersion,
+                'pairs' => $state['inducedPairs'],
+            ],
+            'scenarios' => $state['automaticScenarios'],
+        ], $state['lines']);
+
+        return ['price' => $price, 'metrics' => $state['metrics']];
+    }
+
+    /**
+     * Evaluate a canonical D3 Instagram promotional override (alternative eligible offer/stack or
+     * fixed whole-taka discretionary merchandise discount) alongside the complete unmodified automatic
+     * pricing baseline, returning an immutable self-verified bdt-net-v4 OverridePrice.
+     *
+     * @param  array<mixed>  $rawLines
+     * @param  array<mixed>  $fees
+     * @param  list<RuleDefinition>  $rules
+     * @param  ?array<mixed>  $availability
+     */
+    public static function evaluateOverride(
+        array $rawLines,
+        array $fees,
+        array $rules,
+        ?Compatibility $compatibility,
+        string $nowUtc,
+        ?string $couponDigest,
+        ?array $availability,
+        ?int $compatibilityVersion,
+        OverrideRequest $override,
+        string $actor,
+        int $epoch,
+    ): OverridePrice {
+        if ($actor !== 'owner:1' || $epoch <= 0) {
+            throw PricingException::invalid('override_actor', 'Authenticated owner authorization is required.');
+        }
+
+        $state = self::prepareEvaluation($rawLines, $fees, $rules, $compatibility, $nowUtc, $couponDigest, $availability);
+        $lines = $state['lines'];
+        $gross = $state['gross'];
+        $sortedFees = $state['sortedFees'];
+        $autoScenarios = $state['automaticScenarios'];
+        $proposedScenarios = [];
+
+        if ($override->isAlternative()) {
+            $reqMerch = [];
+            $reqDel = [];
+            foreach ($override->campaigns as $cid) {
+                $rule = $state['allRulesById'][$cid] ?? null;
+                if ($rule === null) {
+                    throw PricingException::invalid('override_unknown_campaign', 'Selected alternative offer does not exist or is not published.');
+                }
+                if ($availability !== null && ($availability[$cid] ?? false) !== true) {
+                    throw PricingException::conflict('override_capacity_exhausted', 'Offer limit reached. Contact the customer and agree new terms.');
+                }
+                if (! $rule->isActiveAt($nowUtc)) {
+                    throw PricingException::invalid('override_expired', 'Selected alternative offer is outside its active schedule.');
+                }
+                if (! $rule->matchesCoupon($couponDigest)) {
+                    throw PricingException::invalid('override_coupon_ineligible', 'Selected alternative offer requires a matching coupon code.');
+                }
+                if ($rule->isDelivery()) {
+                    $reqDel[] = $rule;
+                } else {
+                    $reqMerch[] = $rule;
+                }
+            }
+
+            if (count($reqDel) > 1 || count($reqMerch) > Workload::MAX_STACK_MERCHANDISE_RULES) {
+                throw PricingException::invalid('override_incompatible', 'Selected offers exceed permitted stacking limits.');
+            }
+            $reqCount = count($override->campaigns);
+            for ($i = 0; $i < $reqCount; $i++) {
+                for ($j = $i + 1; $j < $reqCount; $j++) {
+                    if (! $state['compat']->areCompatible($override->campaigns[$i], $override->campaigns[$j])) {
+                        throw PricingException::invalid('override_incompatible', 'Selected offers are not mutually compatible.');
+                    }
+                }
+            }
+
+            $chosenMerch = null;
+            if ($reqMerch !== []) {
+                usort($reqMerch, static fn (RuleDefinition $a, RuleDefinition $b): int => [$b->priority, $a->campaign] <=> [$a->priority, $b->campaign]);
+                $key = implode(',', array_map(static fn (RuleDefinition $r): string => (string) $r->campaign, $reqMerch));
+                $chosenMerch = $state['merchSolutions'][$key] ?? null;
+                if ($chosenMerch === null) {
+                    throw PricingException::invalid('override_ineligible', 'Selected alternative offer is not eligible for this basket.');
+                }
+            }
+
+            $chosenDel = null;
+            if ($reqDel !== []) {
+                $delCid = $reqDel[0]->campaign;
+                $chosenDel = $state['qualifiedDelivery'][$delCid] ?? null;
+                if ($chosenDel === null) {
+                    throw PricingException::invalid('override_ineligible', 'Selected alternative delivery offer is not eligible for this basket.');
+                }
+                foreach ($sortedFees as $fee) {
+                    if (min($fee, $chosenDel->value) <= 0) {
+                        throw PricingException::invalid('override_zone_resolution_required', 'Resolve delivery zone before applying this delivery offer.');
+                    }
+                }
+            }
+
+            foreach ($sortedFees as $fee) {
+                $proposedScenarios[] = self::materializeScenario($lines, $gross, $fee, $chosenMerch, $chosenDel);
+            }
+        } else {
+            $disc = $override->discretionaryDiscount;
+            if ($disc === null || $disc < 0 || $disc > $gross || $disc % ExactMath::POISHA_PER_TAKA !== 0) {
+                throw PricingException::invalid('override_discount_bounds', 'Discretionary discount must be a whole-taka amount between zero and the eligible merchandise subtotal.');
+            }
+            $discLines = self::materializeDiscretionaryLines($lines, $gross, $disc);
+            $exactBps = ExactMath::takaBps(ExactMath::takaFromPoisha($disc), ExactMath::BPS_SCALE);
+            $net = ExactMath::checkedSub($gross, $disc);
+            foreach ($sortedFees as $fee) {
+                $proposedScenarios[] = [
+                    'gross_fee' => $fee,
+                    'delivery' => 0,
+                    'fee' => $fee,
+                    'discount' => $disc,
+                    'exact_discount_bps' => $exactBps,
+                    'net' => $net,
+                    'total' => ExactMath::checkedAdd($net, $fee),
+                    'campaigns' => [],
+                    'selected' => [],
+                    'lines' => $discLines,
+                ];
+            }
+        }
+
+        $comparison = [];
+        $anyHigherPayable = false;
+        $anyRemovesDelivery = false;
+        foreach ($proposedScenarios as $idx => $propScen) {
+            $row = OverridePrice::buildComparisonRow($autoScenarios[$idx], $propScen);
+            $comparison[] = $row;
+            if ($row['higher_payable']) {
+                $anyHigherPayable = true;
+            }
+            if ($row['removes_delivery_benefit']) {
+                $anyRemovesDelivery = true;
+            }
+        }
+
+        return OverridePrice::fromData([
+            'version' => OverridePrice::VERSION,
+            'currency' => 'BDT',
+            'coupon' => $couponDigest,
+            'gross' => $gross,
+            'applicable' => $state['applicable'],
+            'compatibility' => [
+                'version' => $compatibilityVersion,
+                'pairs' => $state['inducedPairs'],
+            ],
+            'selection_mode' => $override->mode,
+            'override' => [
+                'mode' => $override->mode,
+                'campaigns' => $override->campaigns,
+                'discretionary_discount' => $override->discretionaryDiscount,
+                'reason_code' => $override->reasonCode,
+                'reason_detail' => $override->reasonDetail,
+                'attestation' => [
+                    'customer_agreed' => true,
+                    'higher_payable_agreed' => $anyHigherPayable,
+                    'delivery_benefit_loss_agreed' => $anyRemovesDelivery,
+                    'kind' => OverrideRequest::ATTESTATION_KIND,
+                    'actor' => $actor,
+                    'epoch' => $epoch,
+                    'recorded_at' => null,
+                ],
+                'comparison' => $comparison,
+            ],
+            'automatic' => [
+                'scenarios' => $autoScenarios,
+            ],
+            'scenarios' => $proposedScenarios,
+        ], $lines);
+    }
+
+    /**
+     * Enumerate every genuinely eligible alternative offer (and valid mutually compatible combination)
+     * for the current basket with exact server-calculated comparison against automatic pricing.
+     *
+     * @param  array<mixed>  $rawLines
+     * @param  array<mixed>  $fees
+     * @param  list<RuleDefinition>  $rules
+     * @param  ?array<mixed>  $availability
+     * @return list<array<string, mixed>>
+     */
+    public static function eligibleOptions(
+        array $rawLines,
+        array $fees,
+        array $rules,
+        ?Compatibility $compatibility = null,
+        string $nowUtc = '',
+        ?string $couponDigest = null,
+        ?array $availability = null,
+    ): array {
+        $state = self::prepareEvaluation($rawLines, $fees, $rules, $compatibility, $nowUtc, $couponDigest, $availability);
+        $lines = $state['lines'];
+        $gross = $state['gross'];
+        $sortedFees = $state['sortedFees'];
+        $autoScenarios = $state['automaticScenarios'];
+        $compat = $state['compat'];
+
+        /** @var array<string, array{merch: ?MerchandiseSolution, delivery: ?RuleDefinition, campaigns: list<int>, rules: list<RuleDefinition>}> $candidates */
+        $candidates = [];
+
+        $register = static function (?MerchandiseSolution $merch, ?RuleDefinition $del) use (&$candidates, $sortedFees): void {
+            if ($del !== null) {
+                foreach ($sortedFees as $fee) {
+                    if (min($fee, $del->value) <= 0) {
+                        return;
+                    }
+                }
+            }
+            $ruleList = $merch !== null ? $merch->rules : [];
+            if ($del !== null) {
+                $ruleList[] = $del;
+            }
+            if ($ruleList === []) {
+                return;
+            }
+            $cids = array_map(static fn (RuleDefinition $r): int => $r->campaign, $ruleList);
+            sort($cids, SORT_NUMERIC);
+            $key = implode(',', $cids);
+            if (! isset($candidates[$key])) {
+                usort($ruleList, static fn (RuleDefinition $a, RuleDefinition $b): int => $a->campaign <=> $b->campaign);
+                $candidates[$key] = ['merch' => $merch, 'delivery' => $del, 'campaigns' => $cids, 'rules' => $ruleList];
+            }
+        };
+
+        foreach ($state['qualifiedDelivery'] as $delRule) {
+            $register(null, $delRule);
+        }
+        foreach ($state['merchSolutions'] as $sol) {
+            $register($sol, null);
+            foreach ($state['qualifiedDelivery'] as $delRule) {
+                $allCompat = true;
+                foreach ($sol->rules as $mRule) {
+                    if (! $compat->areCompatible($mRule->campaign, $delRule->campaign)) {
+                        $allCompat = false;
+                        break;
+                    }
+                }
+                if ($allCompat) {
+                    $register($sol, $delRule);
+                }
+            }
+        }
+
+        $options = [];
+        foreach ($candidates as $cand) {
+            $propScens = [];
+            $compRows = [];
+            $matchesAuto = true;
+            $anyHigher = false;
+            $anyDelivLoss = false;
+            foreach ($sortedFees as $idx => $fee) {
+                $prop = self::materializeScenario($lines, $gross, $fee, $cand['merch'], $cand['delivery']);
+                $propScens[] = $prop;
+                $comp = OverridePrice::buildComparisonRow($autoScenarios[$idx], $prop);
+                $compRows[] = $comp;
+                if ($autoScenarios[$idx]['campaigns'] !== $cand['campaigns']) {
+                    $matchesAuto = false;
+                }
+                if ($comp['higher_payable']) {
+                    $anyHigher = true;
+                }
+                if ($comp['removes_delivery_benefit']) {
+                    $anyDelivLoss = true;
+                }
+            }
+            $options[] = [
+                'campaigns' => $cand['campaigns'],
+                'rules' => array_map(static fn (RuleDefinition $r): array => [
+                    'campaign' => $r->campaign,
+                    'version' => $r->version,
+                    'name' => $r->name,
+                    'type' => $r->type,
+                    'scope' => $r->isDelivery() ? 'delivery' : 'merchandise',
+                    'coupon' => $r->coupon !== null,
+                ], $cand['rules']),
+                'is_automatic_winner' => $matchesAuto,
+                'any_higher_payable' => $anyHigher,
+                'any_removes_delivery_benefit' => $anyDelivLoss,
+                'scenarios' => $compRows,
+            ];
+        }
+
+        usort($options, static fn (array $a, array $b): int => [
+            $a['scenarios'][0]['proposed_total'],
+            count($a['campaigns']),
+            $a['campaigns'],
+        ] <=> [
+            $b['scenarios'][0]['proposed_total'],
+            count($b['campaigns']),
+            $b['campaigns'],
+        ]);
+
+        return $options;
+    }
+
+    /**
+     * Deterministic proportional largest-remainder whole-taka unit allocation for an unconditional
+     * discretionary merchandise discount across all basket units, tie-broken by canonical
+     * (sku_id ASC, edition_id ASC, ordinal ASC) identity.
+     *
+     * @param  list<BasketLine>  $lines
+     * @return list<array<string, mixed>>
+     */
+    public static function materializeDiscretionaryLines(array $lines, int $gross, int $discountPoisha): array
+    {
+        $grossTaka = ExactMath::takaFromPoisha($gross);
+        $discountTaka = ExactMath::takaFromPoisha($discountPoisha);
+        if ($grossTaka <= 0 || $discountTaka < 0 || $discountTaka > $grossTaka) {
+            throw PricingException::invalid('override_discount_bounds', 'Discretionary discount out of merchandise subtotal bounds.');
+        }
+
+        $lineCount = count($lines);
+        $basePerLine = array_fill(0, $lineCount, 0);
+        $extraPerLine = array_fill(0, $lineCount, 0);
+
+        if ($discountTaka > 0) {
+            $leftTaka = $discountTaka;
+            $lineRemainders = [];
+            for ($i = 0; $i < $lineCount; $i++) {
+                [$baseUnit, $remUnit] = ExactMath::mulDivMod($discountTaka, $lines[$i]->unitPriceTaka, $grossTaka);
+                $basePerLine[$i] = $baseUnit;
+                $leftTaka -= $lines[$i]->quantity * $baseUnit;
+                if ($remUnit > 0) {
+                    $lineRemainders[$i] = $remUnit;
+                }
+            }
+            $lineOrder = array_keys($lineRemainders);
+            usort($lineOrder, static fn (int $a, int $b): int => [$lineRemainders[$b], $a] <=> [$lineRemainders[$a], $b]);
+            foreach ($lineOrder as $i) {
+                if ($leftTaka <= 0) {
+                    break;
+                }
+                $take = min($leftTaka, $lines[$i]->quantity);
+                $extraPerLine[$i] = $take;
+                $leftTaka -= $take;
+            }
+            if ($leftTaka !== 0) {
+                throw PricingException::invariant('Discretionary unit remainder distribution failed conservation.');
+            }
+        }
+
+        $resultLines = [];
+        for ($i = 0; $i < $lineCount; $i++) {
+            $line = $lines[$i];
+            $baseDiscPoisha = ExactMath::poishaFromTaka($basePerLine[$i]);
+            $extraCnt = $extraPerLine[$i];
+            $remCnt = $line->quantity - $extraCnt;
+            $segments = [];
+            $nextOrd = 1;
+            $lineDiscount = 0;
+
+            if ($extraCnt > 0) {
+                $hiDisc = ExactMath::checkedAdd($baseDiscPoisha, ExactMath::POISHA_PER_TAKA);
+                $segments[] = [
+                    'from' => $nextOrd,
+                    'qty' => $extraCnt,
+                    'unit_net' => ExactMath::checkedSub($line->unitPrice, $hiDisc),
+                    'unit_discount' => $hiDisc,
+                    'role' => 'discretionary',
+                    'campaign' => null,
+                    'version' => null,
+                ];
+                $nextOrd += $extraCnt;
+                $lineDiscount = ExactMath::checkedAdd($lineDiscount, ExactMath::checkedMul($extraCnt, $hiDisc));
+            }
+            if ($remCnt > 0) {
+                $segments[] = [
+                    'from' => $nextOrd,
+                    'qty' => $remCnt,
+                    'unit_net' => ExactMath::checkedSub($line->unitPrice, $baseDiscPoisha),
+                    'unit_discount' => $baseDiscPoisha,
+                    'role' => $baseDiscPoisha > 0 ? 'discretionary' : 'unused',
+                    'campaign' => null,
+                    'version' => null,
+                ];
+                $lineDiscount = ExactMath::checkedAdd($lineDiscount, ExactMath::checkedMul($remCnt, $baseDiscPoisha));
+            }
+
+            $resultLines[] = [
+                'sku' => $line->skuId,
+                'edition' => $line->editionId,
+                'qty' => $line->quantity,
+                'unit_price' => $line->unitPrice,
+                'gross' => $line->lineTotal,
+                'discount' => $lineDiscount,
+                'net' => ExactMath::checkedSub($line->lineTotal, $lineDiscount),
+                'segments' => $segments,
+            ];
+        }
+
+        return $resultLines;
+    }
+
+    /**
+     * Shared exact solver preparation for automatic evaluation, override evaluation, and eligible option discovery.
+     *
+     * @param  array<mixed>  $rawLines
+     * @param  array<mixed>  $fees
+     * @param  list<RuleDefinition>  $rules
+     * @param  ?array<mixed>  $availability
+     * @return array{
+     *     lines: list<BasketLine>,
+     *     gross: int,
+     *     sortedFees: list<int>,
+     *     applicable: list<array{campaign: int, version: int}>,
+     *     inducedPairs: list<array{int, int}>,
+     *     automaticScenarios: list<array<string, mixed>>,
+     *     metrics: EvaluationMetrics,
+     *     compat: Compatibility,
+     *     allRulesById: array<int, RuleDefinition>,
+     *     merchSolutions: array<string, MerchandiseSolution>,
+     *     qualifiedDelivery: array<int, RuleDefinition>
+     * }
+     */
+    private static function prepareEvaluation(
+        array $rawLines,
+        array $fees,
+        array $rules,
+        ?Compatibility $compatibility,
+        string $nowUtc,
+        ?string $couponDigest,
+        ?array $availability,
+    ): array {
         ExactMath::assert64Bit();
 
         $normalized = BasketLine::normalizeAll($rawLines);
@@ -86,6 +526,8 @@ final class AdvancedEvaluator
         $orderedRules = $rules;
         usort($orderedRules, static fn (RuleDefinition $a, RuleDefinition $b): int => [$b->priority, $a->campaign] <=> [$a->priority, $b->campaign]);
 
+        /** @var array<int, RuleDefinition> $allRulesById */
+        $allRulesById = [];
         // Filter active rules by schedule, coupon and D2 availability (fail-closed when map supplied).
         /** @var array<int, RuleDefinition> $activeById */
         $activeById = [];
@@ -95,6 +537,7 @@ final class AdvancedEvaluator
         $activeDelivery = [];
 
         foreach ($orderedRules as $rule) {
+            $allRulesById[$rule->campaign] = $rule;
             if ($availability !== null && ($availability[$rule->campaign] ?? false) !== true) {
                 continue;
             }
@@ -173,7 +616,6 @@ final class AdvancedEvaluator
             if (! $allActive || count($merchInClique) < 2) {
                 continue;
             }
-            // Every member of a merchandise clique must at least be individually solvable on the basket.
             $possible = true;
             foreach ($merchInClique as $mRule) {
                 if (! isset($singleMerchSolutions[$mRule->campaign])) {
@@ -184,13 +626,10 @@ final class AdvancedEvaluator
             if (! $possible) {
                 continue;
             }
-            // Already in canonical order (Workload preserves priority DESC, campaign ASC).
             $key = implode(',', array_map(static fn (RuleDefinition $r): string => (string) $r->campaign, $merchInClique));
             $uniqueMerchCliques[$key] = $merchInClique;
         }
 
-        // Solve each unique merchandise clique (size 2..3) once (fee-independent),
-        // memoizing overlapping connected components across cliques for genuine computation reuse.
         /** @var array<string, ?MerchandiseSolution> $componentCache */
         $componentCache = [];
         foreach ($uniqueMerchCliques as $key => $cliqueMerch) {
@@ -213,26 +652,12 @@ final class AdvancedEvaluator
             $applicable[] = ['campaign' => $cid, 'version' => $ver];
         }
 
-        // Canonical induced compatibility pairs restricted to applicable campaigns.
         $inducedPairs = [];
         foreach ($compat->pairs() as [$a, $b]) {
             if (isset($applicableMap[$a]) && isset($applicableMap[$b])) {
                 $inducedPairs[] = [$a, $b];
             }
         }
-
-        $price = AdvancedPrice::fromData([
-            'version' => AdvancedPrice::VERSION,
-            'currency' => 'BDT',
-            'coupon' => $couponDigest,
-            'gross' => $gross,
-            'applicable' => $applicable,
-            'compatibility' => [
-                'version' => $compatibilityVersion,
-                'pairs' => $inducedPairs,
-            ],
-            'scenarios' => $scenarios,
-        ], $lines);
 
         $metrics = new EvaluationMetrics(
             standaloneRuleSolves: $counters['standaloneRuleSolves'],
@@ -253,7 +678,19 @@ final class AdvancedEvaluator
             throw PricingException::invariant('Actual evaluation workload exceeded conservative publication bound.');
         }
 
-        return ['price' => $price, 'metrics' => $metrics];
+        return [
+            'lines' => $lines,
+            'gross' => $gross,
+            'sortedFees' => $sortedFees,
+            'applicable' => $applicable,
+            'inducedPairs' => $inducedPairs,
+            'automaticScenarios' => $scenarios,
+            'metrics' => $metrics,
+            'compat' => $compat,
+            'allRulesById' => $allRulesById,
+            'merchSolutions' => $merchSolutions,
+            'qualifiedDelivery' => $qualifiedDelivery,
+        ];
     }
 
     /**

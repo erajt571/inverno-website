@@ -614,3 +614,19 @@ Planning snapshot: c2ef6c21c5ca293fc9213f1389414f4ad478e9f8
 - **Status & Continuation**: Incomplete intermediate Checkpoint 1/3 (safe, existing active behavior intact). Next: Checkpoint 2 — wire D4 safeguarded retained-basket recalculation, cumulative liability/unit-map conservation, preview/consent fingerprint contract, and legacy replay preservation into `Delivery`, `CaseBook`, `Ledger`, `CaseStock`, `Lifecycle`, and `StudioRead`, plus independently calculated D4 financial tests from `46e49352d8cb5da4000a9bfae8c93da740f452c9`.
 
 Planning snapshot: 5199324ec4d1b1c039be74464d12174428430b8b
+
+### 2026-12-15 — P4E2A-R Checkpoint 2 verified and pushed
+- Context revision consumed: `43c74d47398eeacebdf69ae4bd4b5ea7515d93ad` (authorization `5199324ec4d1b1c039be74464d12174428430b8b`, D4–D6 approved, P4E2A-R only).
+- Implementation branch: `codex/p4-business-operations` at `931887df6a4581115359151f7bdc6c3b6f08518d` (Draft PR `#10`), verified on `origin/codex/p4-business-operations`; worktree clean.
+- Completed in Checkpoint 2:
+  - D4 transactional integration in `Delivery.php`, `CaseBook.php`, `CaseStock.php`, `Ledger.php`, and `Lifecycle.php`: safeguarded retained-basket partial acceptance and voluntary return recalculation, cumulative unit-map conservation across successive/mixed/non-contiguous/complete returns, wrong/defect `original_net` protection blocking merchant-fault clawbacks, bounded nonnegative liability with explicit `would_increase_liability` / `liability_increase_suppressed` disclosure, cancellation dependency guard (`409` when later approved case depends on earlier approved case), replacement shipment isolation, canonical `allocation.version = 4` `promotion_adjustment` audit records, and authoritative server preview (`Lifecycle::preview()` / `/desk/preview`) with HMAC consent `fingerprint` enforcement bound to order, revision, and finance versions.
+  - Legacy replay preservation: `bdt-whole-v1`, `bdt-net-v2`, and pre-P4E2A-R `bdt-net-v3` events without `adjustment_version` replay byte-identically without retroactive mutation.
+  - Updated `AdvancedIntegrationTest.php` for D4 preview/consent flow and added `AdvancedAfterSalesD4Test.php` covering mandatory independently calculated regression examples 1–8.
+- Executed tests (pinned PHP 8.4.28 / MariaDB 11.4.14):
+  - Pint (`160` files): PASS; PHPStan level 6 (`149` files): `[OK] No errors`; Gitleaks pre-commit: `0` leaks.
+  - `AdvancedIntegrationTest`, `AdvancedAfterSalesD4Test`, `DeliveryTest`, `AfterSalesTest`, `AdvancedPersistenceTest`: OK (`37` tests, `910` assertions).
+  - `FinanceUpgradeTest` (`--group finance-upgrade`): OK (`1` test, `40` assertions).
+- Remaining work (Checkpoint 3): add mandatory examples 9–11 (fractional receipts/refunds/REDX isolation, two-connection concurrency races, atomic rollback, stale preview rejection, committed retry, pre-P4E2A-R legacy `v3` replay + HTTP `/desk/preview` & `/desk/change` tests), write `docs/p4e2a-r-review.md`, run full pinned `dev/check.sh`, push final Checkpoint 3 commit without `[skip ci]`, verify exact-head hosted Foundation CI (including Chrome Studio passkey and Storefront regression guards), tear down Docker stack, and publish final completion entry to `context/live`.
+- Continuation: resume on `codex/p4-business-operations` at `931887df6a4581115359151f7bdc6c3b6f08518d` in the same worktree; do not start P4E2B, merge PR `#10`, or deploy.
+
+Planning snapshot: 43c74d47398eeacebdf69ae4bd4b5ea7515d93ad

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Finance;
 
+use App\Integrity\Poisha;
 use App\Pricing\Advanced\AdvancedPrice;
 use App\Pricing\NetPrice;
 use App\Pricing\RetainedPricing;
@@ -71,6 +72,9 @@ final class CaseBook
     /** @var array<string,mixed>|null */
     private ?array $lastAdjustment = null;
 
+    /** @var array<int,int> Remaining uncredited accepted replacement merchandise per parent case. */
+    private array $replacementMerchRemaining = [];
+
     public function __construct(private int $id, private Delivery $delivery, private int $originalTotal)
     {
         $this->original = DB::table('parcels as p')->join('order_revisions as r', fn ($j) => $j->on('r.order_id', 'p.order_id')->on('r.revision', 'p.revision'))
@@ -89,6 +93,105 @@ final class CaseBook
         $this->preApproveSnapshots = [];
         $this->approvedOriginalUnits = [];
         $this->lastAdjustment = null;
+        $this->replacementMerchRemaining = [];
+    }
+
+    /** @param array<string,mixed> $case */
+    public static function isReplacementCase(array $case): bool
+    {
+        return isset($case['origin']);
+    }
+
+    public function hasReplacementCases(): bool
+    {
+        foreach ($this->cases as $c) {
+            if (self::isReplacementCase($c)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public function hasCommittedChild(int $parentCaseNo): bool
+    {
+        foreach ($this->cases as $c) {
+            if (($c['origin']['parent_case'] ?? null) === $parentCaseNo
+                && ! in_array($c['stage'], ['declined', 'cancelled'], true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public function ancestorCollectionsVerified(int $caseNo): bool
+    {
+        if ($this->delivery->gross === null) {
+            return false;
+        }
+        $parent = $this->cases[$caseNo]['origin']['parent_case'] ?? null;
+        $steps = 0;
+        while ($parent !== null) {
+            $steps++;
+            if ($steps > CaseOrigin::MAX_DEPTH) {
+                return false;
+            }
+            $parcel = $this->shipments[$parent] ?? null;
+            if (! $parcel || $parcel->gross === null) {
+                return false;
+            }
+            $parent = $this->cases[$parent]['origin']['parent_case'] ?? null;
+        }
+
+        return true;
+    }
+
+    /**
+     * Resolve caller-supplied replacement source identity into the immutable
+     * canonical 13-key origin record from replayed parent shipment facts.
+     *
+     * @return array{
+     *     version: int,
+     *     order_id: int,
+     *     kind: 'replacement',
+     *     parent_case: int,
+     *     shipment: int,
+     *     outcome: int,
+     *     line: int,
+     *     sku_id: int,
+     *     edition_id: int,
+     *     unit_price: int,
+     *     accepted_quantity: int,
+     *     source_day: string,
+     *     depth: int
+     * }
+     */
+    public function canonicalOrigin(mixed $input): array
+    {
+        $validated = CaseOrigin::validateInput($input, $this->id);
+        $parentNo = $validated['parent_case'];
+        abort_unless(isset($this->cases[$parentNo], $this->shipments[$parentNo]), 409, 'Check return source');
+
+        return CaseOrigin::resolve($this->id, $this->cases[$parentNo], $this->shipments[$parentNo], $validated);
+    }
+
+    /** @return array<string,int|string>|null */
+    public function originRecord(int $caseNo, string $operationId, string $detailsJson): ?array
+    {
+        $case = $this->cases[$caseNo] ?? null;
+        if (! is_array($case) || ! self::isReplacementCase($case)) {
+            return null;
+        }
+        $origin = $case['origin'];
+        $item = $case['items'][$origin['line']] ?? abort(409, 'Payment review required');
+
+        return CaseOrigin::record($origin, $caseNo, (int) $item['quantity'], $operationId, $detailsJson);
+    }
+
+    public function replacementMerchandiseRemaining(int $parentCaseNo): int
+    {
+        return $this->replacementMerchRemaining[$parentCaseNo] ?? 0;
     }
 
     /** @return array<string,mixed>|null */
@@ -138,7 +241,7 @@ final class CaseBook
             $left[$line['line']] = array_intersect_key($line, array_flip(['accepted', 'returning', 'missing']));
         }
         foreach ($this->cases as $case) {
-            if (! in_array($case['stage'], ['declined', 'cancelled'], true)) {
+            if (! self::isReplacementCase($case) && ! in_array($case['stage'], ['declined', 'cancelled'], true)) {
                 foreach ($case['items'] as $line => $item) {
                     $left[$line][$case['source']] -= $item['quantity'];
                 }
@@ -146,6 +249,139 @@ final class CaseBook
         }
 
         return $left;
+    }
+
+    /**
+     * Remaining accepted-unit eligibility per delivered/partially-delivered
+     * replacement shipment, strictly disjoint from unaccepted returning/missing
+     * replacement units and from original parcel lines.
+     *
+     * @return array<int,array<string,mixed>>
+     */
+    public function eligibleReplacements(): array
+    {
+        $rows = [];
+        foreach ($this->shipments as $parentNo => $parcel) {
+            if ($parcel->outcome === null) {
+                continue;
+            }
+            $parent = $this->cases[$parentNo];
+            if (! in_array($parent['stage'], ['shipped', 'resolved'], true) || ! is_array($parent['line'])) {
+                continue;
+            }
+            $status = $parcel->status();
+            $outcomeLine = $status['lines'][0] ?? null;
+            $accepted = (int) ($outcomeLine['accepted'] ?? 0);
+            if ($accepted <= 0) {
+                continue;
+            }
+            $shipment = (int) $parent['shipment'];
+            $remaining = $this->replacementEligibleCount($parentNo, $shipment, $accepted);
+            $depth = (isset($parent['origin']) ? (int) $parent['origin']['depth'] : 0) + 1;
+            if ($depth > CaseOrigin::MAX_DEPTH) {
+                $remaining = 0;
+            }
+            $parentLine = $parent['line'];
+            $rows[$parentNo] = [
+                'parent_case' => $parentNo,
+                'shipment' => $shipment,
+                'outcome' => $parcel->outcome,
+                'line' => $shipment,
+                'order_id' => $this->id,
+                'kind' => 'replacement',
+                'label' => $this->replacementLabel($parentNo),
+                'day' => (string) $status['day'],
+                'accepted' => $accepted,
+                'remaining' => $remaining,
+                'depth' => $depth,
+                'sku_id' => (int) $parentLine['sku_id'],
+                'edition_id' => (int) $parentLine['edition_id'],
+                'unit_price' => (int) $parentLine['unit_price'],
+                'name' => (string) $parentLine['name'],
+                'item_kind' => (string) $parentLine['kind'],
+                'colour' => $parentLine['colour'],
+                'size' => $parentLine['size'],
+                'origin' => [
+                    'kind' => 'replacement',
+                    'order_id' => $this->id,
+                    'parent_case' => $parentNo,
+                    'shipment' => $shipment,
+                    'outcome' => $parcel->outcome,
+                    'sku_id' => (int) $parentLine['sku_id'],
+                    'edition_id' => (int) $parentLine['edition_id'],
+                ],
+            ];
+        }
+
+        return $rows;
+    }
+
+    private function replacementEligibleCount(int $parentCaseNo, int $shipment, int $accepted): int
+    {
+        $remaining = $accepted;
+        foreach ($this->cases as $child) {
+            if (($child['origin']['parent_case'] ?? null) === $parentCaseNo
+                && ($child['origin']['shipment'] ?? null) === $shipment
+                && ! in_array($child['stage'], ['declined', 'cancelled'], true)) {
+                $remaining -= (int) ($child['items'][$shipment]['quantity'] ?? 0);
+            }
+        }
+        abort_unless($remaining >= 0, 409, 'Check unit history');
+
+        return $remaining;
+    }
+
+    private function replacementLabel(int $parentCaseNo): string
+    {
+        $ordered = [];
+        foreach ($this->shipments as $caseNo => $shipment) {
+            $ordered[$caseNo] = $shipment->handover;
+        }
+        asort($ordered, SORT_NUMERIC);
+        $position = 0;
+        foreach (array_keys($ordered) as $caseNo) {
+            $position++;
+            if ($caseNo === $parentCaseNo) {
+                return match ($position) {
+                    1 => 'First replacement',
+                    2 => 'Later replacement',
+                    default => 'Later replacement #'.$position,
+                };
+            }
+        }
+
+        return 'Replacement';
+    }
+
+    // Reserve the lowest still-free ordinal ranges on an accepted replacement
+    // shipment without moving or renumbering other open or resolved claims.
+    /** @return list<array{int,int}> */
+    private function replacementRanges(int $parentCaseNo, int $shipment, int $accepted, int $qty): array
+    {
+        $start = 0;
+        $used = [$accepted => 0];
+        foreach ($this->cases as $case) {
+            if (($case['origin']['parent_case'] ?? null) === $parentCaseNo
+                && ($case['origin']['shipment'] ?? null) === $shipment
+                && ! in_array($case['stage'], ['cancelled', 'declined'], true)) {
+                foreach ($case['items'][$shipment]['ranges'] ?? [] as [$offset, $length]) {
+                    $used[$offset] = $length;
+                }
+            }
+        }
+        ksort($used, SORT_NUMERIC);
+        $ranges = [];
+        foreach ($used as $offset => $length) {
+            $take = min($qty, $offset - $start);
+            if ($take > 0) {
+                $ranges[] = [$start, $take];
+                $qty -= $take;
+            }
+            $start = $offset + $length;
+        }
+        abort_unless($qty === 0, 409, 'Check unit history');
+
+        return $ranges;
     }
 
     // Reserve the lowest still-free ordinal ranges. Cancelling an earlier
@@ -161,7 +397,7 @@ final class CaseBook
         };
         $used = [$start + $line[$source] => 0];
         foreach ($this->cases as $case) {
-            if ($case['source'] === $source && ! in_array($case['stage'], ['cancelled', 'declined'], true)) {
+            if (! self::isReplacementCase($case) && $case['source'] === $source && ! in_array($case['stage'], ['cancelled', 'declined'], true)) {
                 foreach ($case['items'][$id]['ranges'] ?? [] as [$offset,$length]) {
                     $used[$offset] = $length;
                 }
@@ -194,6 +430,11 @@ final class CaseBook
     /** @param array<string,mixed> $p */
     private function request(array $p, int $entry, string $now): void
     {
+        if (array_key_exists('origin', $p)) {
+            $this->requestReplacement($p, $entry, $now);
+
+            return;
+        }
         $source = $p['source'] ?? null;
         $reason = $p['reason'] ?? null;
         $original = $this->delivery->status();
@@ -254,6 +495,84 @@ final class CaseBook
             'sent_at' => null, 'tracking' => null, 'cod' => null, 'back' => [], 'due' => 0, 'received_at' => $received->toDateTimeString(),
             'requested_at' => $requested->toDateTimeString(), 'window' => $until->toDateTimeString(),
             'late' => $source === 'accepted' && $requested > $until, 'exception' => false];
+    }
+
+    /** @param array<string,mixed> $p */
+    private function requestReplacement(array $p, int $entry, string $now): void
+    {
+        $source = $p['source'] ?? null;
+        $reason = $p['reason'] ?? null;
+        $originInput = $p['origin'] ?? null;
+        abort_unless(
+            is_array($originInput)
+            && $source === 'accepted'
+            && in_array($reason, ['mind', 'fit', 'wrong', 'defect'], true),
+            422,
+            'Check return source',
+        );
+        $parentNo = $originInput['parent_case'] ?? null;
+        abort_unless(
+            is_int($parentNo) && $parentNo > 0 && $parentNo < $entry
+            && isset($this->cases[$parentNo], $this->shipments[$parentNo]),
+            409,
+            'Check return source',
+        );
+        $expectedOrigin = CaseOrigin::resolve($this->id, $this->cases[$parentNo], $this->shipments[$parentNo], $originInput, $entry);
+        CaseOrigin::verifyCanonical($originInput, $expectedOrigin);
+
+        $received = self::time($p['received_at'] ?? null, $now);
+        $requested = self::time($p['requested_at'] ?? null, $now);
+        abort_unless(
+            $received <= $requested
+            && $received->setTimezone('Asia/Dhaka')->toDateString() === $expectedOrigin['source_day'],
+            422,
+            'Check case dates',
+        );
+        $until = $received->addHours(72);
+
+        abort_unless(is_array($p['items'] ?? null) && array_is_list($p['items']) && count($p['items']) === 1, 422, 'Check return request');
+        $item = $p['items'][0];
+        $lineId = $item['line'] ?? null;
+        $qty = $item['quantity'] ?? null;
+        abort_unless(
+            is_array($item) && count($item) === 2 && is_int($lineId) && is_int($qty) && $qty > 0
+            && $lineId === $expectedOrigin['line'],
+            422,
+            'Check return request',
+        );
+        $remaining = $this->replacementEligibleCount($parentNo, $expectedOrigin['shipment'], $expectedOrigin['accepted_quantity']);
+        abort_unless($qty <= $remaining, 409, 'Quantity already claimed');
+
+        $ranges = $this->replacementRanges($parentNo, $expectedOrigin['shipment'], $expectedOrigin['accepted_quantity'], $qty);
+        $credit = (new Poisha($expectedOrigin['unit_price']))->times($qty)->value;
+        abort_unless($credit > 0 && $credit <= Funds::MAX, 422, 'Check amount');
+
+        $claim = self::item($lineId, $expectedOrigin['sku_id'], $qty) + ['ranges' => $ranges, 'credit' => $credit];
+        $this->cases[$entry] = [
+            'number' => $entry,
+            'stage' => 'requested',
+            'reason' => $reason,
+            'source' => 'accepted',
+            'origin' => $expectedOrigin,
+            'items' => [$lineId => $claim],
+            'credit' => $credit,
+            'fee' => 0,
+            'line' => null,
+            'charge' => 0,
+            'approved_at' => null,
+            'released' => false,
+            'shipment' => null,
+            'sent_at' => null,
+            'tracking' => null,
+            'cod' => null,
+            'back' => [],
+            'due' => 0,
+            'received_at' => $received->toDateTimeString(),
+            'requested_at' => $requested->toDateTimeString(),
+            'window' => $until->toDateTimeString(),
+            'late' => $requested > $until,
+            'exception' => false,
+        ];
     }
 
     /** @return array<string,int> */
@@ -346,8 +665,9 @@ final class CaseBook
         }
 
         $voluntary = in_array($c['reason'], ['mind', 'fit'], true);
-        $retained = $this->delivery->retainedPricing();
-        $isAdvancedMerch = $c['source'] === 'accepted' && $retained !== null;
+        $isReplacement = self::isReplacementCase($c);
+        $retained = $isReplacement ? null : $this->delivery->retainedPricing();
+        $isAdvancedMerch = ! $isReplacement && $c['source'] === 'accepted' && $retained !== null;
 
         $buildOption = static function (
             bool $allowed,
@@ -438,6 +758,53 @@ final class CaseBook
                 'replacement_fee' => $fee,
                 'replacement_charge' => $replacementCharge,
                 'options' => $options,
+            ];
+        }
+
+        if ($isReplacement) {
+            $parentNo = (int) $c['origin']['parent_case'];
+            $sourceMerchBefore = $this->replacementMerchRemaining[$parentNo] ?? 0;
+            $credit = (int) $c['credit'];
+            $remAfter = $sourceMerchBefore - $credit;
+            abort_unless($remAfter >= 0, 409, 'Check amount');
+
+            return [
+                'case_no' => $number,
+                'source' => $c['source'],
+                'source_kind' => 'replacement',
+                'parent_case' => $parentNo,
+                'origin' => $c['origin'],
+                'reason' => $c['reason'],
+                'voluntary' => $voluntary,
+                'late' => (bool) $c['late'],
+                'requires_exception' => (bool) $c['late'],
+                'advanced_promotional' => false,
+                'fingerprint_required' => false,
+                'default_treatment' => null,
+                'is_complete_return' => $remAfter === 0,
+                'merchandise_liability_before' => $sourceMerchBefore,
+                'current_order_total' => $currentTotal,
+                'paid_net' => $paidNet,
+                'pending_approved_credits' => $pendingApprovedCredits,
+                'pending_approved_charges' => $pendingApprovedCharges,
+                'replacement_merchandise' => $replacementMerchandise,
+                'replacement_fee' => $fee,
+                'replacement_charge' => $replacementCharge,
+                'options' => [
+                    'original_net' => $buildOption(
+                        true,
+                        null,
+                        null,
+                        $credit,
+                        $credit,
+                        $remAfter,
+                        $remAfter,
+                        false,
+                        0,
+                        null,
+                    ),
+                    'retained_basket' => null,
+                ],
             ];
         }
 
@@ -613,7 +980,7 @@ final class CaseBook
 
     /** @param array<string,mixed> $details
      * @return array<int,int> */
-    public function apply(array $details, int $entry, string $now, Funds $funds): array
+    public function apply(array $details, int $entry, string $now, Funds $funds, bool $review = false): array
     {
         $this->restock = [];
         $this->lastAdjustment = null;
@@ -640,85 +1007,68 @@ final class CaseBook
             abort_unless($agreed && is_int($fee) && $fee >= 0 && $fee <= Funds::MAX && $fee % 100 === 0
                 && (! $free || $fee === 0), 422, 'Agree case charges');
             abort_if($c['late'] && ($p['exception'] ?? null) !== true, 422, 'Review rights');
-            $isD4 = ($p['adjustment_version'] ?? null) === RetainedPricing::ADJUSTMENT_VERSION;
-            if ($isD4) {
-                $retained = $this->delivery->retainedPricing();
-                abort_unless($retained !== null && $c['source'] === 'accepted', 409, 'Check pricing seal');
-                $treatment = $p['treatment'] ?? null;
-                abort_unless(in_array($treatment, ['original_net', 'retained_basket'], true), 422, 'Review promotional return treatment');
-                $calc = $this->evaluateAcceptedCase($c, $retained);
-                if ($treatment === 'retained_basket') {
-                    abort_unless($calc['retained_allowed'], 422, $calc['retained_blocked_reason'] ?? 'Review rights');
-                    $this->preApproveSnapshots[$number] = [
-                        'merchandise_remaining' => $this->merchandiseRemaining,
-                        'active_unit_nets' => $this->activeUnitNets,
-                        'active_unit_details' => $this->activeUnitDetails,
-                    ];
-                    foreach ($c['items'] as $lineId => &$item) {
-                        $item['credit'] = $calc['retained_line_credits'][$lineId];
-                        $item['original_net_credit'] = $calc['original_line_credits'][$lineId];
-                        $item['unit_details'] = $calc['original_line_details'][$lineId];
-                        foreach ($item['ranges'] ?? [] as [$offset, $length]) {
-                            for ($ord = $offset; $ord < $offset + $length; $ord++) {
-                                unset($this->activeUnitNets[$lineId][$ord], $this->activeUnitDetails[$lineId][$ord]);
-                            }
-                        }
-                    }
-                    unset($item);
-                    foreach ($this->activeUnitNets as $lineId => $units) {
-                        $remainingOrds = array_keys($units);
-                        sort($remainingOrds, SORT_NUMERIC);
-                        $newUnitNets = $calc['eval']['line_unit_nets'][$lineId];
-                        $newUnitDetails = $calc['eval']['line_unit_details'][$lineId];
-                        abort_unless(count($remainingOrds) === count($newUnitNets), 409, 'Check unit history');
-                        $reanchoredNets = [];
-                        $reanchoredDetails = [];
-                        foreach ($remainingOrds as $pos => $ord) {
-                            $reanchoredNets[$ord] = $newUnitNets[$pos];
-                            $reanchoredDetails[$ord] = $newUnitDetails[$pos];
-                        }
-                        $this->activeUnitNets[$lineId] = $reanchoredNets;
-                        $this->activeUnitDetails[$lineId] = $reanchoredDetails;
-                    }
-                    $c['credit'] = $calc['retained_credit'];
-                    $c['original_net_credit'] = $calc['original_net_credit'];
-                    $this->merchandiseRemaining = $calc['eval']['retained_merchandise'];
-                } else {
-                    $savedNets = [];
-                    $savedDetails = [];
-                    foreach ($c['items'] as $lineId => &$item) {
-                        $item['credit'] = $calc['original_line_credits'][$lineId];
-                        $item['original_net_credit'] = $calc['original_line_credits'][$lineId];
-                        $item['unit_details'] = $calc['original_line_details'][$lineId];
-                        foreach ($item['ranges'] ?? [] as [$offset, $length]) {
-                            for ($ord = $offset; $ord < $offset + $length; $ord++) {
-                                $savedNets[$lineId][$ord] = $this->activeUnitNets[$lineId][$ord] ?? abort(409, 'Check unit history');
-                                $savedDetails[$lineId][$ord] = $this->activeUnitDetails[$lineId][$ord] ?? abort(409, 'Check unit history');
-                                unset($this->activeUnitNets[$lineId][$ord], $this->activeUnitDetails[$lineId][$ord]);
-                            }
-                        }
-                    }
-                    unset($item);
-                    $this->approvedOriginalUnits[$number] = ['nets' => $savedNets, 'details' => $savedDetails];
-                    $c['credit'] = $calc['original_net_credit'];
-                    $c['original_net_credit'] = $calc['original_net_credit'];
-                    $this->merchandiseRemaining = $calc['original_net_remaining'];
-                }
-                abort_unless($this->sumActiveUnitNets() === $this->merchandiseRemaining, 409, 'Check pricing totals');
-                $c['treatment'] = $treatment;
-                $c['promotion_adjustment'] = $calc['adjustments'][$treatment];
-                $this->lastAdjustment = $c['promotion_adjustment'];
-                $this->approvedSequence[] = ['case_no' => $number, 'treatment' => $treatment];
+            $isReplacement = self::isReplacementCase($c);
+            if ($isReplacement) {
+                abort_if(
+                    array_key_exists('treatment', $p) || array_key_exists('adjustment_version', $p),
+                    422,
+                    'Replacement returns do not support promotional recalculation',
+                );
+                $parentNo = (int) $c['origin']['parent_case'];
+                $rem = ($this->replacementMerchRemaining[$parentNo] ?? 0) - (int) $c['credit'];
+                abort_unless($rem >= 0, 409, 'Check amount');
+                $this->replacementMerchRemaining[$parentNo] = $rem;
             } else {
-                if ($c['source'] === 'accepted' && $this->delivery->units) {
-                    abort_unless(($p['treatment'] ?? null) === 'original_net', 422, 'Review original promotional credit');
-                    $c['treatment'] = 'original_net';
-                }
-                if ($c['source'] === 'accepted') {
-                    if ($this->delivery->advancedPricing) {
+                $isD4 = ($p['adjustment_version'] ?? null) === RetainedPricing::ADJUSTMENT_VERSION;
+                if ($isD4) {
+                    $retained = $this->delivery->retainedPricing();
+                    abort_unless($retained !== null && $c['source'] === 'accepted', 409, 'Check pricing seal');
+                    $treatment = $p['treatment'] ?? null;
+                    abort_unless(in_array($treatment, ['original_net', 'retained_basket'], true), 422, 'Review promotional return treatment');
+                    $calc = $this->evaluateAcceptedCase($c, $retained);
+                    if ($treatment === 'retained_basket') {
+                        abort_unless($calc['retained_allowed'], 422, $calc['retained_blocked_reason'] ?? 'Review rights');
+                        $this->preApproveSnapshots[$number] = [
+                            'merchandise_remaining' => $this->merchandiseRemaining,
+                            'active_unit_nets' => $this->activeUnitNets,
+                            'active_unit_details' => $this->activeUnitDetails,
+                        ];
+                        foreach ($c['items'] as $lineId => &$item) {
+                            $item['credit'] = $calc['retained_line_credits'][$lineId];
+                            $item['original_net_credit'] = $calc['original_line_credits'][$lineId];
+                            $item['unit_details'] = $calc['original_line_details'][$lineId];
+                            foreach ($item['ranges'] ?? [] as [$offset, $length]) {
+                                for ($ord = $offset; $ord < $offset + $length; $ord++) {
+                                    unset($this->activeUnitNets[$lineId][$ord], $this->activeUnitDetails[$lineId][$ord]);
+                                }
+                            }
+                        }
+                        unset($item);
+                        foreach ($this->activeUnitNets as $lineId => $units) {
+                            $remainingOrds = array_keys($units);
+                            sort($remainingOrds, SORT_NUMERIC);
+                            $newUnitNets = $calc['eval']['line_unit_nets'][$lineId];
+                            $newUnitDetails = $calc['eval']['line_unit_details'][$lineId];
+                            abort_unless(count($remainingOrds) === count($newUnitNets), 409, 'Check unit history');
+                            $reanchoredNets = [];
+                            $reanchoredDetails = [];
+                            foreach ($remainingOrds as $pos => $ord) {
+                                $reanchoredNets[$ord] = $newUnitNets[$pos];
+                                $reanchoredDetails[$ord] = $newUnitDetails[$pos];
+                            }
+                            $this->activeUnitNets[$lineId] = $reanchoredNets;
+                            $this->activeUnitDetails[$lineId] = $reanchoredDetails;
+                        }
+                        $c['credit'] = $calc['retained_credit'];
+                        $c['original_net_credit'] = $calc['original_net_credit'];
+                        $this->merchandiseRemaining = $calc['eval']['retained_merchandise'];
+                    } else {
                         $savedNets = [];
                         $savedDetails = [];
-                        foreach ($c['items'] as $lineId => $item) {
+                        foreach ($c['items'] as $lineId => &$item) {
+                            $item['credit'] = $calc['original_line_credits'][$lineId];
+                            $item['original_net_credit'] = $calc['original_line_credits'][$lineId];
+                            $item['unit_details'] = $calc['original_line_details'][$lineId];
                             foreach ($item['ranges'] ?? [] as [$offset, $length]) {
                                 for ($ord = $offset; $ord < $offset + $length; $ord++) {
                                     $savedNets[$lineId][$ord] = $this->activeUnitNets[$lineId][$ord] ?? abort(409, 'Check unit history');
@@ -727,11 +1077,41 @@ final class CaseBook
                                 }
                             }
                         }
+                        unset($item);
                         $this->approvedOriginalUnits[$number] = ['nets' => $savedNets, 'details' => $savedDetails];
+                        $c['credit'] = $calc['original_net_credit'];
+                        $c['original_net_credit'] = $calc['original_net_credit'];
+                        $this->merchandiseRemaining = $calc['original_net_remaining'];
                     }
-                    $this->merchandiseRemaining -= (int) $c['credit'];
-                    abort_unless($this->merchandiseRemaining >= 0, 409, 'Check amount');
-                    $this->approvedSequence[] = ['case_no' => $number, 'treatment' => 'original_net'];
+                    abort_unless($this->sumActiveUnitNets() === $this->merchandiseRemaining, 409, 'Check pricing totals');
+                    $c['treatment'] = $treatment;
+                    $c['promotion_adjustment'] = $calc['adjustments'][$treatment];
+                    $this->lastAdjustment = $c['promotion_adjustment'];
+                    $this->approvedSequence[] = ['case_no' => $number, 'treatment' => $treatment];
+                } else {
+                    if ($c['source'] === 'accepted' && $this->delivery->units) {
+                        abort_unless(($p['treatment'] ?? null) === 'original_net', 422, 'Review original promotional credit');
+                        $c['treatment'] = 'original_net';
+                    }
+                    if ($c['source'] === 'accepted') {
+                        if ($this->delivery->advancedPricing) {
+                            $savedNets = [];
+                            $savedDetails = [];
+                            foreach ($c['items'] as $lineId => $item) {
+                                foreach ($item['ranges'] ?? [] as [$offset, $length]) {
+                                    for ($ord = $offset; $ord < $offset + $length; $ord++) {
+                                        $savedNets[$lineId][$ord] = $this->activeUnitNets[$lineId][$ord] ?? abort(409, 'Check unit history');
+                                        $savedDetails[$lineId][$ord] = $this->activeUnitDetails[$lineId][$ord] ?? abort(409, 'Check unit history');
+                                        unset($this->activeUnitNets[$lineId][$ord], $this->activeUnitDetails[$lineId][$ord]);
+                                    }
+                                }
+                            }
+                            $this->approvedOriginalUnits[$number] = ['nets' => $savedNets, 'details' => $savedDetails];
+                        }
+                        $this->merchandiseRemaining -= (int) $c['credit'];
+                        abort_unless($this->merchandiseRemaining >= 0, 409, 'Check amount');
+                        $this->approvedSequence[] = ['case_no' => $number, 'treatment' => 'original_net'];
+                    }
                 }
             }
             $c['exception'] = $c['late'];
@@ -743,7 +1123,10 @@ final class CaseBook
             foreach ($c['items'] as $item) {
                 abort_if($item['received'] || $item['lost'], 409, 'Check case stage');
             }
-            if ($stage === 'approved' && $c['source'] === 'accepted') {
+            if ($stage === 'approved' && self::isReplacementCase($c)) {
+                $parentNo = (int) $c['origin']['parent_case'];
+                $this->replacementMerchRemaining[$parentNo] = ($this->replacementMerchRemaining[$parentNo] ?? 0) + (int) $c['credit'];
+            } elseif ($stage === 'approved' && $c['source'] === 'accepted') {
                 $seqIdx = null;
                 foreach ($this->approvedSequence as $i => $seqRow) {
                     if ($seqRow['case_no'] === $number) {
@@ -801,7 +1184,7 @@ final class CaseBook
         } elseif ($step === 'pack' && $stage === 'reserved') {
             $c['stage'] = 'packed';
         } elseif ($step === 'dispatch' && $stage === 'packed') {
-            abort_unless($this->delivery->gross !== null && ($p['handed_over'] ?? false) === true
+            abort_unless($this->ancestorCollectionsVerified($number) && ($p['handed_over'] ?? false) === true
                 && ($p['cod'] ?? null) === $c['due'] && ($c['due'] % 100 === 0 || ($p['exact_agreed'] ?? false) === true), 409, 'Check replacement COD');
             $c['sent_at'] = $now;
             $c['shipment'] = $entry;
@@ -812,12 +1195,14 @@ final class CaseBook
         } elseif ($step === 'tracking' && $stage === 'shipped') {
             $c['tracking'] = $p['tracking'];
         } elseif ($step === 'outcome' && $stage === 'shipped') {
+            abort_if($this->hasCommittedChild($number), 409, 'Child case depends on replacement outcome');
             foreach ($c['back'] as $item) {
                 abort_if($item['received'] || $item['lost'], 409, 'Case depends on outcome');
             }
             abort_if($free && ($p['fee'] ?? null) !== 0, 422, 'Agree case charges');
             $parcel = $this->shipments[$number];
             $c['charge'] = $parcel->outcome($p, $entry, $now);
+            $this->replacementMerchRemaining[$number] = $parcel->acceptedMerchandise();
             $status = $parcel->status();
             $units = $status['returning_units'] + $status['missing_units'];
             $c['back'] = $units ? [$c['shipment'] => self::item($c['shipment'], $c['line']['sku_id'], $units)] : [];
@@ -825,12 +1210,15 @@ final class CaseBook
         } elseif ($step === 'collection' && $stage === 'shipped') {
             $amount = $p['amount'] ?? null;
             abort_unless(($amount === null && ($p['withdraw'] ?? false) === true) || (is_int($amount) && ! isset($p['withdraw'])), 422);
-            $parts = $this->shipments[$number]->collect($p, $entry, $amount, $funds, $now);
+            $parcel = $this->shipments[$number];
+            abort_if(! $review && $parcel->collection !== null && $this->hasCommittedChild($number), 409, 'Child case depends on replacement outcome');
+            abort_if($review && $amount === null && $this->hasCommittedChild($number), 409, 'Outstanding case work');
+            $parts = $parcel->collect($p, $entry, $amount, $funds, $now);
         } elseif (in_array($step, ['receive_back', 'inspect_back'], true) && $stage === 'shipped') {
             $this->disposition($c['back'], $p, $step === 'inspect_back', false);
         } elseif ($step === 'resolve' && in_array($stage, ['review', 'shipped'], true)) {
             $parcel = $this->shipments[$number] ?? null;
-            abort_unless($this->delivery->gross !== null && ! $c['due'] && ! ($this->refunds[$number]['amount'] ?? 0)
+            abort_unless($this->ancestorCollectionsVerified($number) && ! $c['due'] && ! ($this->refunds[$number]['amount'] ?? 0)
                 && (! $parcel || ($parcel->outcome && $parcel->gross !== null && self::complete($c['back']))), 409, 'Outstanding case work');
             $c['stage'] = 'resolved';
         } else {
@@ -849,19 +1237,49 @@ final class CaseBook
         $case['stage'] = $case['line'] ? 'reserved' : 'review';
     }
 
+    /**
+     * Source-qualified effective liabilities (total and merchandise) per source
+     * bucket: 0 = original parcel, case_no = replacement shipment bucket.
+     * Each finalized case credits only its own source's effective liability and
+     * never credits the source's delivery fee as merchandise.
+     *
+     * @return array<int,array{total:int,merchandise:int}>
+     */
+    public function sourceLiabilities(): array
+    {
+        $buckets = [
+            0 => [
+                'total' => $this->originalTotal,
+                'merchandise' => $this->merchandiseTotal,
+            ],
+        ];
+        foreach ($this->cases as $number => $c) {
+            if ($c['approved_at']) {
+                $parent = (int) ($c['origin']['parent_case'] ?? 0);
+                abort_unless(isset($buckets[$parent]), 409, 'Check amount');
+                $buckets[$parent]['total'] -= (int) $c['credit'];
+                if ($c['source'] === 'accepted') {
+                    $buckets[$parent]['merchandise'] -= (int) $c['credit'];
+                    abort_if($buckets[$parent]['merchandise'] < 0, 409, 'Check amount');
+                }
+                abort_if($buckets[$parent]['total'] < 0, 409, 'Check amount');
+                $merch = isset($this->shipments[$number]) && $this->shipments[$number]->outcome !== null
+                    ? $this->shipments[$number]->acceptedMerchandise()
+                    : ($c['released'] ? 0 : (int) ($c['line']['line_total'] ?? 0));
+                $buckets[$number] = [
+                    'total' => (int) $c['charge'],
+                    'merchandise' => $merch,
+                ];
+            }
+        }
+
+        return $buckets;
+    }
+
     /** @return array<int,int> */
     private function liabilities(): array
     {
-        $amounts = [0 => $this->originalTotal];
-        foreach ($this->cases as $number => $c) {
-            if ($c['approved_at']) {
-                $amounts[0] -= $c['credit'];
-                $amounts[$number] = $c['charge'];
-            }
-        }
-        abort_if($amounts[0] < 0, 409, 'Check amount');
-
-        return $amounts;
+        return array_map(static fn (array $bucket): int => $bucket['total'], $this->sourceLiabilities());
     }
 
     public function total(): int
@@ -1041,7 +1459,7 @@ final class CaseBook
     {
         foreach ($this->cases as $case) {
             $source = $case['source'];
-            if ($source === 'accepted') {
+            if ($source === 'accepted' || self::isReplacementCase($case)) {
                 continue;
             }
             foreach ($status['lines'] as &$line) {
@@ -1064,7 +1482,7 @@ final class CaseBook
     {
         $counts = ['returning_units' => 0, 'missing_units' => 0];
         foreach ($this->cases as $case) {
-            if ($case['source'] !== 'accepted') {
+            if ($case['source'] !== 'accepted' && ! self::isReplacementCase($case)) {
                 foreach ($case['items'] as $item) {
                     $counts[$case['source'].'_units'] += $item['sellable'] + $item['damaged'] + $item['lost'];
                 }
@@ -1080,7 +1498,8 @@ final class CaseBook
         $rows = [];
         $retained = $this->delivery->retainedPricing();
         foreach ($this->cases as $no => $case) {
-            if (! $guest && $case['stage'] === 'requested' && $case['source'] === 'accepted' && $retained !== null) {
+            $isReplacement = self::isReplacementCase($case);
+            if (! $guest && ! $isReplacement && $case['stage'] === 'requested' && $case['source'] === 'accepted' && $retained !== null) {
                 $calc = $this->evaluateAcceptedCase($case, $retained);
                 $case['credit'] = $calc['original_net_credit'];
                 foreach ($case['items'] as $lineId => $item) {
@@ -1123,12 +1542,42 @@ final class CaseBook
             $case['back_complete'] = self::complete($case['back']);
             $case['history'] = $this->history[$no];
             if ($guest) {
+                $parentLine = $isReplacement ? ($this->cases[(int) $case['origin']['parent_case']]['line'] ?? null) : null;
                 $case = ['stage' => $case['stage'], 'tracking' => $case['tracking'], 'refund' => $case['refund'],
                     'deadline' => $case['deadline'], 'replacement' => $case['released'] ? null : ($case['line']['name'] ?? null),
                     'outcome' => $parcel?->state, 'verified' => ! $parcel || $parcel->gross !== null,
                     'credit' => $case['approved_at'] ? $case['credit'] : 0, 'charge' => $case['charge'],
                     'quantity' => array_sum(array_column($case['items'], 'quantity')),
-                    'received' => array_sum(array_column($case['items'], 'received'))];
+                    'received' => array_sum(array_column($case['items'], 'received')),
+                    'for_replacement' => $isReplacement,
+                    'item_name' => is_array($parentLine) ? (string) $parentLine['name'] : null];
+            } else {
+                $parentNo = $isReplacement ? (int) $case['origin']['parent_case'] : null;
+                $case['parent_case'] = $parentNo;
+                $case['source_kind'] = $isReplacement ? 'replacement' : 'original';
+                $case['source_label'] = $parentNo !== null ? $this->replacementLabel($parentNo) : 'Original delivery';
+                $case['source_day'] = $isReplacement ? (string) $case['origin']['source_day'] : $this->delivery->status()['day'];
+                $case['has_committed_child'] = $this->hasCommittedChild($no);
+                $case['parent_gross_verified'] = $this->ancestorCollectionsVerified($no);
+                if ($parentNo !== null && is_array($this->cases[$parentNo]['line'] ?? null)) {
+                    $parentLine = $this->cases[$parentNo]['line'];
+                    $case['source_item'] = [
+                        'name' => (string) $parentLine['name'],
+                        'kind' => (string) $parentLine['kind'],
+                        'colour' => $parentLine['colour'],
+                        'size' => $parentLine['size'],
+                        'unit_price' => (int) $parentLine['unit_price'],
+                        'sku_id' => (int) $parentLine['sku_id'],
+                        'edition_id' => (int) $parentLine['edition_id'],
+                    ];
+                    foreach ($case['items'] as &$itemRow) {
+                        $itemRow['name'] = (string) $parentLine['name'];
+                        $itemRow['kind'] = (string) $parentLine['kind'];
+                        $itemRow['colour'] = $parentLine['colour'];
+                        $itemRow['size'] = $parentLine['size'];
+                    }
+                    unset($itemRow);
+                }
             }
             $rows[] = $case;
         }

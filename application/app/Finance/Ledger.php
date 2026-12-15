@@ -9,6 +9,7 @@ use App\Pricing\RetainedPricing;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use SensitiveParameter;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
@@ -59,9 +60,14 @@ final class Ledger
             $reports = ($lock ? $sources->lockForUpdate() : $sources)->get()->keyBy('entry')->all();
         }
         $tasks = [];
+        $origins = [];
         if ($stream->contains('kind', 'case')) {
             $progress = DB::table('case_tasks')->where('order_id', $order->id)->orderBy('entry')->orderBy('case_no');
             $tasks = ($lock ? $progress->lockForUpdate() : $progress)->get()->groupBy('entry')->all();
+            if (Schema::hasTable('case_origins')) {
+                $originQuery = DB::table('case_origins')->where('order_id', $order->id)->orderBy('case_no');
+                $origins = ($lock ? $originQuery->lockForUpdate() : $originQuery)->get()->keyBy('case_no')->all();
+            }
         }
         foreach ($stream as $row) {
             if (in_array($row->kind, ['terms', 'cancel', 'parcel'], true)) {
@@ -71,9 +77,18 @@ final class Ledger
             } elseif ($ledger->delivery !== null) {
                 $report = $reports[$row->entry] ?? abort(409, 'Payment review required');
                 unset($reports[$row->entry]);
-                [$expected, $source] = $ledger->post((array) $row, json_decode($report->details, true, flags: JSON_THROW_ON_ERROR));
+                $decoded = json_decode($report->details, true, flags: JSON_THROW_ON_ERROR);
+                [$expected, $source] = $ledger->post((array) $row, $decoded);
                 self::check($source, $report);
                 if ($ledger->book) {
+                    if ($row->kind === 'case' && ($decoded['step'] ?? null) === 'request') {
+                        $expectedOrigin = $ledger->book->originRecord((int) $row->entry, (string) $row->operation_id, (string) $report->details);
+                        if ($expectedOrigin !== null) {
+                            $savedOrigin = $origins[$row->entry] ?? abort(409, 'Payment review required');
+                            self::check($expectedOrigin, $savedOrigin);
+                            unset($origins[$row->entry]);
+                        }
+                    }
                     $records = $ledger->book->tasks($row->entry);
                     $saved = $tasks[$row->entry] ?? abort(409, 'Payment review required');
                     abort_unless($saved->count() === count($records), 409, 'Payment review required');
@@ -95,7 +110,7 @@ final class Ledger
             abort_unless($lock && count($facts) === 1 && $facts[0]['operation_id'] === $append, 409, 'Payment review required');
             $ledger->insert($ledger->obligation(array_shift($facts), $exact));
         }
-        abort_unless($tasks === [] && $reports === [] && $facts === [], 409, 'Payment review required');
+        abort_unless($origins === [] && $tasks === [] && $reports === [] && $facts === [], 409, 'Payment review required');
 
         return $ledger;
     }
@@ -251,7 +266,7 @@ final class Ledger
         }
         $parts = [];
         if ($kind === 'case') {
-            $parts = $this->book->apply($details, $next, $input['created_at'], $this->funds);
+            $parts = $this->book->apply($details, $next, $input['created_at'], $this->funds, $review);
             $input['amount'] = $this->total = $this->book->total();
             $this->version++;
         } elseif ($kind === 'outcome') {
@@ -285,6 +300,17 @@ final class Ledger
                 $no = $details['case_no'] ?? $next;
                 $allocation['case'] = $this->book->cases[$no];
                 $allocation['restock'] = $this->book->restock;
+                if (CaseBook::isReplacementCase($this->book->cases[$no])) {
+                    $allocation['version'] = 5;
+                    $allocation['origin'] = $this->book->cases[$no]['origin'];
+                    $allocation['source_liabilities'] = $this->book->sourceLiabilities();
+                }
+            } elseif ($kind === 'refund' && is_int($details['case_no'] ?? null)) {
+                $targetCase = $this->book->cases[$details['case_no']] ?? null;
+                if (is_array($targetCase) && CaseBook::isReplacementCase($targetCase)) {
+                    $allocation['version'] = 5;
+                    $allocation['source_liabilities'] = $this->book->sourceLiabilities();
+                }
             }
         }
         $promotionAdjustment = null;
@@ -376,6 +402,7 @@ final class Ledger
 
         return $this->summary() + ['cases' => $this->book?->display(false) ?? [],
             'eligible' => $this->book?->eligible() ?? ($delivery ? array_column($delivery['lines'], null, 'line') : []),
+            'eligible_replacements' => $this->book ? array_values($this->book->eligibleReplacements()) : [],
             'ordinaryRefund' => $this->book?->refundLimit(0) ?? $this->refund(),
             'dependent' => $this->book?->committed() ?? false, 'delivery' => $delivery, 'reports' => array_reverse($this->reports), 'history' => array_reverse($history), 'since' => $this->dueSince, 'version' => $this->version];
     }
@@ -516,7 +543,7 @@ final class Ledger
                     'remaining_merchandise_liability' => $opt['remaining_merchandise_liability'],
                     'would_increase_liability' => $opt['would_increase_liability'],
                     'liability_increase_suppressed' => $opt['liability_increase_suppressed'],
-                ]);
+                ] + (isset($calc['origin']) ? ['origin' => $calc['origin']] : []));
             } else {
                 $calc['options'][$optKey]['fingerprint'] = null;
             }
@@ -589,7 +616,7 @@ final class Ledger
                 $caseNo = (int) $details['case_no'];
                 $caseRow = $ledger->book?->cases[$caseNo] ?? null;
                 if ($ledger->book !== null && $caseRow !== null && $caseRow['stage'] === 'requested'
-                    && (($ledger->delivery->hasAdvancedMerchandisePromo() && $caseRow['source'] === 'accepted') || $submittedFp !== null)) {
+                    && ((! CaseBook::isReplacementCase($caseRow) && $ledger->delivery->hasAdvancedMerchandisePromo() && $caseRow['source'] === 'accepted') || $submittedFp !== null)) {
                     $preview = $ledger->buildCaseApprovalPreview($order, $details, preview: false);
                     if ($preview['fingerprint_required']) {
                         $treatment = $details['payload']['treatment'] ?? null;

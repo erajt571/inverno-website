@@ -37,6 +37,8 @@ final class FinanceUpgradeTest extends OrderTestCase
         $other = $this->orders->submit($this->web, random_bytes(32), $this->body($this->orders->quote($this->web, $this->items)));
         $flow->perform($this->manual, random_bytes(32), ['reference' => $other->reference, 'revision' => 1, 'version' => 1, 'action' => 'cancel']);
 
+        $replacement = require database_path('migrations/2026_12_16_000022_replacement_returns.php');
+        $replacement->down();
         $preserved = require database_path('migrations/2026_12_16_000021_preserved_override_provenance.php');
         $preserved->down();
         $overrides = require database_path('migrations/2026_12_15_000020_promotional_overrides.php');
@@ -435,6 +437,116 @@ final class FinanceUpgradeTest extends OrderTestCase
             } catch (RuntimeException $e) {
                 self::assertStringContainsString('Preserve preserved override history', $e->getMessage());
             }
+
+            // Populate an existing pre-022 original-parcel exchange on $ref before upgrading 021 -> 022.
+            $origOrder = DB::table('orders')->where('reference', $ref)->sole();
+            $origRev = DB::table('order_revisions')->where('order_id', $origOrder->id)->where('revision', $origOrder->revision)->sole();
+            $origLineId = DB::table('order_lines')->where('revision_id', $origRev->id)->sole()->id;
+            $today = now('Asia/Dhaka')->toDateString();
+            $stamp = now('Asia/Dhaka')->format('Y-m-d\TH:i');
+            $origFin = Ledger::read($origOrder)->studio()['version'];
+            $origFin = $flow->perform($this->manual, random_bytes(32), [
+                'action' => 'outcome', 'reference' => $ref, 'version' => $origOrder->version, 'revision' => $origOrder->revision,
+                'finance' => $origFin, 'verified' => true, 'day' => $today, 'fee' => $origRev->fee_max, 'agreed' => true,
+                'lines' => [['line' => $origLineId, 'accepted' => 1, 'returning' => 0, 'missing' => 0]],
+            ])['finance'];
+            $origFin = $flow->perform($this->manual, random_bytes(32), [
+                'action' => 'collection', 'reference' => $ref, 'version' => $origOrder->version, 'revision' => $origOrder->revision,
+                'finance' => $origFin, 'verified' => true, 'amount' => $origRev->total_max,
+            ])['finance'];
+            $origCaseRes = $flow->perform($this->manual, random_bytes(32), [
+                'action' => 'case', 'reference' => $ref, 'version' => $origOrder->version, 'revision' => $origOrder->revision,
+                'finance' => $origFin, 'verified' => true, 'step' => 'request', 'case_no' => null,
+                'payload' => ['source' => 'accepted', 'reason' => 'fit', 'items' => [['line' => $origLineId, 'quantity' => 1]], 'received_at' => $stamp, 'requested_at' => $stamp],
+            ]);
+            $origCaseNo = $origCaseRes['entry'];
+            $origFin = $origCaseRes['finance'];
+            $repSku = $this->piece(100000, 5);
+            $origFin = $flow->perform($this->manual, random_bytes(32), [
+                'action' => 'case', 'reference' => $ref, 'version' => $origOrder->version, 'revision' => $origOrder->revision,
+                'finance' => $origFin, 'verified' => true, 'step' => 'approve', 'case_no' => $origCaseNo,
+                'payload' => ['agreed' => true, 'fee' => 8000, 'sku' => $repSku, 'quantity' => 1, 'price' => 100000],
+            ])['finance'];
+            $origFin = $flow->perform($this->manual, random_bytes(32), [
+                'action' => 'case', 'reference' => $ref, 'version' => $origOrder->version, 'revision' => $origOrder->revision,
+                'finance' => $origFin, 'verified' => true, 'step' => 'inspect', 'case_no' => $origCaseNo,
+                'payload' => ['received' => true, 'approved' => true, 'items' => [['line' => $origLineId, 'sellable' => 1, 'damaged' => 0, 'lost' => 0]]],
+            ])['finance'];
+            $origFin = $flow->perform($this->manual, random_bytes(32), [
+                'action' => 'case', 'reference' => $ref, 'version' => $origOrder->version, 'revision' => $origOrder->revision,
+                'finance' => $origFin, 'verified' => true, 'step' => 'pack', 'case_no' => $origCaseNo, 'payload' => [],
+            ])['finance'];
+            $origShipRes = $flow->perform($this->manual, random_bytes(32), [
+                'action' => 'case', 'reference' => $ref, 'version' => $origOrder->version, 'revision' => $origOrder->revision,
+                'finance' => $origFin, 'verified' => true, 'step' => 'dispatch', 'case_no' => $origCaseNo,
+                'payload' => ['tracking' => 'UPGRADE-REP', 'handed_over' => true, 'cod' => 0],
+            ]);
+            $origShipEntry = $origShipRes['entry'];
+            $origFin = $origShipRes['finance'];
+            $origOutRes = $flow->perform($this->manual, random_bytes(32), [
+                'action' => 'case', 'reference' => $ref, 'version' => $origOrder->version, 'revision' => $origOrder->revision,
+                'finance' => $origFin, 'verified' => true, 'step' => 'outcome', 'case_no' => $origCaseNo,
+                'payload' => ['day' => $today, 'fee' => 8000, 'lines' => [['line' => $origShipEntry, 'accepted' => 1, 'returning' => 0, 'missing' => 0]]],
+            ]);
+            $origFin = $origOutRes['finance'];
+            $origFin = $flow->perform($this->manual, random_bytes(32), [
+                'action' => 'case', 'reference' => $ref, 'version' => $origOrder->version, 'revision' => $origOrder->revision,
+                'finance' => $origFin, 'verified' => true, 'step' => 'collection', 'case_no' => $origCaseNo,
+                'payload' => ['amount' => 0],
+            ])['finance'];
+            $origSummaryBefore022 = Ledger::read($origOrder)->summary();
+            $before022 = [
+                $rows(),
+                DB::table('parcel_reports')->orderBy('order_id')->orderBy('entry')->get()->all(),
+                DB::table('case_tasks')->orderBy('order_id')->orderBy('entry')->orderBy('case_no')->get()->all(),
+                $history(),
+            ];
+
+            // Upgrade populated v1/v2/v3/v4/v5 + pre-022 after-sales database from 021 -> 022.
+            $replacement->up();
+            $replacement->down();
+            $replacement->up();
+            $replacement->up();
+            self::assertEquals($before022, [
+                $rows(),
+                DB::table('parcel_reports')->orderBy('order_id')->orderBy('entry')->get()->all(),
+                DB::table('case_tasks')->orderBy('order_id')->orderBy('entry')->orderBy('case_no')->get()->all(),
+                $history(),
+            ]);
+            self::assertSame($origSummaryBefore022, Ledger::read($origOrder)->summary());
+            self::assertSame($v2SummaryBefore, Ledger::read($v2Order)->summary());
+            self::assertSame($v3SummaryBefore, Ledger::read($v3Order)->summary());
+            self::assertSame(107000, Ledger::read($v4Order)->summary()['total']);
+            self::assertSame($histMultiSummaryBefore['total'] + 60000, Ledger::read(DB::table('orders')->where('reference', $histMultiRef)->sole())->summary()['total']);
+
+            // Partial DDL / altered schema & trigger refusals on migration 022.
+            DB::statement('ALTER TABLE case_origins MODIFY origin_seal CHAR(65) NOT NULL');
+            try {
+                $replacement->up();
+                self::fail('Altered case_origins accepted');
+            } catch (RuntimeException $e) {
+                self::assertStringContainsString('case_origins', $e->getMessage());
+            }
+            DB::statement('ALTER TABLE case_origins MODIFY origin_seal CHAR(64) NOT NULL');
+            DB::statement('DROP TRIGGER origin_DELETE');
+            DB::unprepared('CREATE TRIGGER origin_DELETE BEFORE DELETE ON case_origins FOR EACH ROW SET @dummy=1');
+            try {
+                $replacement->up();
+                self::fail('Altered origin_DELETE accepted');
+            } catch (RuntimeException $e) {
+                self::assertStringContainsString('case_origins trigger', $e->getMessage());
+            }
+            DB::statement('DROP TRIGGER origin_DELETE');
+            DB::statement('DROP TRIGGER case_origin_guard');
+            DB::unprepared('CREATE TRIGGER case_origin_guard BEFORE INSERT ON financial_events FOR EACH ROW SET @dummy=1');
+            try {
+                $replacement->up();
+                self::fail('Altered case_origin_guard accepted');
+            } catch (RuntimeException $e) {
+                self::assertStringContainsString('case_origin_guard', $e->getMessage());
+            }
+            DB::statement('DROP TRIGGER case_origin_guard');
+            $replacement->up();
 
             Offers::setCompatibility($this->manual, random_bytes(32), []);
             Offers::changeAdvanced($this->manual, random_bytes(32), ['action' => 'end'] + $delivLive);

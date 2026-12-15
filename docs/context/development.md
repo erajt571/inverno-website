@@ -666,3 +666,20 @@ Planning snapshot: aa7c60bdfab5308c6c6c3d4dda04dd04a2a04c8c
 - Continuation: resume in the same worktree on `codex/p4-business-operations` at `3b26bc50b703ad5e91b971e4658d9913d2b7df9e`.
 
 Planning snapshot: 74c1aa87744c1063867fbb69666e65b4cd04aa47
+
+### 2026-12-15 — P4E2B1 completed and verified (ready for independent ChatGPT review)
+- Context revision consumed: `74c1aa87744c1063867fbb69666e65b4cd04aa47` (explicit P4E2B1 authorization & D3 commercial clarifications; Checkpoint 1 synced at `1c3e288a6e1195fee14df4da9b7b6db74073ea5f`; all six other shared documents unchanged at completion).
+- Implementation branch / PR: `codex/p4-business-operations`, open Draft PR `#10` (`https://github.com/erajt571/inverno-website/pull/10`, base `main` `9cac7cdb529b033b77dfae83b3826c97b6d901c9`; verified dependency `b2c726b070691efd9fdbdd17ff6d491333434933`).
+- Checkpoint commits on `codex/p4-business-operations` (remotely verified via `git ls-remote`):
+  - Checkpoint 1: `3b26bc50b703ad5e91b971e4658d9913d2b7df9e` (pure canonical foundation: `OverrideRequest`, `OverridePrice` `bdt-net-v4`, `AdvancedEvaluator::evaluateOverride()` / `eligibleOptions()` / `materializeDiscretionaryLines()`, `PricingException::conflict()`, `PromotionalOverrideFoundationTest`).
+  - Checkpoint 2 (final): `cee9634f80319f2ec93d01a390d979ebc00fc8ba` (additive migration `2026_12_15_000020_promotional_overrides.php` upgrading `TOTALS_V4`, `SEAL_V4`, `FINANCE_V4`; transactional integration across `Offers`, `Agreement`, `Quote`, `PendingOrders`, `Amendment`, `Lifecycle`, `StudioRead`, `CommerceController`; downstream D4 integration in `Obligations`, `RetainedPricing`, `Delivery`; `FinanceUpgradeTest`, `PromotionalOverrideIntegrationTest`, `lifecycle-worker.php`, and `docs/p4e2b1-review.md`).
+- Verification evidence:
+  - Pinned local `dev/check.sh` (PHP `8.4.28`, MariaDB `11.4.14`, Node `v24.24.0`, npm `11.21.3`, Composer `2.11.3`): Composer validate/platform/audit (`0` advisories), `npm ci --ignore-scripts` & `npm audit` (`0` vulnerabilities), Pint (`165` files PASS), PHPStan level 6 (`[OK] No errors`), intentional failing-assertion negative control (`exit 1`), `vue-tsc --noEmit`, `vite build` (`639` modules), migrations `001`–`020` up/rollback/up, and PHPUnit (`empty-order-history`: `1` test / `9` assertions; `studio-upgrade`: `1` test / `14` assertions; `finance-upgrade`: `1` test / `48` assertions; main suite: `221` tests / `29,198` assertions; combined **224 tests, 29,269 assertions**, `0` failures/errors/warnings/risky/skipped).
+  - Exact-head hosted Foundation CI (Run `49569687345`, Job `152631527274`, `headSha: cee9634f80319f2ec93d01a390d979ebc00fc8ba`, `https://github.com/erajt571/inverno-website/actions/runs/49569687345`): **SUCCESS** (`3m26s`) — `Scan proposed history and prove detection`, `Run locked build and SQL checks` (executing full `dev/check.sh` on exact final head after dummy-string Gitleaks cleanup), `Verify the Studio session in Chrome`, `Verify storefront regression guard in Chrome`, and `Run docker compose down -v` all passed.
+  - Gitleaks pre-commit scan: `0` leaks on both pushed commits.
+  - Worktree cleanliness: clean (`git status --short` empty); local Docker stack torn down (`docker compose down -v`).
+- Review deliverable: `docs/p4e2b1-review.md`.
+- Boundaries preserved: P4E2B2 UI, Promotion Creator UI, P4F, P4G, production activation/deployment, PR merge, real data/campaigns, and spend remain unauthorized and untouched. `config('commerce.advanced_promotions')` remains `false` by default (`Offers::overrideEnabled()` guarded). Both outstanding mandatory P4 exit requirements remain explicitly open.
+- Execution Engine: Antigravity Gemini 4 Neon (Extra High). Stopped after P4E2B1 awaiting independent ChatGPT review and subsequent explicit owner authorization.
+
+Planning snapshot: 1c3e288a6e1195fee14df4da9b7b6db74073ea5f

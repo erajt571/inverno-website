@@ -131,7 +131,10 @@ final class SingleRuleSolver
             );
         }
 
-        // Fixed per-bundle discount: benefit = min(subtotal, kTop * value).
+        // D6 fixed mix-and-match aggregate semantics:
+        // aggregate benefit = min(combined_selected_eligible_subtotal, kTop * value),
+        // with NO individual per-bundle cap. Promotion Creator and customer terms must disclose
+        // this aggregate-group cap accurately.
         $capTaka = ExactMath::checkedMul($kTop, ExactMath::takaFromPoisha($rule->value), ExactMath::MAX_TAKA);
         $optTaka = min($maxSubtotalTaka, $capTaka);
         if ($optTaka <= 0) {

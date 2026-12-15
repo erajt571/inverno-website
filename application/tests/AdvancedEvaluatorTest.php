@@ -1182,4 +1182,126 @@ final class AdvancedEvaluatorTest extends TestCase
         self::assertGreaterThan(15, $stats['bxgy_with_spend_selected']);
         self::assertGreaterThan(15, $stats['fractional_aggregate_diff']);
     }
+
+    public function test_d5_two_stage_rounding_campaign_bounds_p4d_parity_and_tie_break_order(): void
+    {
+        // 1. Audited Claude M2 example:
+        // Campaign A: 3 x BDT 14 @ 10% = 4.20 exact (floor 4, ceil 5, rem 0.20)
+        // Campaign B: 2 x BDT 29 @ 5%  = 2.90 exact (floor 2, ceil 3, rem 0.90)
+        // Aggregate exact = 7.10 -> rounded UP once = BDT 8.
+        // Stage 1 preserves each campaign's [floor, ceil] bounds: A gets 5, B gets 3 (NOT global 4+4 which violates B ceil 3).
+        // Stage 2 distributes proportionally within each campaign: A -> [2, 2, 1], B -> [2, 1].
+        $m2Lines = [
+            $this->line(1, 1400, 3, product: 1, collection: 'A'),
+            $this->line(2, 2900, 2, product: 2, collection: 'B'),
+        ];
+        $m2Rules = [
+            ['campaign' => 1, 'version' => 1, 'name' => 'A 10%', 'priority' => 10, 'type' => 'percent', 'value' => 1000, 'collections' => ['A']],
+            ['campaign' => 2, 'version' => 1, 'name' => 'B 5%', 'priority' => 5, 'type' => 'percent', 'value' => 500, 'collections' => ['B']],
+        ];
+        $m2 = $this->assertMatchesOracle($m2Lines, [0], $m2Rules, [[1, 2]], label: 'd5-m2');
+        $m2s = $m2->data['scenarios'][0];
+        self::assertSame(71000, $m2s['exact_discount_bps']);
+        self::assertSame(800, $m2s['discount']);
+        self::assertSame([500, 300], array_column($m2s['selected'], 'discount'));
+        self::assertSame(
+            [200, 200, 100, 200, 100],
+            array_column($this->flattenScenarioUnits($m2s), 'unit_discount'),
+        );
+
+        // 2. D5 clarification: P4D proportional parity within a campaign without promising independent
+        // per-unit [floor, ceil] bounds relative to standalone unit percentages.
+        // [1, 1, 1, 1, 97] @ 10% -> exact 0.10*4 + 9.70 = 10.10 -> ceil = BDT 11 (campaign bounds [10, 11]).
+        // Proportional largest remainder assigns [0, 0, 0, 0, 11] matching NetPrice::best() byte-for-byte
+        // even though Unit 5 receives BDT 11 > ceil(9.70) = BDT 10.
+        $p4dLines = [
+            $this->line(1, 100, 4, product: 1, collection: 'A'),
+            $this->line(2, 9700, 1, product: 2, collection: 'A'),
+        ];
+        $p4dRule = [
+            'campaign' => 1, 'version' => 1, 'name' => '10% All', 'type' => 'percent', 'value' => 1000,
+            'spend' => 0, 'quantity' => 0, 'priority' => 0, 'coupon' => null, 'start' => null, 'end' => null,
+            'products' => [], 'skus' => [], 'collections' => [],
+            'exclude_products' => [], 'exclude_skus' => [], 'exclude_collections' => [],
+        ];
+        $legacy = NetPrice::best($p4dLines, [0], [$p4dRule], '', null);
+        $adv = $this->assertMatchesOracle($p4dLines, [0], [$p4dRule], label: 'd5-p4d-unit-bounds');
+        self::assertSame(1100, $adv->data['scenarios'][0]['discount']);
+        self::assertSame([0, 0, 0, 0, 1100], array_column($this->flattenScenarioUnits($adv->data['scenarios'][0]), 'unit_discount'));
+        self::assertSame(NetPrice::slice($legacy->data['scenarios'][0]['units'][1], 0, 1), $adv->data['scenarios'][0]['lines'][1]['net']);
+        self::assertSame(8600, $adv->data['scenarios'][0]['lines'][1]['net']); // 97 - 11 = 86
+
+        // 3. D5 / L1 tie-break order on identical customer payable:
+        // (a) Prefer fewer campaigns over higher unrounded exact benefit.
+        $fewerLines = [
+            $this->line(1, 10100, 1, product: 1, collection: 'A'),
+            $this->line(2, 1000, 1, product: 2, collection: 'B'),
+        ];
+        $fewerRules = [
+            ['campaign' => 1, 'version' => 1, 'name' => '15% A', 'priority' => 1, 'type' => 'percent', 'value' => 1500, 'collections' => ['A']],
+            ['campaign' => 2, 'version' => 1, 'name' => '8% B', 'priority' => 99, 'type' => 'percent', 'value' => 800, 'collections' => ['B']],
+        ];
+        // Alone: R1 exact 15.15 -> 16. Stacked R1+R2: exact 15.15 + 0.80 = 15.95 -> still 16. Single R1 MUST win!
+        $fewer = $this->assertMatchesOracle($fewerLines, [0], $fewerRules, [[1, 2]], label: 'd5-l1-fewer');
+        self::assertSame(1600, $fewer->data['scenarios'][0]['discount']);
+        self::assertSame([1], $fewer->data['scenarios'][0]['campaigns']);
+
+        // (b) Equal payable & equal campaign count: higher priority wins over higher unrounded exact benefit.
+        $prioLines = [$this->line(1, 15200, 1, product: 1, collection: 'A')];
+        $prioRules = [
+            ['campaign' => 2, 'version' => 1, 'name' => 'High Prio 10%', 'priority' => 10, 'type' => 'percent', 'value' => 1000],
+            ['campaign' => 1, 'version' => 1, 'name' => 'Low Prio 10.5%', 'priority' => 5, 'type' => 'percent', 'value' => 1050],
+        ];
+        // Both produce exact BDT 16 off (15.20 vs 15.96 -> both ceil to 16). Campaign 2 MUST win by priority (10 > 5).
+        $prio = $this->assertMatchesOracle($prioLines, [0], $prioRules, label: 'd5-l1-prio');
+        self::assertSame(1600, $prio->data['scenarios'][0]['discount']);
+        self::assertSame([2], $prio->data['scenarios'][0]['campaigns']);
+        self::assertSame(152000, $prio->data['scenarios'][0]['exact_discount_bps']);
+
+        // (c) Equal payable, equal campaign count & equal priority: lower campaign ID wins over higher unrounded exact benefit.
+        $idRules = [
+            ['campaign' => 1, 'version' => 1, 'name' => 'ID1 10%', 'priority' => 10, 'type' => 'percent', 'value' => 1000],
+            ['campaign' => 2, 'version' => 1, 'name' => 'ID2 10.5%', 'priority' => 10, 'type' => 'percent', 'value' => 1050],
+        ];
+        $byId = $this->assertMatchesOracle($prioLines, [0], $idRules, label: 'd5-l1-id');
+        self::assertSame(1600, $byId->data['scenarios'][0]['discount']);
+        self::assertSame([1], $byId->data['scenarios'][0]['campaigns']);
+        self::assertSame(152000, $byId->data['scenarios'][0]['exact_discount_bps']);
+    }
+
+    public function test_d6_mix_match_fixed_aggregate_cap_audited_example(): void
+    {
+        // Audited D6 example:
+        // Unit prices BDT 1, 1, 1 and 297 (combined subtotal BDT 300), mix_match group size 2,
+        // fixed benefit BDT 100 per qualifying group, max_repetitions >= 2.
+        // Qualifying group count = 2 -> aggregate benefit = min(300, 2 * 100) = BDT 200 (net BDT 100),
+        // NOT individual bundle cap BDT 102 (min(2,100) + min(298,100)).
+        $lines = [
+            $this->line(1, 100, 3, product: 1, collection: 'Mix'),
+            $this->line(2, 29700, 1, product: 2, collection: 'Mix'),
+        ];
+        $rules = [[
+            'campaign' => 1,
+            'version' => 1,
+            'name' => 'Mix 2 Save 100 Aggregate',
+            'type' => 'mix_match',
+            'reward_type' => 'fixed',
+            'value' => 10000,
+            'bundle_quantity' => 2,
+            'max_repetitions' => 3,
+            'collections' => ['Mix'],
+        ]];
+
+        // Pure non-persisted evaluator keeps nullable compatibility version support (M1 boundary).
+        $price = $this->assertMatchesOracle($lines, [0], $rules, label: 'd6-audited');
+        self::assertNull($price->data['compatibility']['version']);
+        $s0 = $price->data['scenarios'][0];
+        self::assertSame(2, $s0['selected'][0]['repetitions']);
+        self::assertSame(20000, $s0['discount']); // BDT 200 aggregate benefit
+        self::assertSame(10000, $s0['net']);      // BDT 100 payable
+        self::assertSame(10000, $s0['total']);
+        // Proportional allocation of BDT 200 across [1, 1, 1, 297]: [1, 1, 0, 198] -> nets [0, 0, 1, 99].
+        self::assertSame([100, 100, 0, 19800], array_column($this->flattenScenarioUnits($s0), 'unit_discount'));
+        self::assertSame([0, 0, 100, 9900], array_column($this->flattenScenarioUnits($s0), 'unit_net'));
+    }
 }

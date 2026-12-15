@@ -10,9 +10,12 @@ use App\Orders\Lifecycle;
 use App\Orders\Requote;
 use App\Orders\StudioRead;
 use App\Orders\Zone;
+use App\Pricing\Advanced\AdvancedEvaluator;
 use App\Pricing\Advanced\AdvancedPrice;
+use App\Pricing\Advanced\Compatibility;
 use App\Pricing\Agreement;
 use App\Pricing\Offers;
+use App\Pricing\RetainedPricing;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
@@ -602,5 +605,255 @@ final class AdvancedPersistenceTest extends OrderTestCase
         // Server persists and canonically replays exact 64-bit exact_discount_bps without precision loss.
         $bigRef = $this->orders->createConfirmed($this->manual, random_bytes(32), $this->body($bigQuote, ['items' => $bigItems2]), Zone::Inside)->reference;
         self::assertSame($bigQuote->terms['total_max'], Ledger::read($this->order($bigRef))->summary()['total']);
+    }
+
+    public function test_m1_coherent_null_compatibility_substitution_and_stale_initial_snapshot_rejected_in_sql_and_php(): void
+    {
+        $sku = $this->piece(120000, 10);
+        $items = [['sku' => $sku, 'quantity' => 3]];
+
+        // Snapshot V1 (after publishing c1 + c2, pairs = []).
+        $c1 = $this->publishAdvanced([
+            'name' => 'M1 BxGy 50%',
+            'type' => 'bxgy',
+            'reward_type' => 'percent',
+            'value' => 5000,
+            'buy_quantity' => 1,
+            'get_quantity' => 1,
+            'max_repetitions' => 1,
+            'qualifier' => ['skus' => [$sku]],
+            'reward' => ['skus' => [$sku]],
+        ], $items);
+        $c2 = $this->publishAdvanced([
+            'name' => 'M1 Free Delivery',
+            'type' => 'delivery',
+            'value' => 8000,
+            'skus' => [$sku],
+        ], $items);
+        $staleCompatVersion = (int) Offers::currentCompatibility()->version;
+
+        // Snapshot V2 (authorizes [c1, c2] compatible stack).
+        $currentCompat = Offers::setCompatibility($this->manual, random_bytes(32), [[$c1['campaign'], $c2['campaign']]]);
+        self::assertGreaterThan($staleCompatVersion, $currentCompat['version']);
+
+        // Legitimate live quote uses snapshot V2 and stacks c1 + c2 -> net 3,000, fee 0, total 3,000.
+        $quote = $this->orders->quote($this->manual, $items, Zone::Inside);
+        self::assertSame(300000, $quote->terms['total_max']);
+        self::assertSame(0, $quote->terms['fee_max']);
+        self::assertSame($currentCompat['version'], $quote->price->data['compatibility']['version']);
+
+        // Construct a 100% coherent, structurally valid alternative single-offer bdt-net-v3 document
+        // with compatibility.version = null and pairs = [] (c1 only -> net 3,000, fee 80, total 3,080).
+        $scoped = Agreement::scope($quote->lines);
+        [$applicableDefs] = Agreement::advancedRulesAndCompatibility($quote->price->data);
+        $coherentNullPrice = AdvancedEvaluator::evaluate(
+            $scoped,
+            [8000],
+            $applicableDefs,
+            Compatibility::none($applicableDefs),
+            '',
+            null,
+            [$c1['campaign'] => true, $c2['campaign'] => true],
+            null,
+        );
+        self::assertNull($coherentNullPrice->data['compatibility']['version']);
+        self::assertSame([], $coherentNullPrice->data['compatibility']['pairs']);
+        self::assertSame(308000, $coherentNullPrice->totals()['total_max']);
+        self::assertSame(8000, $coherentNullPrice->totals()['fee_max']);
+
+        // Also construct a coherent alternative document anchored to STALE snapshot V1 (pairs = []) for revision 1.
+        $coherentStalePrice = AdvancedEvaluator::evaluate(
+            $scoped,
+            [8000],
+            $applicableDefs,
+            Compatibility::none($applicableDefs),
+            '',
+            null,
+            [$c1['campaign'] => true, $c2['campaign'] => true],
+            $staleCompatVersion,
+        );
+        self::assertSame($staleCompatVersion, $coherentStalePrice->data['compatibility']['version']);
+        self::assertSame(308000, $coherentStalePrice->totals()['total_max']);
+
+        // Also construct a document anchored to V2 but suppressing pairs to [] with coherent single-offer totals.
+        $suppressedData = $coherentNullPrice->data;
+        $suppressedData['compatibility']['version'] = $currentCompat['version'];
+        $suppressedJson = json_encode($suppressedData, JSON_THROW_ON_ERROR);
+
+        $body = $this->body($quote, ['items' => $items]);
+        $beforeOrders = DB::table('orders')->count();
+
+        // 1. Actual MariaDB net_seal trigger MUST reject all three coherent substitutions on revision 1!
+        foreach ([
+            ['label' => 'null-compat-version', 'json' => $coherentNullPrice->encode(), 'fee' => 8000, 'total' => 308000, 'msg' => 'Missing offer compatibility anchor'],
+            ['label' => 'stale-initial-compat', 'json' => $coherentStalePrice->encode(), 'fee' => 8000, 'total' => 308000, 'msg' => 'Stale initial compatibility snapshot'],
+            ['label' => 'suppressed-pairs-sql', 'json' => $suppressedJson, 'fee' => 8000, 'total' => 308000, 'msg' => 'Incomplete compatibility pairs'],
+        ] as $attack) {
+            $escaped = str_replace("'", "''", $attack['json']);
+            DB::unprepared(
+                "CREATE TRIGGER tamper_m1 BEFORE INSERT ON order_revisions FOR EACH ROW BEGIN
+                    SET NEW.pricing = '$escaped';
+                    SET NEW.fee_min = {$attack['fee']};
+                    SET NEW.fee_max = {$attack['fee']};
+                    SET NEW.total_min = {$attack['total']};
+                    SET NEW.total_max = {$attack['total']};
+                END"
+            );
+            try {
+                $this->orders->createConfirmed($this->manual, random_bytes(32), $body, Zone::Inside);
+                self::fail('MariaDB net_seal accepted coherent M1 attack: '.$attack['label']);
+            } catch (QueryException $e) {
+                self::assertSame('45000', $e->errorInfo[0]);
+                self::assertStringContainsString($attack['msg'], $e->getMessage());
+            } finally {
+                DB::statement('DROP TRIGGER tamper_m1');
+            }
+            self::assertSame($beforeOrders, DB::table('orders')->count());
+            self::assertSame(0, Inventory::balances([$sku])[$sku]->reserved);
+        }
+
+        // 2. Persist a valid order, then verify PHP Agreement::replay() rejects the exact same coherent
+        // null-compatibility-version document even if totals and allocations are fully regenerated and valid.
+        $ref = $this->orders->createConfirmed($this->manual, random_bytes(32), $body, Zone::Inside)->reference;
+        $order = $this->order($ref);
+        $rev = DB::table('order_revisions')->where('order_id', $order->id)->where('revision', 1)->sole();
+        $orderLines = DB::table('order_lines')->where('revision_id', $rev->id)->orderBy('id')->get()->map(fn ($l) => (array) $l)->values()->all();
+
+        $fakeNullRev = clone $rev;
+        $fakeNullRev->pricing = $coherentNullPrice->encode();
+        $fakeNullRev->fee_min = 8000;
+        $fakeNullRev->fee_max = 8000;
+        $fakeNullRev->total_min = 308000;
+        $fakeNullRev->total_max = 308000;
+        $this->denied(409, fn () => Agreement::replay($fakeNullRev, $orderLines));
+
+        // 3. Verify legitimate historical amendments (revision > 1) retaining an earlier compatibility snapshot
+        // still pass BOTH MariaDB net_seal and PHP replay after compatibility advances!
+        $skuC = $this->piece(50000, 10);
+        $c3 = $this->publishAdvanced(['name' => 'M1 Live Offer C', 'type' => 'percent', 'value' => 2000, 'skus' => [$skuC]], [['sku' => $skuC, 'quantity' => 1]]);
+        $newerCompatVersion = (int) Offers::currentCompatibility()->version;
+        self::assertGreaterThan($currentCompat['version'], $newerCompatVersion);
+
+        $flow = new Lifecycle;
+        $editCmd = $this->command($ref, 'edit', ['items' => [['sku' => $sku, 'quantity' => 3], ['sku' => $skuC, 'quantity' => 1]]]);
+        $proposal = $flow->preview($this->manual, $editCmd)['proposal'];
+
+        // L2 presentation contract: unrelated addition preserves existing agreed winners (c1 + c2)
+        // while pricing the added SKU C at gross unless explicit reprice=true is agreed!
+        self::assertSame(350000, $proposal['terms']['total_max']); // 3,000 + 500 gross (NOT 400 discounted!)
+        self::assertSame([
+            'mode' => 'preserved_winners',
+            'explicit_reprice_available' => true,
+            'preserved_campaigns' => [$c1['campaign'], $c2['campaign']],
+            'unpriced_added_skus' => [$skuC],
+        ], $proposal['pricing_basis']);
+
+        // Commit amendment retaining earlier snapshot $currentCompat['version'] (older than $newerCompatVersion!).
+        $flow->perform($this->manual, random_bytes(32), $editCmd + ['agreed' => true, 'fingerprint' => $proposal['fingerprint']]);
+        $rev2 = DB::table('order_revisions')->where('order_id', $order->id)->where('revision', 2)->sole();
+        self::assertSame($currentCompat['version'], json_decode($rev2->pricing, true, flags: JSON_THROW_ON_ERROR)['compatibility']['version']);
+        self::assertSame(350000, Ledger::read($this->order($ref))->summary()['total']);
+
+        // Explicit reprice=true on an addition evaluates live rules (including c3 on SKU C) with renewed customer agreement.
+        Offers::setCompatibility($this->manual, random_bytes(32), [
+            [$c1['campaign'], $c2['campaign']],
+            [$c1['campaign'], $c3['campaign']],
+            [$c2['campaign'], $c3['campaign']],
+        ]);
+        $repriceCmd = $this->command($ref, 'edit', ['items' => [['sku' => $sku, 'quantity' => 3], ['sku' => $skuC, 'quantity' => 2]], 'reprice' => true]);
+        $repriceProposal = $flow->preview($this->manual, $repriceCmd)['proposal'];
+        self::assertSame(380000, $repriceProposal['terms']['total_max']); // 3,000 + 800 (20% off 2 x 500)
+        self::assertSame('live_reprice', $repriceProposal['pricing_basis']['mode']);
+        self::assertFalse($repriceProposal['pricing_basis']['explicit_reprice_available']);
+        $flow->perform($this->manual, random_bytes(32), $repriceCmd + ['agreed' => true, 'fingerprint' => $repriceProposal['fingerprint']]);
+        self::assertSame(380000, Ledger::read($this->order($ref))->summary()['total']);
+    }
+
+    public function test_d4_retained_pricing_canonical_foundation_and_bounded_capping(): void
+    {
+        // 1. 5 x BDT 1,200 with BOGO 80% max 2 reps -> original 4,080; retain 2 -> 1,440 (not 2,400); retain 1 -> 1,200; retain 0 -> 0.
+        $sku = $this->piece(120000, 10);
+        $items5 = [['sku' => $sku, 'quantity' => 5]];
+        $bogo = $this->publishAdvanced([
+            'name' => 'D4 Foundation BOGO 80%',
+            'type' => 'bxgy',
+            'reward_type' => 'percent',
+            'value' => 8000,
+            'buy_quantity' => 1,
+            'get_quantity' => 1,
+            'max_repetitions' => 2,
+            'qualifier' => ['skus' => [$sku]],
+            'reward' => ['skus' => [$sku]],
+        ], $items5);
+
+        $q = $this->orders->quote($this->manual, $items5, Zone::Inside);
+        $ref = $this->orders->createConfirmed($this->manual, random_bytes(32), $this->body($q, ['items' => $items5]), Zone::Inside)->reference;
+        $order = $this->order($ref);
+        $rev = DB::table('order_revisions')->where('order_id', $order->id)->sole();
+        $lines = DB::table('order_lines')->where('revision_id', $rev->id)->orderBy('id')->get()->keyBy('id')->all();
+        $lineId = array_key_first($lines);
+
+        // Mutate live catalogue price and end the promotion: RetainedPricing must strictly use immutable sealed facts.
+        $prod = DB::table('skus')->where('id', $sku)->value('product_id');
+        $this->publish((int) $prod, 250000);
+        Offers::changeAdvanced($this->manual, random_bytes(32), ['action' => 'end'] + $bogo);
+
+        $rp = RetainedPricing::fromRevision($rev, $lines);
+        self::assertNotNull($rp);
+        self::assertSame(408000, $rp->originalMerchandise());
+
+        $full = $rp->evaluate([$lineId => 5], 408000);
+        self::assertSame(408000, $full['retained_merchandise']);
+        self::assertFalse($full['would_increase_liability']);
+
+        $keep2 = $rp->evaluate([$lineId => 2], 408000);
+        self::assertSame(144000, $keep2['raw_retained_merchandise']);
+        self::assertSame(144000, $keep2['retained_merchandise']);
+        self::assertSame([120000, 24000], $keep2['line_unit_nets'][$lineId]);
+
+        $keep1 = $rp->evaluate([$lineId => 1], 144000);
+        self::assertSame(120000, $keep1['retained_merchandise']);
+        self::assertSame([120000], $keep1['line_unit_nets'][$lineId]);
+
+        $keep0 = $rp->evaluate([$lineId => 0], 120000);
+        self::assertSame(0, $keep0['retained_merchandise']);
+        self::assertSame([], $keep0['line_unit_nets'][$lineId]);
+
+        // 2. Bounded capping when threshold loss would increase retained liability above current agreed amount:
+        // SKU A (1,900) + SKU B (100), Spend 2,000 get 500 fixed off -> original merchandise = 1,500.
+        // Retaining only SKU A has raw price 1,900 > 1,500 -> bounded to 1,500 with 400 increase suppressed!
+        $skuA = $this->piece(190000, 5);
+        $skuB = $this->piece(10000, 5);
+        $itemsAB = [['sku' => $skuA, 'quantity' => 1], ['sku' => $skuB, 'quantity' => 1]];
+        $this->publishAdvanced([
+            'name' => 'Spend 2000 Save 500',
+            'type' => 'mix_match',
+            'reward_type' => 'fixed',
+            'value' => 50000,
+            'bundle_quantity' => 2,
+            'max_repetitions' => 1,
+            'spend' => 200000,
+            'skus' => [$skuA, $skuB],
+        ], $itemsAB);
+
+        $qAB = $this->orders->quote($this->manual, $itemsAB, Zone::Inside);
+        self::assertSame(150000, $qAB->price->data['scenarios'][0]['net']);
+        $refAB = $this->orders->createConfirmed($this->manual, random_bytes(32), $this->body($qAB, ['items' => $itemsAB]), Zone::Inside)->reference;
+        $orderAB = $this->order($refAB);
+        $revAB = DB::table('order_revisions')->where('order_id', $orderAB->id)->sole();
+        $linesAB = DB::table('order_lines')->where('revision_id', $revAB->id)->orderBy('id')->get()->keyBy('id')->all();
+        $lineA = collect($linesAB)->firstWhere('sku_id', $skuA)->id;
+        $lineB = collect($linesAB)->firstWhere('sku_id', $skuB)->id;
+
+        $rpAB = RetainedPricing::fromRevision($revAB, $linesAB);
+        self::assertNotNull($rpAB);
+        $bounded = $rpAB->evaluate([$lineA => 1, $lineB => 0], 150000);
+        self::assertSame(190000, $bounded['raw_retained_merchandise']);
+        self::assertSame(150000, $bounded['retained_merchandise']);
+        self::assertTrue($bounded['would_increase_liability']);
+        self::assertSame(40000, $bounded['liability_increase_suppressed']);
+        self::assertSame(150000, $bounded['line_nets'][$lineA]);
+        self::assertSame(0, $bounded['line_nets'][$lineB]);
+        self::assertSame([150000], $bounded['line_unit_nets'][$lineA]);
     }
 }

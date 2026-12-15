@@ -139,13 +139,13 @@ final class Agreement
     }
 
     /**
-     * Load immutable published RuleDefinitions and verify canonical compatibility snapshot binding
-     * for a persisted bdt-net-v3 pricing document.
+     * Load immutable published RuleDefinitions and verify canonical non-null compatibility snapshot
+     * binding (M1) for a persisted bdt-net-v3 pricing document.
      *
      * @param  array<string,mixed>  $data
-     * @return array{list<RuleDefinition>, Compatibility, ?int, array<int,int>}
+     * @return array{list<RuleDefinition>, Compatibility, int, array<int,int>}
      */
-    private static function advancedRulesAndCompatibility(array $data): array
+    public static function advancedRulesAndCompatibility(array $data): array
     {
         $applicable = $data['applicable'] ?? null;
         $compatData = $data['compatibility'] ?? null;
@@ -173,31 +173,27 @@ final class Agreement
         $compatVersion = $compatData['version'];
         $storedPairs = $compatData['pairs'];
         abort_unless(is_array($storedPairs) && array_is_list($storedPairs), 409, 'Check offer compatibility history');
+        // M1: persisted bdt-net-v3 documents must anchor to a non-null authoritative offer_compatibilities snapshot.
+        abort_unless(is_int($compatVersion) && $compatVersion > 0, 409, 'Check offer compatibility history');
 
-        if ($compatVersion === null) {
-            abort_unless($storedPairs === [], 409, 'Check offer compatibility history');
-            $inducedPairs = [];
-        } else {
-            abort_unless(is_int($compatVersion) && $compatVersion > 0, 409, 'Check offer compatibility history');
-            $snap = Offers::compatibilitySnapshot($compatVersion);
-            $snapRules = json_decode($snap->rules, true, flags: JSON_THROW_ON_ERROR);
-            $snapPairs = json_decode($snap->pairs, true, flags: JSON_THROW_ON_ERROR);
-            $snapMap = [];
-            foreach ($snapRules as $entry) {
-                $snapMap[(int) $entry['campaign']] = (int) $entry['version'];
-            }
-            foreach ($applicableMap as $cid => $ver) {
-                abort_unless(($snapMap[$cid] ?? null) === $ver, 409, 'Check offer compatibility binding');
-            }
-            $inducedPairs = [];
-            foreach ($snapPairs as $pair) {
-                if (isset($applicableMap[$pair[0]], $applicableMap[$pair[1]])) {
-                    $inducedPairs[] = [(int) $pair[0], (int) $pair[1]];
-                }
-            }
-            usort($inducedPairs, static fn (array $a, array $b): int => $a <=> $b);
-            abort_unless($inducedPairs === $storedPairs, 409, 'Check offer compatibility pairs');
+        $snap = Offers::compatibilitySnapshot($compatVersion);
+        $snapRules = json_decode($snap->rules, true, flags: JSON_THROW_ON_ERROR);
+        $snapPairs = json_decode($snap->pairs, true, flags: JSON_THROW_ON_ERROR);
+        $snapMap = [];
+        foreach ($snapRules as $entry) {
+            $snapMap[(int) $entry['campaign']] = (int) $entry['version'];
         }
+        foreach ($applicableMap as $cid => $ver) {
+            abort_unless(($snapMap[$cid] ?? null) === $ver, 409, 'Check offer compatibility binding');
+        }
+        $inducedPairs = [];
+        foreach ($snapPairs as $pair) {
+            if (isset($applicableMap[$pair[0]], $applicableMap[$pair[1]])) {
+                $inducedPairs[] = [(int) $pair[0], (int) $pair[1]];
+            }
+        }
+        usort($inducedPairs, static fn (array $a, array $b): int => $a <=> $b);
+        abort_unless($inducedPairs === $storedPairs, 409, 'Check offer compatibility pairs');
 
         try {
             $compat = $inducedPairs === [] ? Compatibility::none($ruleDefs) : Compatibility::fromPairs($inducedPairs, $ruleDefs);
@@ -296,6 +292,30 @@ final class Agreement
      * @param array<string,mixed> $input */
     public static function amend(object $order, object $r, array $old, array $lines, array $fees, array $input): NetPrice|AdvancedPrice
     {
+        return self::amendWithBasis($order, $r, $old, $lines, $fees, $input)['price'];
+    }
+
+    /**
+     * Evaluate a pre-dispatch amendment and return both the authoritative price and an explicit
+     * Studio presentation contract (L2) describing whether existing agreed promotions were preserved
+     * while unrelated additions were priced at gross, or whether live recalculation applied.
+     *
+     * @param  list<array<string,mixed>>  $old
+     * @param  list<array<string,mixed>>  $lines
+     * @param  list<int>  $fees
+     * @param  array<string,mixed>  $input
+     * @return array{
+     *     price: NetPrice|AdvancedPrice,
+     *     basis: array{
+     *         mode: string,
+     *         explicit_reprice_available: bool,
+     *         preserved_campaigns: list<int>,
+     *         unpriced_added_skus: list<int>
+     *     }
+     * }
+     */
+    public static function amendWithBasis(object $order, object $r, array $old, array $lines, array $fees, array $input): array
+    {
         if (($r->pricing_version ?? null) === AdvancedPrice::VERSION) {
             return self::amendAdvanced($order, $r, $old, $lines, $fees, $input);
         }
@@ -314,7 +334,15 @@ final class Agreement
         }
         $keep = ! $changedCoupon && ! $reprice;
         if ($keep && ! $data && $old === $lines && ! array_diff($fees, $oldFees)) {
-            return NetPrice::best($new, $fees, [], '');
+            return [
+                'price' => NetPrice::best($new, $fees, [], ''),
+                'basis' => [
+                    'mode' => 'gross',
+                    'explicit_reprice_available' => false,
+                    'preserved_campaigns' => [],
+                    'unpriced_added_skus' => [],
+                ],
+            ];
         }
         if ($keep && $data) {
             $before = self::scope($old);
@@ -331,18 +359,45 @@ final class Agreement
             }
             if ($keep && ($old === $lines || $rules)) {
                 if ($old === $lines && ! array_diff($fees, $oldFees)) {
-                    return NetPrice::best($new, $fees, $rules, '', $coupon);
+                    return [
+                        'price' => NetPrice::best($new, $fees, $rules, '', $coupon),
+                        'basis' => [
+                            'mode' => 'preserved_sealed',
+                            'explicit_reprice_available' => false,
+                            'preserved_campaigns' => self::selectedCampaigns($r, null),
+                            'unpriced_added_skus' => [],
+                        ],
+                    ];
                 }
                 // Keep both possible winners of a pending estimate when an
                 // unrelated piece changes. Never revive an expired losing rule.
                 $retained = array_values(array_filter($rules, fn ($rule) => in_array($rule['campaign'], $winners, true)));
                 if ($retained) {
-                    return NetPrice::best($new, $fees, $retained, '', $coupon);
+                    $retainedIds = array_values(array_unique(array_map(static fn (array $rule): int => (int) $rule['campaign'], $retained)));
+                    sort($retainedIds, SORT_NUMERIC);
+
+                    return [
+                        'price' => NetPrice::best($new, $fees, $retained, '', $coupon),
+                        'basis' => [
+                            'mode' => 'preserved_winners',
+                            'explicit_reprice_available' => false,
+                            'preserved_campaigns' => $retainedIds,
+                            'unpriced_added_skus' => self::addedSkus($old, $lines),
+                        ],
+                    ];
                 }
             }
         }
 
-        return self::evaluateLive($new, $fees, $held === null ? [] : [(int) $held], $coupon);
+        return [
+            'price' => self::evaluateLive($new, $fees, $held === null ? [] : [(int) $held], $coupon),
+            'basis' => [
+                'mode' => 'live_reprice',
+                'explicit_reprice_available' => false,
+                'preserved_campaigns' => [],
+                'unpriced_added_skus' => [],
+            ],
+        ];
     }
 
     /**
@@ -351,12 +406,26 @@ final class Agreement
      * pricing, and fails closed if promotion relationships prevent a safe partial recalculation
      * without explicit repricing agreement.
      *
+     * L2 presentation contract: adding an unrelated line preserves existing agreed winning promotions
+     * while pricing the newly added line at gross (`mode = 'preserved_winners'`,
+     * `explicit_reprice_available = true`) unless the owner and customer explicitly agree to live
+     * recalculation (`reprice = true` + renewed customer agreement).
+     *
      * @param  list<array<string,mixed>>  $old
      * @param  list<array<string,mixed>>  $lines
      * @param  list<int>  $fees
      * @param  array<string,mixed>  $input
+     * @return array{
+     *     price: NetPrice|AdvancedPrice,
+     *     basis: array{
+     *         mode: string,
+     *         explicit_reprice_available: bool,
+     *         preserved_campaigns: list<int>,
+     *         unpriced_added_skus: list<int>
+     *     }
+     * }
      */
-    private static function amendAdvanced(object $order, object $r, array $old, array $lines, array $fees, array $input): NetPrice|AdvancedPrice
+    private static function amendAdvanced(object $order, object $r, array $old, array $lines, array $fees, array $input): array
     {
         $data = self::data($r);
         $oldFees = array_column($data['scenarios'], 'gross_fee');
@@ -384,16 +453,24 @@ final class Agreement
             if ($sameItemsAndFees) {
                 // Unchanged basket & fee subset (including resolving Zone::Unknown to Inside/Outside):
                 // re-evaluate against the exact immutable sealed rules and compatibility snapshot.
-                return AdvancedEvaluator::evaluate(
-                    $new,
-                    $fees,
-                    $applicableDefs,
-                    $applicableCompat,
-                    '',
-                    $coupon,
-                    array_fill_keys(array_keys($applicableMap), true),
-                    $compatVersion,
-                );
+                return [
+                    'price' => AdvancedEvaluator::evaluate(
+                        $new,
+                        $fees,
+                        $applicableDefs,
+                        $applicableCompat,
+                        '',
+                        $coupon,
+                        array_fill_keys(array_keys($applicableMap), true),
+                        $compatVersion,
+                    ),
+                    'basis' => [
+                        'mode' => 'preserved_sealed',
+                        'explicit_reprice_available' => false,
+                        'preserved_campaigns' => self::selectedCampaigns($r, null),
+                        'unpriced_added_skus' => [],
+                    ],
+                ];
             }
 
             $winnerIds = self::selectedCampaigns($r, null);
@@ -413,7 +490,9 @@ final class Agreement
             if ($winnerIds !== [] && $touchedWinners === []) {
                 // No agreed winning rule was touched by the edit: preserve all agreed winning rules
                 // and their immutable compatibility binding without reviving expired losing rules.
+                // Any unrelated added lines are priced at gross unless explicit reprice=true is agreed.
                 $retainedIds = array_map(static fn (RuleDefinition $d): int => $d->campaign, $untouchedWinners);
+                sort($retainedIds, SORT_NUMERIC);
                 $retainedSet = array_fill_keys($retainedIds, true);
                 $retainedPairs = array_values(array_filter(
                     $data['compatibility']['pairs'],
@@ -422,17 +501,26 @@ final class Agreement
                 $retainedCompat = $retainedPairs === []
                     ? Compatibility::none($untouchedWinners)
                     : Compatibility::fromPairs($retainedPairs, $untouchedWinners);
+                $addedSkus = self::addedSkus($old, $lines);
 
-                return AdvancedEvaluator::evaluate(
-                    $new,
-                    $fees,
-                    $untouchedWinners,
-                    $retainedCompat,
-                    '',
-                    $coupon,
-                    $retainedSet,
-                    $compatVersion,
-                );
+                return [
+                    'price' => AdvancedEvaluator::evaluate(
+                        $new,
+                        $fees,
+                        $untouchedWinners,
+                        $retainedCompat,
+                        '',
+                        $coupon,
+                        $retainedSet,
+                        $compatVersion,
+                    ),
+                    'basis' => [
+                        'mode' => 'preserved_winners',
+                        'explicit_reprice_available' => $addedSkus !== [] || array_diff($fees, $oldFees) !== [],
+                        'preserved_campaigns' => $retainedIds,
+                        'unpriced_added_skus' => $addedSkus,
+                    ],
+                ];
             }
 
             if ($untouchedWinners !== [] && $touchedWinners !== []) {
@@ -440,13 +528,62 @@ final class Agreement
                 // agreed unit allocations and discounts are preserved identically; otherwise fail closed.
                 $candidate = self::evaluateLive($new, $fees, $held, $coupon);
                 if (self::preservesUntouchedWinners($data, $newBasket, $fees, $untouchedWinners, $candidate)) {
-                    return $candidate;
+                    $untouchedIds = array_map(static fn (RuleDefinition $d): int => $d->campaign, $untouchedWinners);
+                    sort($untouchedIds, SORT_NUMERIC);
+
+                    return [
+                        'price' => $candidate,
+                        'basis' => [
+                            'mode' => 'partial_recalculation',
+                            'explicit_reprice_available' => false,
+                            'preserved_campaigns' => $untouchedIds,
+                            'unpriced_added_skus' => [],
+                        ],
+                    ];
                 }
                 abort(409, 'Promotion relationship prevents partial recalculation. Explicit repricing agreement required.');
             }
         }
 
-        return self::evaluateLive($new, $fees, $held, $coupon);
+        return [
+            'price' => self::evaluateLive($new, $fees, $held, $coupon),
+            'basis' => [
+                'mode' => 'live_reprice',
+                'explicit_reprice_available' => false,
+                'preserved_campaigns' => [],
+                'unpriced_added_skus' => [],
+            ],
+        ];
+    }
+
+    /**
+     * Sorted unique SKU IDs whose quantity increased or was newly introduced in the edited basket.
+     *
+     * @param  list<array<string,mixed>>  $old
+     * @param  list<array<string,mixed>>  $new
+     * @return list<int>
+     */
+    private static function addedSkus(array $old, array $new): array
+    {
+        $oldQty = [];
+        foreach ($old as $line) {
+            $sku = (int) $line['sku_id'];
+            $oldQty[$sku] = ($oldQty[$sku] ?? 0) + (int) $line['quantity'];
+        }
+        $newQty = [];
+        foreach ($new as $line) {
+            $sku = (int) $line['sku_id'];
+            $newQty[$sku] = ($newQty[$sku] ?? 0) + (int) $line['quantity'];
+        }
+        $added = [];
+        foreach ($newQty as $sku => $qty) {
+            if ($qty > ($oldQty[$sku] ?? 0)) {
+                $added[] = $sku;
+            }
+        }
+        sort($added, SORT_NUMERIC);
+
+        return $added;
     }
 
     /**

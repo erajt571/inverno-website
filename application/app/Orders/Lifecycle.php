@@ -172,7 +172,13 @@ final class Lifecycle
             $preview = ['reference' => $reference, 'version' => $order->version, 'revision' => $order->revision, 'balance' => $ledger->summary(),
                 'status' => $from, 'price' => $price, 'lines' => $lines, 'total_min' => $revision->total_min, 'total_max' => $revision->total_max];
             if ($proposal) {
-                $preview['proposal'] = ['price' => Agreement::displayPrice($proposal->price, studio: true), 'lines' => $proposal->lines, 'terms' => $proposal->terms, 'fingerprint' => $proposal->fingerprint];
+                $preview['proposal'] = [
+                    'price' => Agreement::displayPrice($proposal->price, studio: true),
+                    'lines' => $proposal->lines,
+                    'terms' => $proposal->terms,
+                    'fingerprint' => $proposal->fingerprint,
+                    'pricing_basis' => $proposal->basis,
+                ];
             }
 
             return $preview;

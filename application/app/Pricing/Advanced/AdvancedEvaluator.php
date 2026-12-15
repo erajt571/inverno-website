@@ -777,11 +777,11 @@ final class AdvancedEvaluator
     }
 
     /**
-     * Select the exact optimal valid candidate for a specific delivery fee scenario using:
+     * Select the exact optimal valid candidate for a specific delivery fee scenario (D5 / L1):
      * 1. total payable ASC (equivalently total whole-taka savings DESC)
-     * 2. selected campaign count ASC (protects D2 redemption caps on ties)
-     * 3. canonical rule priority/campaign keys lexicographically ASC
-     * 4. exact pre-rounding merchandise benefit bps DESC
+     * 2. selected campaign count ASC (prefers fewer campaigns on identical whole-taka payable, protecting D2 caps)
+     * 3. canonical rule priority DESC / stable campaign ID ASC lexicographically
+     * 4. exact pre-rounding merchandise benefit bps DESC (never overrides fewer campaigns or priority/rule-ID ties)
      *
      * @param  list<BasketLine>  $lines
      * @param  array<string, MerchandiseSolution>  $merchSolutions
@@ -926,14 +926,16 @@ final class AdvancedEvaluator
                 }
             }
 
-            // D1 whole-taka allocation conserving aggregate ceiling and per-rule exact [floor, ceil] bounds:
-            // - Exact-integer rules (rem = 0) keep their exact whole-taka benefit untouched.
-            // - Fractional rules (rem > 0) start at floor(E_j); the remaining whole taka are assigned
+            // D1 / D5 two-stage whole-taka allocation conserving aggregate ceiling and per-campaign [floor, ceil] bounds:
+            // - Round aggregate merchandise benefit upward once.
+            // - Exact-integer campaigns (rem = 0) keep their exact whole-taka benefit untouched.
+            // - Fractional campaigns (rem > 0) start at floor(E_j); the remaining whole taka are assigned
             //   by largest exact remainder DESC, breaking ties EXCLUSIVELY by stable unit identity
             //   (sku_id ASC, edition_id ASC, ordinal ASC) of the earliest unit receiving the incremental taka
-            //   (never by campaign priority or campaign ID).
-            // - Within each rule, units receive proportional largest-remainder whole-taka allocation
+            //   (never by campaign priority or campaign ID), preserving each campaign's [floor, ceil] bounds.
+            // - Within each campaign, units receive proportional largest-remainder whole-taka allocation
             //   matching P4D NetPrice::allocate() identically (exact per-unit cap for bxgy(fixed)).
+            // - Individual units are NOT independently promised [floor, ceil] bounds relative to standalone exact percentages.
             $leftRules = $totalDiscountTaka;
             $ruleRemainders = [];
             /** @var list<array{base: list<int>, extra: list<int>}> $floorAllocs */

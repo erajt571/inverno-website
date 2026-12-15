@@ -178,6 +178,9 @@ SQL);
             $compatVersion = (int) $compatRow->version;
         }
 
+        $isAdvanced = $hasAdvancedType || $snapPairs !== [];
+        abort_if($isAdvanced && $compatVersion === null, 409, 'Missing offer compatibility snapshot');
+
         try {
             $compatibility = $snapPairs === [] ? Compatibility::none($defs) : Compatibility::fromPairs($snapPairs, $defs);
             Workload::assertValid($defs, $compatibility);
@@ -186,7 +189,7 @@ SQL);
         }
 
         return [
-            'is_advanced' => $hasAdvancedType || $snapPairs !== [],
+            'is_advanced' => $isAdvanced,
             'rules' => $defs,
             'simple_rules' => $simpleRules,
             'compatibility' => $compatibility,

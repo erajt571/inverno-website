@@ -125,12 +125,12 @@ SQL;
 
     private const SEAL_V3 = <<<'SQL'
 BEGIN
-    DECLARE rid BIGINT UNSIGNED;
+    DECLARE rid, latest_compat BIGINT UNSIGNED;
     DECLARE pver VARCHAR(24);
     DECLARE doc, scen, snap_pairs, snap_rules LONGTEXT;
     DECLARE compat_ver VARCHAR(32);
     DECLARE gross, lo, hi, fmin, fmax, s_net, s_disc, s_deliv, s_bps BIGINT;
-    DECLARE n, expected, matched, unique_lines, app_count, pair_count, sel_count, camp_count, deliv_rules, total_segs, valid_segs INT;
+    DECLARE n, expected, matched, unique_lines, app_count, pair_count, expected_pairs, sel_count, camp_count, deliv_rules, total_segs, valid_segs INT;
     DECLARE value_sum, disc_sum, sum_deliv, sum_disc, sum_bps DECIMAL(32,0);
     SELECT id, pricing_version, pricing, subtotal, total_min, total_max, fee_min, fee_max, IF(delivery_agreed, 1, 2)
         INTO rid, pver, doc, gross, lo, hi, fmin, fmax, expected FROM order_revisions
@@ -188,41 +188,56 @@ BEGIN
                OR JSON_TYPE(JSON_EXTRACT(doc, '$.compatibility.pairs')) <> 'ARRAY' THEN
                 SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Invalid advanced compatibility';
             END IF;
-            IF compat_ver IS NULL THEN
-                IF pair_count <> 0 THEN
-                    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Unanchored compatibility pairs';
+            IF compat_ver IS NULL
+               OR JSON_TYPE(JSON_EXTRACT(doc, '$.compatibility.version')) <> 'INTEGER'
+               OR CAST(compat_ver AS SIGNED) <= 0 THEN
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing offer compatibility anchor';
+            END IF;
+            SET snap_pairs = NULL;
+            SET snap_rules = NULL;
+            SELECT MAX(pairs), MAX(rules) INTO snap_pairs, snap_rules
+            FROM offer_compatibilities WHERE version = CAST(compat_ver AS UNSIGNED);
+            IF snap_pairs IS NULL THEN
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Unknown offer compatibility version';
+            END IF;
+            IF NEW.revision = 1 THEN
+                SELECT MAX(version) INTO latest_compat FROM offer_compatibilities;
+                IF latest_compat IS NULL OR CAST(compat_ver AS UNSIGNED) <> latest_compat THEN
+                    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Stale initial compatibility snapshot';
                 END IF;
-            ELSE
-                SET snap_pairs = NULL;
-                SET snap_rules = NULL;
-                SELECT MAX(pairs), MAX(rules) INTO snap_pairs, snap_rules
-                FROM offer_compatibilities WHERE version = CAST(compat_ver AS UNSIGNED);
-                IF snap_pairs IS NULL THEN
-                    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Unknown offer compatibility version';
+            END IF;
+            IF app_count > 0 THEN
+                SELECT COUNT(*) INTO matched
+                FROM JSON_TABLE(doc, '$.applicable[*]' COLUMNS(
+                    cid BIGINT PATH '$.campaign', ver INT PATH '$.version'
+                )) a JOIN JSON_TABLE(snap_rules, '$[*]' COLUMNS(
+                    cid BIGINT PATH '$.campaign', ver INT PATH '$.version'
+                )) r ON r.cid=a.cid AND r.ver=a.ver;
+                IF matched <> app_count THEN
+                    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Incompatible rule version binding';
                 END IF;
-                IF app_count > 0 THEN
-                    SELECT COUNT(*) INTO matched
-                    FROM JSON_TABLE(doc, '$.applicable[*]' COLUMNS(
-                        cid BIGINT PATH '$.campaign', ver INT PATH '$.version'
-                    )) a JOIN JSON_TABLE(snap_rules, '$[*]' COLUMNS(
-                        cid BIGINT PATH '$.campaign', ver INT PATH '$.version'
-                    )) r ON r.cid=a.cid AND r.ver=a.ver;
-                    IF matched <> app_count THEN
-                        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Incompatible rule version binding';
-                    END IF;
-                END IF;
-                IF pair_count > 0 THEN
-                    SELECT COUNT(*), COUNT(DISTINCT CONCAT(p.a, ':', p.b)) INTO matched, unique_lines
-                    FROM JSON_TABLE(doc, '$.compatibility.pairs[*]' COLUMNS(
-                        a BIGINT PATH '$[0]', b BIGINT PATH '$[1]'
-                    )) p
-                    JOIN JSON_TABLE(doc, '$.applicable[*]' COLUMNS(cid BIGINT PATH '$.campaign')) aa ON aa.cid=p.a
-                    JOIN JSON_TABLE(doc, '$.applicable[*]' COLUMNS(cid BIGINT PATH '$.campaign')) ab ON ab.cid=p.b
-                    JOIN JSON_TABLE(snap_pairs, '$[*]' COLUMNS(a BIGINT PATH '$[0]', b BIGINT PATH '$[1]')) sp ON sp.a=p.a AND sp.b=p.b
-                    WHERE p.a > 0 AND p.b > p.a;
-                    IF matched <> pair_count OR unique_lines <> pair_count THEN
-                        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Unauthorized compatibility pairs';
-                    END IF;
+            END IF;
+            SET expected_pairs = 0;
+            IF app_count > 1 THEN
+                SELECT COUNT(*) INTO expected_pairs
+                FROM JSON_TABLE(snap_pairs, '$[*]' COLUMNS(a BIGINT PATH '$[0]', b BIGINT PATH '$[1]')) sp
+                JOIN JSON_TABLE(doc, '$.applicable[*]' COLUMNS(cid BIGINT PATH '$.campaign')) aa ON aa.cid=sp.a
+                JOIN JSON_TABLE(doc, '$.applicable[*]' COLUMNS(cid BIGINT PATH '$.campaign')) ab ON ab.cid=sp.b;
+            END IF;
+            IF pair_count <> expected_pairs THEN
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Incomplete compatibility pairs';
+            END IF;
+            IF pair_count > 0 THEN
+                SELECT COUNT(*), COUNT(DISTINCT CONCAT(p.a, ':', p.b)) INTO matched, unique_lines
+                FROM JSON_TABLE(doc, '$.compatibility.pairs[*]' COLUMNS(
+                    a BIGINT PATH '$[0]', b BIGINT PATH '$[1]'
+                )) p
+                JOIN JSON_TABLE(doc, '$.applicable[*]' COLUMNS(cid BIGINT PATH '$.campaign')) aa ON aa.cid=p.a
+                JOIN JSON_TABLE(doc, '$.applicable[*]' COLUMNS(cid BIGINT PATH '$.campaign')) ab ON ab.cid=p.b
+                JOIN JSON_TABLE(snap_pairs, '$[*]' COLUMNS(a BIGINT PATH '$[0]', b BIGINT PATH '$[1]')) sp ON sp.a=p.a AND sp.b=p.b
+                WHERE p.a > 0 AND p.b > p.a;
+                IF matched <> pair_count OR unique_lines <> pair_count THEN
+                    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Unauthorized compatibility pairs';
                 END IF;
             END IF;
             SELECT COUNT(*) INTO n FROM JSON_TABLE(doc, '$.scenarios[*]' COLUMNS(

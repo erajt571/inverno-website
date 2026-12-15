@@ -14,7 +14,7 @@ All definitions are validated via `RuleDefinition::fromArray()` (and `RuleDefini
 | `fixed` | Single `Scope` | `value` in whole-taka poisha (`min(assigned_subtotal, value)`); optional `quantity`, `spend`. | Disjoint merchandise scopes or delivery only |
 | `delivery` | Single `Scope` (pre-discount qualifying merchandise) | `value` in whole-taka poisha (`min(fee, value)`); optional `quantity`, `spend`. Does not consume merchandise units. | Compatible with any merchandise clique; never with another `delivery` rule |
 | `bxgy` | Independent `qualifier` and `reward` `Scope`s (each with product/SKU/collection inclusions & exclusions) | `buy_quantity` (`X >= 1`) qualifiers + `get_quantity` (`Y >= 1`) distinct rewards per repetition; `reward_type` = `percent` (`1..10000` bps) or `fixed` (whole-taka poisha per reward unit, capped at unit price); explicit bounded `max_repetitions`; optional `spend` on `Q ∪ R`. | Linear when `spend = 0` |
-| `mix_match` | Single `Scope` | `bundle_quantity` (`M >= 2`) mixed eligible units per repetition; `reward_type` = `percent` (`1..10000` bps) or `fixed` (`min(bundle_subtotal, k * value)`); explicit bounded `max_repetitions`; optional `spend`. | Linear when `reward_type = percent` and `spend = 0` |
+| `mix_match` | Single `Scope` | `bundle_quantity` (`M >= 2`) mixed eligible units per repetition; `reward_type` = `percent` (`1..10000` bps) or `fixed` (D6 aggregate cap: `min(combined_eligible_subtotal, k * value)`, with **no** individual per-bundle cap — must be accurately disclosed in Promotion Creator and storefront copy); explicit bounded `max_repetitions`; optional `spend`. | Linear when `reward_type = percent` and `spend = 0` |
 
 ### Compatibility contract (`Compatibility`)
 
@@ -42,27 +42,25 @@ All definitions are validated via `RuleDefinition::fromArray()` (and `RuleDefini
    - Exact repetition search across 1..3 overlapping repeatables exploits Total Unimodularity (discrete concavity in `k`) to bisect the largest repetition dimension.
    - Final winning repetition tuple runs exact complementary-slackness tight-BFS lexicographic refinement, guaranteeing the unique lexicographically smallest per-unit role assignment.
 
-### Strict deterministic total order
+### Strict deterministic total order (D5 / L1)
 
 For each delivery fee scenario, valid candidate combinations (where every selected rule contributes strictly positive benefit) are ranked by:
 
 1. `total_payable` ASC (equivalently total effective whole-taka savings DESC).
-2. `selected_campaign_count` ASC (preserves single-offer preference and protects D2 campaign caps when an extra rule adds zero post-rounding savings).
+2. `selected_campaign_count` ASC (when customer payable is identical, strictly prefers fewer campaigns to preserve single-offer simplicity and protect D2 campaign caps).
 3. Canonical rule-key sequence `(-priority, campaign)` lexicographically ASC.
-4. Exact pre-rounding rational merchandise benefit (`exact_discount_bps`) DESC.
+4. Exact pre-rounding rational merchandise benefit (`exact_discount_bps`) DESC (only breaks ties when payable, campaign count, and priority/campaign keys are identical — never overrides fewer campaigns or priority/rule-ID order).
 5. Repetition count tuple `(k_0, k_1, ...)` lexicographically ASC.
 6. Expanded per-unit role code vector (`2*j` qualifier, `2*j+1` reward, `2*p` unused across canonical units `(sku_id, edition_id, ordinal)`) lexicographically ASC.
 
-### D1 exact rational arithmetic and deterministic unit-identity rounding (R1 reconciled)
+### D1 / D5 exact rational arithmetic and two-stage deterministic allocation
 
 - Exact merchandise benefits are tracked in integer `1/10,000` taka (`taka-bps`), bounded by `MAX_TAKA * 10,000 = 900,719,925,474,090,000 < PHP_INT_MAX / 10`.
 - Aggregate merchandise discount rounds UP **once**: `ceil(sum(exact_benefit_bps) / 10000) * 100` poisha.
-- **Reconciliation of D1 unit-identity rounding with per-rule bounds, nonnegativity and P4D simple-rule parity**:
-  - Pure unscaled single-stage unit remainders break both P4D `NetPrice::allocate()` parity (e.g. `[14, 15, 72] @ 10%` yields `2/2/7` instead of P4D's `1/2/8`) and exact-integer rule benefit bounds (e.g. `4×16 @ 10% = 6.40` stacked with `2×15 @ 10% = 3.00` gives `8` to the `6.40` rule and `2` to the exact `3.00` rule). Single-stage scaling by `D_tot / E` breaks nonnegativity (e.g. `100% off 800` stacked with `10% off 333` allocates `801` off an `800` unit).
-  - The reconciled exact policy preserves every approved invariant simultaneously:
-    1. Every exact-integer rule (`rem = 0`, including all `fixed`, `mix_match(fixed)`, `bxgy(fixed)` and exact-integer percentage rules) keeps its exact whole-taka benefit untouched (`floor = ceil`).
-    2. Fractional rules (`rem > 0`) start at `floor(E_j)` and receive the remaining `L = D_tot - sum(floor(E_j))` whole taka ranked by largest exact remainder (`exact_benefit_bps % 10000`) DESC, breaking equal-remainder ties **exclusively by stable unit identity `(sku_id ASC, edition_id ASC, ordinal ASC)` of the earliest unit whose whole-taka discount strictly increases when moving from `floor(E_j)` to `ceil(E_j)`** — never by campaign priority or campaign ID. Because rewarded units are mutually disjoint across rules, this unit tie-breaker is strictly unique.
-    3. Within each rule, whole-taka shares distribute across rewarded units via exact 94-bit-safe `ExactMath::mulDivMod` largest remainder with `(sku_id ASC, edition_id ASC, ordinal ASC)` tie-breaking (byte-identical to P4D `NetPrice::allocate()` for single simple rules; exact per-unit `min(price, value)` for `bxgy(fixed)`).
+- **Approved D5 two-stage interpretation**:
+  - Stage 1 (campaign distribution): Every exact-integer campaign (`rem = 0`, including all `fixed`, `mix_match(fixed)`, `bxgy(fixed)` and exact-integer percentage rules) keeps its exact whole-taka benefit untouched (`floor = ceil`). Fractional campaigns (`rem > 0`) start at `floor(E_j)` and receive the remaining `L = D_tot - sum(floor(E_j))` whole taka ranked by largest exact remainder (`exact_benefit_bps % 10000`) DESC, breaking equal-remainder ties **exclusively by stable unit identity `(sku_id ASC, edition_id ASC, ordinal ASC)` of the earliest unit whose whole-taka discount strictly increases when moving from `floor(E_j)` to `ceil(E_j)`** — never by campaign priority or campaign ID. This preserves every campaign's exact `[floor(E_j), ceil(E_j)]` bounds.
+  - Stage 2 (within-campaign unit distribution): Within each campaign, whole-taka shares distribute proportionally across rewarded units via exact 94-bit-safe `ExactMath::mulDivMod` largest remainder with `(sku_id ASC, edition_id ASC, ordinal ASC)` tie-breaking (byte-identical to P4D `NetPrice::allocate()` for single simple rules; exact per-unit `min(price, value)` for `bxgy(fixed)`).
+  - **Clarification**: Individual units are **not** promised independent `[floor, ceil]` bounds relative to their standalone unrounded percentages (e.g. `[1, 1, 1, 1, 97] @ 10%` allocates `[0, 0, 0, 0, 11]` matching P4D parity while preserving the campaign's `[10, 11]` bounds).
 - Every line's units are encoded as compact contiguous 1-based ordinal segments (`role`, `campaign`, `version`, `unit_net`, `unit_discount`). `AdvancedPrice::verify()` mechanically enforces every conservation, contiguity, nonnegativity, D1 rounding, and D2 uniqueness invariant on every result.
 
 ## 3. Publication workload limits and pinned PHP 8.4.28 benchmarks (R2 corrected)

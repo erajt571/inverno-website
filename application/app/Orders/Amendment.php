@@ -17,12 +17,20 @@ final readonly class Amendment
      * @param  list<array<string,mixed>>  $lines
      * @param  array<string,mixed>  $terms
      * @param  array<string,string>  $protected
+     * @param  array{
+     *     mode: string,
+     *     explicit_reprice_available: bool,
+     *     preserved_campaigns: list<int>,
+     *     unpriced_added_skus: list<int>
+     * }  $basis
      */
     private function __construct(
         public array $lines,
         public array $terms,
         public string $fingerprint,
-        private array $protected, public NetPrice|AdvancedPrice $price,
+        private array $protected,
+        public NetPrice|AdvancedPrice $price,
+        public array $basis,
     ) {}
 
     /**
@@ -88,12 +96,13 @@ final readonly class Amendment
             $text = $policy->terms;
             $fees = $zone === 'unknown' ? [$policy->inside, $policy->outside] : [$policy->$zone];
         }
-        $price = Agreement::amend($order, $revision, $old, $result, $fees, $input);
+        $amended = Agreement::amendWithBasis($order, $revision, $old, $result, $fees, $input);
+        $price = $amended['price'];
         $terms = ['policy_version' => $version, 'terms' => $text, 'zone' => $zone, 'delivery_agreed' => $zone !== 'unknown'] + $price->totals();
         $priceMaterial = $price instanceof AdvancedPrice ? $price->seal() : $price->data;
         $bytes = json_encode([$order->reference, $order->version, $order->revision, $input['finance'] ?? 0, $result, $terms, $priceMaterial, $contact], JSON_THROW_ON_ERROR);
 
-        return new self($result, $terms, hash_hmac('sha256', "edit\0".$bytes, Crypt::getKey()), Snapshot::protect($contact), $price);
+        return new self($result, $terms, hash_hmac('sha256', "edit\0".$bytes, Crypt::getKey()), Snapshot::protect($contact), $price, $amended['basis']);
     }
 
     /** @param array<string,mixed> $input */

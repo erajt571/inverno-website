@@ -10,15 +10,18 @@ const corrections = process.argv.includes('exit')
 const payments = process.argv.includes('payments')
 const deliveries = process.argv.includes('deliveries')
 const cases = process.argv.includes('cases')
-const dir = cases
-  ? 'local-only/p4b2/'
-  : deliveries
-    ? 'local-only/p4b1/'
-    : payments
-      ? 'local-only/p4a/'
-      : corrections
-        ? 'local-only/p3f/'
-        : 'local-only/p3e/'
+const settlements = process.argv.includes('settlements')
+const dir = settlements
+  ? 'local-only/p4c/'
+  : cases
+    ? 'local-only/p4b2/'
+    : deliveries
+      ? 'local-only/p4b1/'
+      : payments
+        ? 'local-only/p4a/'
+        : corrections
+          ? 'local-only/p3f/'
+          : 'local-only/p3e/'
 mkdirSync(dir, { recursive: true })
 const browser = await chromium.launch({
   channel: process.env.BROWSER_CHANNEL || 'msedge',
@@ -32,7 +35,7 @@ function cli(cmd, input) {
     [
       'exec',
       '-i',
-      corrections || payments || deliveries || cases
+      corrections || payments || deliveries || cases || settlements
         ? 'fweb'
         : 'inverno-e-visual',
       'sh',
@@ -649,6 +652,94 @@ async function exitChecks() {
   )
 }
 
+async function settlementChecks() {
+  if (process.argv.includes('reopened')) {
+    await p.goto(studio + '/settlements')
+    await resize(320)
+    const original = p.locator('.card').filter({ hasText: 'Batch 1 ·' })
+    await original.getByText('Allocation & charges').click()
+    await original.getByText('Earlier entries').click()
+    await original.getByText(/Gross matched ৳1,080/).waitFor()
+    await p
+      .locator('.card')
+      .filter({ hasText: 'Batch 5 ·' })
+      .getByText('Review batch')
+      .click()
+    await p.locator('.choices input[type=checkbox]').first().check()
+    await label('Partial payout').check()
+    await label('Gross to cover').fill('32.01')
+    await wait('Exact match · ৳32.01')
+    await click('Update batch')
+    await wait('Batch updated.')
+    await p.locator('#review').getByText('৳1,047.98', { exact: true }).waitFor()
+    await shot('residual', true)
+    console.log(
+      'Previous bank evidence and partial match to an existing receipt passed',
+    )
+    return
+  }
+  if (!process.argv.includes('shipped')) {
+    await manual(true)
+    await p.locator('#nextAction input[type=checkbox]').check()
+    await click('Mark packed')
+    await label('REDX tracking ID').fill('BANK-TEST')
+    await p.getByLabel(/REDX has collected/).check()
+    await click('Mark dispatched')
+    await click('Confirm verified outcome')
+    await wait('Delivery outcome saved.')
+    await label('Actual gross in taka').fill('1080')
+    await click('Verify collection · ৳1,080')
+    await wait('Courier record saved.')
+  }
+  await p.goto(studio + '/payments')
+  await p.locator('a[href="/settlements"]').click()
+  await p.locator('.choices input[type=checkbox]').first().check()
+  await label('Actual bank receipt · ৳').fill('1000')
+  await wait('Unexplained · ৳80')
+  await shot('receipt', true)
+  await interrupt(p, '/desk/settle', [429])
+  await click('Save receipt')
+  await click('Retry safely')
+  await p.getByText(/wait a minute/).waitFor()
+  await click('Retry safely')
+  await wait('Bank record saved.')
+  await p.unroute('**/desk/settle')
+  assert.equal(await p.getByText('Review batch', { exact: true }).count(), 1)
+  await click('Review batch')
+  await click('Review an unresolved difference')
+  await label('I reviewed this difference').check()
+  await p.getByLabel(/I attribute/).check()
+  await click('Update batch')
+  await wait('Batch updated.')
+  await wait('Estimated charges · ৳80 · unverified')
+  await resize(320)
+  await shot('estimate', true)
+  await click('Review batch')
+  await label('Verified deductions · optional').fill('80')
+  await wait('Exact match · ৳1,080')
+  await click('Update batch')
+  await p
+    .getByText(/· Verified$/)
+    .first()
+    .waitFor()
+  await label('Include fully covered and zero gross').check()
+  await click('Gross, costs & corrections')
+  await click('Correct gross')
+  await label('Corrected total gross · ৳').fill('1079.99')
+  await label('I checked the actual evidence').check()
+  await click('Review & correct gross')
+  await wait('Gross corrected. Review affected batches.')
+  await wait('Unallocated bank receipt · ৳1,000')
+  await shot('reopened', true)
+  await label('Actual bank receipt · ৳').fill('32.01')
+  await click('Save receipt')
+  await wait('Bank record saved.')
+  await wait('Unallocated bank receipt · ৳32.01')
+  console.log(
+    'Mobile bank receipt, identical retry after loss and 429, estimate, verification, reopening and unmatched receipt passed',
+  )
+}
+
 async function caseChecks() {
   await manual(true)
   await p.locator('#nextAction input[type=checkbox]').check()
@@ -906,7 +997,8 @@ try {
   await setup(p)
   await setup(guest)
   await enrol()
-  if (cases) await caseChecks()
+  if (settlements) await settlementChecks()
+  else if (cases) await caseChecks()
   else if (deliveries) await deliveryChecks()
   else if (payments) await paymentChecks()
   else if (corrections) await exitChecks()
@@ -918,7 +1010,8 @@ try {
     await click('Cancel order')
     await wait('Cancelled before dispatch. No stock held.')
   }
-  if (!corrections && !payments && !deliveries && !cases) await operations()
+  if (!corrections && !payments && !deliveries && !cases && !settlements)
+    await operations()
   assert.deepEqual(faults, [])
 } finally {
   await browser.close()

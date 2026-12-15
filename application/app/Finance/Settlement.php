@@ -166,13 +166,18 @@ final class Settlement
         $estimate = self::amount($p['estimate'] ?? 0);
         $acknowledged = $p['acknowledged'] ?? false;
         abort_unless(is_bool($acknowledged) && (! $estimate || ($acknowledged && $estimate <= $difference && $selected > 0)), 422, 'Check estimate');
-        $applied = self::amount($p['apply'] ?? ($selected > 0 && $difference === 0 ? $net : 0));
-        abort_unless($applied <= $net && (! $applied || ($selected > 0 && $selected === $applied + $deductions - $adjustment)), 422, 'Check settlement');
-        $allocated = $applied || ($selected && $difference === 0) ? $selected : 0;
+        $exact = $selected > 0 && $difference === 0;
+        $applied = $exact ? $net : 0;
+        if (array_key_exists('apply', $p)) {
+            $applied = self::amount($p['apply']);
+            abort_unless($applied > 0 && $applied <= $net && $selected > 0
+                && $selected === $applied + $deductions - $adjustment, 422, 'Check settlement');
+        }
+        $allocated = $exact || $applied > 0 ? $selected : 0;
         if (! $allocated) {
             $slices = [];
         }
-        $status = $allocated && $difference === 0 ? 'verified' : ($estimate ? 'estimated' : ($acknowledged ? 'reviewed' : 'open'));
+        $status = $exact ? 'verified' : ($estimate ? 'estimated' : ($acknowledged ? 'reviewed' : 'open'));
         abort_if($status === 'verified' && $acknowledged, 422, 'Check estimate');
 
         return compact('net', 'fee', 'adjustment', 'costs', 'linked', 'targets', 'collections', 'slices', 'selected',

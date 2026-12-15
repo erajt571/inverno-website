@@ -8,6 +8,7 @@ import Detail from './desk/Detail.vue'
 import Editor from './desk/Editor.vue'
 import StockList from './desk/StockList.vue'
 import Count from './desk/Count.vue'
+import Settlements, { type RedxPage } from './desk/Settlements.vue'
 import {
   dirty,
   busy,
@@ -29,6 +30,8 @@ import {
 } from './desk/core'
 
 type Page = {
+  redx: RedxPage
+  settlements: number
   cases: number
   caseRows: {
     id: number
@@ -81,7 +84,7 @@ const filters = ref({ state: '', source: '', day: '', page: 1, search: '' })
 const active = computed(() =>
   ['stock', 'item'].includes(screen.value)
     ? 'stock'
-    : screen.value === 'payments'
+    : ['payments', 'settlements'].includes(screen.value)
       ? 'payments'
       : screen.value === 'home'
         ? 'home'
@@ -102,7 +105,7 @@ async function load(message = '') {
   const [, path, id] = location.pathname.split('/')
   screen.value = path || 'home'
   const params = new URLSearchParams(location.search)
-  if (path === 'payments' || path === 'deliveries' || path === 'cases')
+  if (['payments', 'deliveries', 'cases', 'settlements'].includes(path))
     originList.value = location.pathname + location.search
   if (path === 'orders') {
     const f = filters.value
@@ -186,7 +189,7 @@ function follow(e: MouseEvent) {
     e.button ||
     a.target ||
     a.origin !== location.origin ||
-    !/^\/(home|orders|order|edit|item|stock|payments|deliveries|cases)(\/|$)/.test(
+    !/^\/(home|orders|order|edit|item|stock|payments|deliveries|cases|settlements)(\/|$)/.test(
       a.pathname,
     )
   )
@@ -245,9 +248,11 @@ onMounted(() => {
               ? 'Returns'
               : originList.startsWith('/deliveries')
                 ? 'Deliveries'
-                : originList.startsWith('/payments')
-                  ? 'Payments'
-                  : 'Orders'
+                : originList.startsWith('/settlements')
+                  ? 'REDX'
+                  : originList.startsWith('/payments')
+                    ? 'Payments'
+                    : 'Orders'
           }}</a
         >
         <a v-else-if="screen === 'item'" :href="stockList">← Stock</a>
@@ -307,6 +312,16 @@ onMounted(() => {
                       ></span
                     >
                     <b>{{ data.deliveries }}</b> ↗
+                  </a>
+                  <a
+                    v-if="data.settlements"
+                    href="/settlements"
+                    class="strip risk"
+                  >
+                    <span
+                      >Review REDX collections<em>Overdue or blocked</em></span
+                    >
+                    <b>{{ data.settlements }}</b> ↗
                   </a>
                   <a v-if="data.refunds" href="/payments" class="strip risk">
                     <span>Refunds due<em>Record completed transfers</em></span>
@@ -429,11 +444,24 @@ onMounted(() => {
               >
             </div>
           </template>
+          <Settlements
+            v-if="screen === 'settlements'"
+            :page="data.redx"
+            @saved="go('/settlements', $event)"
+          />
           <template v-if="screen === 'payments'">
             <div class="heading">
               <h1>Payments</h1>
               <a class="cta" href="/orders">Find an order</a>
             </div>
+            <a class="strip" href="/settlements"
+              ><span
+                >REDX settlements<em
+                  >Bank receipts, differences &amp; costs</em
+                ></span
+              >
+              ↗</a
+            >
             <h2>Refunds due</h2>
             <a href="/deliveries"
               >Check deliveries &amp; courier collections ↗</a

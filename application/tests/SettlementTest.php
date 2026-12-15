@@ -136,6 +136,21 @@ final class SettlementTest extends OrderTestCase
         self::assertSame(0, Ledger::read($failed)->summary()['total']);
     }
 
+    public function test_explicit_bank_allocation_requires_a_real_exact_share_and_keeps_prior_evidence(): void
+    {
+        $line = $this->ship(100000);
+        $input = ['net' => 97000, 'fee' => 3000, 'lines' => [$line]];
+        foreach ([0, null, 96999, 97001] as $apply) {
+            $this->denied(422, fn () => $this->settle($input + ['apply' => $apply]));
+        }
+        $id = $this->settle(['net' => 100000] + $input);
+        $this->settle($input + ['id' => $id, 'correct_bank' => true, 'apply' => 97000]);
+        $batch = array_column(SettlementQueue::page()['batches'], null, 'id')[$id];
+        self::assertSame(100000, $batch['history'][0]['net']);
+        self::assertSame(97000, $batch['applied']);
+        self::assertSame('verified', $batch['status']);
+    }
+
     public function test_owner_http_lost_response_conflict_encryption_and_epoch(): void
     {
         $key = random_bytes(32);

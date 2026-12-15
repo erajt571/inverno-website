@@ -293,6 +293,7 @@ function record(action: 'outcome' | 'collection') {
     </template>
     <p v-if="dependent && d.collection">
       Original receipt linked to return history.
+      <a href="/settlements">Review REDX corrections</a>
     </p>
     <button v-else-if="!collection" @click="collection = true">
       {{ d.collection ? 'Correct collection' : 'Record collection separately' }}

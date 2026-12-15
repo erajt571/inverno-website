@@ -18,6 +18,9 @@ final class RedxBook
     /** @var array<int,array<string,mixed>> */
     public array $batches = [];
 
+    /** @var array<int,list<array<string,mixed>>> */
+    public array $history = [];
+
     /** @var array<int,array<string,mixed>> */
     public array $costs = [];
 
@@ -80,6 +83,7 @@ final class RedxBook
                     // A pooled statement cannot tell us which other parcels
                     // to retain. Release the entire match for explicit review.
                     $batch = $this->batches[$id];
+                    $this->remember($batch);
                     $this->release($id);
                     $batch['slices'] = [];
                     $batch['allocated'] = $batch['applied'] = 0;
@@ -111,6 +115,7 @@ final class RedxBook
             return;
         }
         if ($old) {
+            $this->remember($old);
             $this->release($id);
             foreach ($old['costs'] as $cost) {
                 unset($this->deducted[$cost]);
@@ -127,6 +132,14 @@ final class RedxBook
             }
         }
         $this->batches[$id] = $data;
+    }
+
+    /** @param array<string,mixed> $batch */
+    private function remember(array $batch): void
+    {
+        $this->history[$batch['id']][] = array_intersect_key($batch, array_flip([
+            'seq', 'day', 'net', 'fee', 'linked', 'adjustment', 'estimate', 'allocated', 'applied', 'status',
+        ]));
     }
 
     public function release(int $id): void

@@ -57,6 +57,7 @@ final class SettlementQueue
         foreach (array_reverse($book->batches, true) as $batch) {
             $batch['proof'] = $batch['proof'] === null ? '' : Crypt::decryptString($batch['proof']);
             $batch['coverage'] = array_map('array_sum', $batch['slices']);
+            $batch['history'] = $book->history[$batch['id']] ?? [];
             unset($batch['slices']);
             $batches[] = $batch;
         }

@@ -289,6 +289,16 @@ export const problems: Record<string, string> = {
   'Check gross collection':
     'Enter a new verified courier total, including zero if confirmed.',
   'Stale payment': 'Payments changed. Refresh and check the balance first.',
+  'Review settlement':
+    'Check current gross and allocations in Payments → REDX settlements. Use the parcel review there for linked corrections.',
+  'Duplicate reference':
+    'This reference is already recorded. Review the saved entry.',
+  'Cost already used':
+    'Check the existing expense. Unlink a deducted cost from its batch before correcting it.',
+  'Check estimate': 'Confirm the estimate and check the remaining difference.',
+  'Check bank correction': 'Confirm the corrected bank amount and date.',
+  'Check settlement':
+    'Check the amounts, parcels, date and reference. Use up to two decimal places.',
   'Check amount': 'Check the exact amount, method and reference.',
   'Agree exact amount': 'Confirm the exact amount including poisha.',
   'Review refund first': 'Resolve the refund due before handing over.',

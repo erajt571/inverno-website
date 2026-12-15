@@ -413,3 +413,12 @@ Planning snapshot: b18711247138a1dc2cd84f60e004d2206f69b17f
 - Initial revision 91b4f8e956ac3de69a926228be3260a66daba584. Reconciled intervening planning 9f3f56aa6629594a44bd09aa5c524cba75aeadaa for publication. AG-01–03 remain separate after independent P4D acceptance.
 
 Planning snapshot: 830b305039aa1c921a1c1a8d3a61ebdfdf5e9aab
+
+## 2026-12-15 — P4D transactions and financial integration, checkpoint 2 of 3
+
+- Codex, draft PR #10, clean push f3dbd31ab625cb8a5eb06418cdeb75ebab6d26ec after a62a0b2. Reconciled 0dcc248 then afcaac8, planning 065cded9cdd06ec93ec52a91d3fbce88276c773e and development 45b6501c8e10c6baf745827f60c7da64b910e909. Other five blobs unchanged from checkpoint 1. Adaptive assignment notes leave P4D with Codex. Account quotas unavailable here.
+- Migration 018, immutable rule history, versioned net JSON in immutable revisions, additional seal and financial guard, canonical replay and signed agreements. D2 derives slots from current confirmed/packed/dispatched revisions under existing singleton owner lock. Cancellation and affected changes share the stock transaction. Gross-v1 kept for undiscounted orders without coupons. Partial acceptance consumes first ordinals. Case claims preserve ranges across cancellation, approval requires original net treatment. Bank and customer flows stay separate.
+- Pinned local focused SQL/HTTP 52 tests / 990 assertions passed including pricing, pending, workflow, finance, nonuniform returns, slot race, rollback, estimate, expiry, zero COD, advances, fractional refunds, REDX, coupon privacy, Studio epoch and retry. Earlier isolated migration groups 1/9, 1/14, 1/33 passed after updating test downgrade sequencing for 018. Scoped Pint 27 files and PHPStan passed. Gitleaks clean. Intermediate CI skipped.
+- Pending Studio creator and financial display, Edition II bag and checkout presentation, mobile, review guide and final exact-head hosted CI. Capacity projection and replay volume need qualification. Both mandatory P4 exit gaps remain, including subsequent returns of accepted replacements and remaining resolved-case receipt/refund corrections. No live offer, deployment or merge.
+
+Planning snapshot: afcaac89a2117929845f97d596c3349aefcb2a4b

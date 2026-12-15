@@ -9,6 +9,7 @@ use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use SensitiveParameter;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 final class Ledger
 {
@@ -205,6 +206,18 @@ final class Ledger
             'verified' => $this->delivery->gross !== null && ! in_array(false, array_column($cases, 'verified'), true)];
     }
 
+    /** @return array<string,array<string,mixed>> */
+    public function receivables(): array
+    {
+        $rows = [];
+        $original = $this->delivery ?? abort(409, 'Payment review required');
+        foreach ([$original->receivable($this->expected()), ...($this->book?->receivables() ?? [])] as $row) {
+            $rows[$this->id.'-'.$row['shipment']] = $row + ['order' => $this->id, 'finance' => $this->version];
+        }
+
+        return $rows;
+    }
+
     /**
      * Each parcel adjustment releases only the previous live assignment and
      * reassigns against the revised debt. Refunds consume only the surplus.
@@ -228,6 +241,13 @@ final class Ledger
         }
         abort_if(! $this->book && isset($details['case_no']), 422);
         $released = $kind === 'refund' ? [] : $this->funds->release();
+        $review = ($details['settlement_review'] ?? false) === true;
+        if ($review) {
+            abort_unless($kind === 'collection' || ($kind === 'case' && $details['step'] === 'collection'), 409);
+            if ($kind === 'case') {
+                $this->book->reopen($details['case_no']);
+            }
+        }
         $parts = [];
         if ($kind === 'case') {
             $parts = $this->book->apply($details, $next, $input['created_at'], $this->funds);
@@ -241,9 +261,10 @@ final class Ledger
             $this->originalExpected = null;
             $this->version++;
         } elseif ($kind === 'collection') {
-            abort_if($this->book?->committed() && $delivery->collection !== null, 409, 'Case depends on outcome');
+            abort_if($this->book?->committed() && $delivery->collection !== null && ! $review, 409, 'Case depends on outcome');
             abort_unless(($details['withdraw'] ?? false) === ($input['amount'] === null), 422, 'Check gross collection');
-            $parts = $delivery->collect($details, $next, $input['amount'], $this->funds);
+            abort_if($review && $this->book?->committed() && $input['amount'] === null, 409, 'Outstanding case work');
+            $parts = $delivery->collect($details, $next, $input['amount'], $this->funds, $input['created_at']);
             $this->version++;
         } else {
             if ($kind !== 'refund') {
@@ -251,7 +272,7 @@ final class Ledger
             }
             $parts = $this->applyPayment($input);
         }
-        $assigned = $kind === 'refund' ? [] : ($this->book?->allocate($this->funds) ?? $this->funds->allocate(min((int) $this->total, $this->funds->net())));
+        $assigned = $kind === 'refund' ? [] : ($this->book?->allocate($this->funds, $review) ?? $this->funds->allocate(min((int) $this->total, $this->funds->net())));
         $this->book?->reconcile($this->refund(), $next, $kind, $details, $input['original'], $input['created_at']);
         $allocation = ['version' => 2, 'parcel' => $delivery->handover, 'previous' => $next - 1,
             'released' => $released, 'receipts' => $parts, 'assigned' => $assigned, 'obligation' => $this->total,
@@ -388,9 +409,45 @@ final class Ledger
             'original' => $input['original'] ?? null, 'method' => $method, 'actor' => $channel->actor(),
             'epoch' => $channel->ownerEpoch(), 'proof' => $proof === null ? null : Crypt::encryptString($proof),
             'exact_agreed' => ($input['exact_agreed'] ?? false) === true, 'created_at' => DB::scalar('SELECT UTC_TIMESTAMP(6)')];
+        $evidence = [];
+        $prior = null;
         if ($ledger->delivery) {
             $details = $stock?->prepare($input) ?? array_intersect_key($input, array_flip(['day', 'fee', 'lines', 'agreed', 'previous', 'reason', 'withdraw', 'case_no']));
-            [$event, $report] = $ledger->post($data, $details);
+            $review = $input['settlement'] ?? null;
+            $collection = $kind === 'collection' || ($kind === 'case' && $details['step'] === 'collection');
+            $journal = null;
+            if (($collection && (isset($input['previous']) || isset($details['payload']['previous']))) || $review !== null) {
+                abort_unless($collection, 422);
+                $source = $kind === 'case' ? $details['payload'] : $input;
+                $previous = $source['previous'] ?? null;
+                $rows = $ledger->receivables();
+                $key = array_search($previous, array_map(fn ($row) => $row['collection'], $rows), true);
+                abort_unless(is_int($previous) && is_string($key) && ($source['reason'] ?? null) === 'correction'
+                    && $rows[$key]['case_no'] === ($input['case_no'] ?? null), 409, 'Check correction');
+                $journal = RedxBook::read(true);
+                if ($review === null) {
+                    abort_if($journal->affected($key) || isset($journal->blocked[$key]), 409, 'Review settlement');
+                    $journal = null;
+                } else {
+                    abort_unless($review === $journal->version, 409, 'Review settlement');
+                    $details['settlement_review'] = true;
+                    $evidence = ['key' => $key, 'previous' => $previous, 'amount' => $source['amount'] ?? null,
+                        'released' => $journal->affected($key)];
+                    $prior = $journal->blocked[$key]['seq'] ?? null;
+                }
+            }
+            try {
+                [$event, $report] = $ledger->post($data, $details);
+            } catch (HttpException $e) {
+                // post() is pure replay. Discard its tentative state on a
+                // spent source and retain the evidence, never a fake reversal.
+                if (! $journal || ! in_array($e->getMessage(), ['Correction exceeds balance', 'Outstanding case work'], true)) {
+                    throw $e;
+                }
+                $seq = $journal->append($op, $channel->ownerEpoch(), 'blocked', $prior, $evidence + ['reason' => $e->getMessage()]);
+
+                return ['blocked' => true, 'seq' => $seq];
+            }
             DB::table('parcel_reports')->insert($report);
             self::check($report, DB::table('parcel_reports')->where('operation_id', $op)->lockForUpdate()->firstOrFail());
         } else {
@@ -398,6 +455,13 @@ final class Ledger
             $event = $ledger->payment($data);
         }
         $ledger->insert($event);
+        if (isset($report)) {
+            DB::table('redx_snapshots')->insert(['operation_id' => $op,
+                'shipments' => json_encode($ledger->receivables(), JSON_THROW_ON_ERROR)]);
+            if (isset($journal)) {
+                $journal->append($op, $channel->ownerEpoch(), 'correct', $prior, $evidence + ['entry' => $ledger->entry]);
+            }
+        }
         if ($ledger->book) {
             if ($stock) {
                 $no = $input['case_no'] ?? $ledger->entry;

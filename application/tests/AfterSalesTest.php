@@ -8,6 +8,9 @@ use App\Finance\CaseBook;
 use App\Finance\Delivery;
 use App\Finance\Funds;
 use App\Finance\Ledger;
+use App\Finance\RedxBook;
+use App\Finance\Settlement;
+use App\Finance\SettlementQueue;
 use App\Identity\GuestSecret;
 use App\Inventory\Inventory;
 use App\Models\User;
@@ -218,6 +221,89 @@ final class AfterSalesTest extends OrderTestCase
         self::assertSame(224000, array_sum(array_map('array_sum', $parts)));
         self::assertSame(40000, array_sum(array_map(fn ($split) => $split[2] ?? 0, $parts)));
         $this->denied(409, fn () => $this->step(0, 'request', $this->request()));
+    }
+
+    public function test_settlement_replays_separate_resolved_shipments_and_reopens_only_with_review(): void
+    {
+        $this->shipped(2, 2, 100000, 40000);
+        $numbers = [];
+        for ($i = 0; $i < 2; $i++) {
+            $no = $numbers[] = $this->step(0, 'request', $this->request())['entry'];
+            $this->step($no, 'approve', $this->exchange());
+            $this->step($no, 'inspect', $this->inspection());
+            $this->step($no, 'pack');
+        }
+        foreach ($numbers as $i => $no) {
+            $cod = $i === 0 ? 0 : 84000;
+            $shipment = $this->step($no, 'dispatch', ['tracking' => 'TEST', 'handed_over' => true, 'cod' => $cod])['entry'];
+            $this->step($no, 'outcome', ['fee' => 8000, 'day' => $this->today(),
+                'lines' => [['line' => $shipment, 'accepted' => 1, 'returning' => 0, 'missing' => 0]]]);
+            $this->step($no, 'collection', ['amount' => $cod]);
+            $this->step($no, 'resolve');
+        }
+        $order = DB::table('orders')->find($this->id);
+        $projection = fn () => Ledger::read($order)->receivables();
+        $rows = $projection();
+        self::assertSame([100000, 0, 84000], array_column($rows, 'gross'));
+        self::assertSame([null, ...$numbers], array_column($rows, 'case_no'));
+        self::assertSame([208000, 0, 84000], array_column($rows, 'booked'));
+        $lines = [];
+        foreach ($rows as $key => $row) {
+            if ($row['gross']) {
+                $lines[] = ['key' => $key, 'amount' => $row['gross'], 'finance' => $this->version];
+            }
+        }
+        $id = Settlement::record($this->manual, random_bytes(32), ['kind' => 'batch', 'version' => RedxBook::read()->version,
+            'net' => 180000, 'fee' => 4000, 'lines' => $lines])['seq'];
+        self::assertSame(224000, $this->read()['paid']);
+        $stock = DB::table('stock_events')->count();
+        $key = array_key_last($rows);
+        foreach ([83000, 85001, 84000] as $gross) {
+            $previous = $projection()[$key]['collection'];
+            $this->send(['action' => 'case', 'case_no' => $numbers[1], 'step' => 'collection', 'settlement' => RedxBook::read()->version,
+                'payload' => ['previous' => $previous, 'reason' => 'correction', 'amount' => $gross]]);
+            $row = $projection()[$key];
+            self::assertSame($gross, array_sum(array_column($row['sources'], 'amount')));
+            self::assertSame($previous, $row['previous']);
+            self::assertSame(140000 + $gross, $this->read()['paid']);
+        }
+        $batch = RedxBook::read()->batches[$id];
+        self::assertSame(['reopened', 180000, 0], [$batch['status'], $batch['net'], $batch['allocated']]);
+        self::assertSame('shipped', $this->read()['cases'][1]['stage']);
+        $this->step($numbers[1], 'resolve');
+        $this->send(['action' => 'collection', 'amount' => 99999, 'previous' => 5, 'reason' => 'correction',
+            'settlement' => RedxBook::read()->version]);
+        self::assertSame(1, $this->read()['due']);
+        self::assertSame([99999, 0, 84000], array_column($projection(), 'gross'));
+        self::assertSame($stock, DB::table('stock_events')->count());
+        self::assertSame(208000, DB::table('parcels')->where('order_id', $this->id)->sole()->cod);
+    }
+
+    public function test_paid_refund_does_not_consume_gross_or_allow_a_false_reversal(): void
+    {
+        $this->shipped();
+        $no = $this->step(0, 'request', $this->request())['entry'];
+        $this->step($no, 'approve', ['fee' => 0, 'agreed' => true]);
+        $this->step($no, 'inspect', $this->inspection());
+        $this->send(['action' => 'refund', 'case_no' => $no, 'amount' => 120000, 'method' => 'cash']);
+        $this->step($no, 'resolve');
+        $key = $this->id.'-2';
+        $id = Settlement::record($this->manual, random_bytes(32), ['kind' => 'batch', 'version' => RedxBook::read()->version,
+            'net' => 128000, 'lines' => [['key' => $key, 'finance' => $this->version, 'amount' => 128000]]])['seq'];
+        $before = $this->read();
+        $command = ['action' => 'collection', 'amount' => 1, 'previous' => 4, 'reason' => 'correction', 'settlement' => $id];
+        $retry = random_bytes(32);
+        $answer = $this->send($command, $retry);
+        self::assertTrue($answer['blocked']);
+        self::assertSame($answer, $this->send($command, $retry));
+        self::assertSame($before, $this->read());
+        $row = array_column(SettlementQueue::page()['shipments'], null, 'key')[$key];
+        self::assertSame([1, 128000], [$row['blocked']['amount'], $row['remaining']]);
+        self::assertSame(128000, RedxBook::read()->batches[$id]['net']);
+        $this->send(['amount' => 127999, 'settlement' => $answer['seq']] + $command);
+        self::assertArrayNotHasKey($key, RedxBook::read()->blocked);
+        self::assertSame(120000, $this->read()['returned']);
+        self::assertSame(1, $this->read()['due']);
     }
 
     public function test_wrong_item_defect_shortage_release_and_lawful_review(): void

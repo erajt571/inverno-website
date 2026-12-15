@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http;
 
+use App\Finance\Settlement;
 use App\Identity\GuestSecret;
 use App\Inventory\Inventory;
 use App\Models\User;
@@ -60,6 +61,9 @@ final class CommerceController
                 return response()->json(['rows' => $workflow->batch($owner, $action, $rows, $task === 'check')]);
             }
             $key = $this->key($request->json('key'));
+            if ($task === 'settle') {
+                return response()->json(Settlement::record($owner, $key, $input));
+            }
             if ($task === 'change') {
                 if (($input['action'] ?? null) === 'confirm') {
                     abort_unless(($input['agreed'] ?? null) === true, 422);

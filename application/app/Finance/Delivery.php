@@ -19,6 +19,15 @@ final class Delivery
     /** @var array<int,int> Outstanding original gross per collection increment, before refunds. */
     private array $credits = [];
 
+    /** @var array<int,string> */
+    private array $verified = [];
+
+    private ?string $checked = null;
+
+    private ?int $previous = null;
+
+    private int $delta = 0;
+
     /** @var array<int,array<string,int>> */
     private array $lines = [];
 
@@ -134,14 +143,17 @@ final class Delivery
      * @param  array<string,mixed>  $details
      * @return array<int,int>
      */
-    public function collect(array $details, int $entry, ?int $amount, Funds $funds): array
+    public function collect(array $details, int $entry, ?int $amount, Funds $funds, string $at): array
     {
         $this->link($details, $this->collection);
         abort_unless($amount !== $this->gross && ($amount === null || ($amount >= 0 && $amount <= Funds::MAX)), 422, 'Check gross collection');
-        $delta = ($amount ?? 0) - ($this->gross ?? 0);
+        $this->previous = $this->collection;
+        $this->checked = $at;
+        $delta = $this->delta = ($amount ?? 0) - ($this->gross ?? 0);
         $parts = [];
         if ($delta > 0) {
             $funds->receive($entry, $delta);
+            $this->verified[$entry] = $at;
             $parts[$entry] = $this->credits[$entry] = $delta;
         } elseif ($delta < 0) {
             foreach (array_reverse($this->credits, true) as $origin => $credit) {
@@ -159,6 +171,21 @@ final class Delivery
         $this->collection = $entry;
 
         return $parts;
+    }
+
+    /** @return array<string,mixed> */
+    public function receivable(int $expected, ?int $case = null, ?int $booked = null): array
+    {
+        $sources = [];
+        foreach (array_filter($this->credits) as $entry => $amount) {
+            $sources[$entry] = ['amount' => $amount, 'at' => $this->verified[$entry]];
+        }
+        abort_unless(array_sum(array_column($sources, 'amount')) === ($this->gross ?? 0), 409, 'Payment review required');
+
+        return ['shipment' => $this->handover, 'case_no' => $case, 'booked' => $booked ?? $this->parcel->cod,
+            'expected' => $expected, 'day' => $this->day, 'state' => $this->state, 'gross' => $this->gross,
+            'collection' => $this->collection, 'previous' => $this->previous, 'delta' => $this->delta,
+            'checked' => $this->checked, 'sources' => $sources];
     }
 
     /** @return array<string,mixed> */

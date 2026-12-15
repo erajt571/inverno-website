@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests;
 
+use App\Finance\SettlementQueue;
 use App\Orders\Lifecycle;
 use App\Orders\Zone;
 use Illuminate\Support\Facades\DB;
@@ -161,6 +162,15 @@ final class FinanceUpgradeTest extends OrderTestCase
         }
         DB::statement('DROP TRIGGER hold_INSERT');
         $cases->up();
+        self::assertEquals($frozen, $b1());
+        $redx = require database_path('migrations/2026_12_15_000017_redx.php');
+        $redx->down();
+        $redx->up();
+        DB::statement('DROP TRIGGER redx_entries_UPDATE');
+        $redx->up();
+        $redx->up();
+        self::assertCount(3, DB::select("SHOW TRIGGERS WHERE `Table`='redx_entries'"));
+        self::assertContains(114655, array_column(SettlementQueue::page()['shipments'], 'remaining'));
         self::assertEquals($frozen, $b1());
     }
 }

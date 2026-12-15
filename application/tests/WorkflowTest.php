@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Tests;
 
+use App\Finance\RedxBook;
+use App\Finance\Settlement;
 use App\Inventory\Balance;
 use App\Inventory\Inventory;
 use App\Models\User;
@@ -106,7 +108,7 @@ final class WorkflowTest extends OrderTestCase
         $peer = new Process([PHP_BINARY, __DIR__.'/lifecycle-worker.php']);
         $peer->setInput(json_encode($second, JSON_THROW_ON_ERROR));
         DB::listen(function (QueryExecuted $event) use ($peer) {
-            if ($peer->isStarted() || ! preg_match('/^insert into .(order_events|stock_events|financial_events). /', $event->sql)) {
+            if ($peer->isStarted() || ! preg_match('/^insert into .(order_events|stock_events|financial_events|redx_entries). /', $event->sql)) {
                 return;
             }
             $peer->start();
@@ -123,6 +125,19 @@ final class WorkflowTest extends OrderTestCase
         $winner();
         self::assertSame(0, $peer->wait());
         self::assertSame($expected, explode(':', $peer->getOutput())[1]);
+    }
+
+    public function test_competing_batches_cannot_consume_the_same_gross(): void
+    {
+        $ref = $this->packed();
+        $this->runCommand($this->dispatch($ref));
+        $order = $this->order($ref);
+        $this->runCommand($this->command($ref, 'collection', ['finance' => 0, 'verified' => true, 'amount' => 127000]));
+        $data = ['kind' => 'batch', 'version' => RedxBook::read()->version, 'net' => 127000,
+            'lines' => [['key' => $order->id.'-2', 'finance' => 1, 'amount' => 127000]]];
+        $this->race(fn () => Settlement::record($this->manual, random_bytes(32), $data),
+            ['action' => 'settle', 'data' => $data]);
+        self::assertSame([3 => 127000], RedxBook::read()->used[$order->id.'-2']);
     }
 
     public function test_competing_return_requests_and_inspections_use_the_order_lock_and_version(): void

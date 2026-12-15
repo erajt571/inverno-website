@@ -6,6 +6,7 @@ namespace App\Orders;
 
 use App\Catalogue\Piece;
 use App\Finance\Ledger;
+use App\Finance\SettlementQueue;
 use App\Inventory\Inventory;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
@@ -33,6 +34,7 @@ final class StudioRead
             'home' => $this->home(),
             'orders' => $this->orders($input),
             'payments' => $this->refunds($input['page'] ?? 1),
+            'settlements' => ['redx' => SettlementQueue::page()],
             'cases' => $this->cases($input['page'] ?? 1),
             'deliveries' => $this->deliveries($input['page'] ?? 1),
             'order' => $this->order($id),
@@ -50,7 +52,7 @@ final class StudioRead
             ->selectRaw('status, COUNT(*) as count')->pluck('count', 'status');
         $stock = $this->stock();
 
-        return ['counts' => $queues, 'cases' => $this->openCases()->count(), 'deliveries' => $this->pendingDeliveries()->count(), 'refunds' => Ledger::queue()->count(), 'issues' => count(array_filter($stock, fn ($v) => $v['issue'])),
+        return ['settlements' => SettlementQueue::page(true)['urgent'], 'counts' => $queues, 'cases' => $this->openCases()->count(), 'deliveries' => $this->pendingDeliveries()->count(), 'refunds' => Ledger::queue()->count(), 'issues' => count(array_filter($stock, fn ($v) => $v['issue'])),
             'unknown' => count(array_filter($stock, fn ($v) => ! $v['blocked'] && ! $v['balance'] && $v['active'])),
             'recent' => $this->orders(['state' => 'pending'], home: true)['rows']];
     }

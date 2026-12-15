@@ -1,5 +1,6 @@
 <?php
 
+use App\Finance\Settlement;
 use App\Inventory\Inventory;
 use App\Models\User;
 use App\Orders\Channel;
@@ -23,6 +24,7 @@ $channel = Channel::instagram($owner, 1);
 echo DB::scalar('SELECT CONNECTION_ID()').':';
 try {
     match ($input['action']) {
+        'settle' => Settlement::record($channel, random_bytes(32), $input['data']),
         'direct' => (new PendingOrders(random_bytes(32)))->createConfirmed($channel, random_bytes(32), $input['body'], Zone::Inside),
         'restock', 'correct' => (new Inventory)->record($owner, 1, random_bytes(32), $input),
         default => (new Lifecycle)->perform($channel, random_bytes(32), $input),

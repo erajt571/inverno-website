@@ -256,7 +256,7 @@ final class CaseBook
         } elseif ($step === 'collection' && $stage === 'shipped') {
             $amount = $p['amount'] ?? null;
             abort_unless(($amount === null && ($p['withdraw'] ?? false) === true) || (is_int($amount) && ! isset($p['withdraw'])), 422);
-            $parts = $this->shipments[$number]->collect($p, $entry, $amount, $funds);
+            $parts = $this->shipments[$number]->collect($p, $entry, $amount, $funds, $now);
         } elseif (in_array($step, ['receive_back', 'inspect_back'], true) && $stage === 'shipped') {
             $this->disposition($c['back'], $p, $step === 'inspect_back', false);
         } elseif ($step === 'resolve' && in_array($stage, ['review', 'shipped'], true)) {
@@ -317,10 +317,31 @@ final class CaseBook
         return false;
     }
 
+    /** @return list<array<string,mixed>> */
+    public function receivables(): array
+    {
+        $rows = [];
+        foreach ($this->shipments as $number => $shipment) {
+            $c = $this->cases[$number];
+            $rows[] = $shipment->receivable($shipment->gross === null ? $c['due'] : $c['cod'], $number, $c['cod']);
+        }
+
+        return $rows;
+    }
+
+    // A reviewed collection correction can reopen financial work. Keep the
+    // existing agreement, inspection, shipment, deadlines and transfers.
+    public function reopen(int $number): void
+    {
+        if (($this->cases[$number]['stage'] ?? null) === 'resolved') {
+            $this->cases[$number]['stage'] = isset($this->shipments[$number]) ? 'shipped' : 'review';
+        }
+    }
+
     // Own courier receipts first. Only the remainder can cover another parcel.
     // An in-flight COD cannot be charged twice when another case is opened.
     /** @return array<int,array<int,int>> */
-    public function allocate(Funds $funds): array
+    public function allocate(Funds $funds, bool $review = false): array
     {
         $needs = $this->liabilities();
         $splits = [];
@@ -355,6 +376,9 @@ final class CaseBook
             } else {
                 $c = &$this->cases[$number];
                 $c['due'] = $amount - $take;
+                if ($review && $c['due']) {
+                    $this->reopen($number);
+                }
                 abort_if($c['stage'] === 'resolved' && $c['due'], 409, 'Outstanding case work');
                 unset($c);
             }

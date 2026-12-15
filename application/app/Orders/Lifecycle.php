@@ -24,9 +24,9 @@ final class Lifecycle
         'dispatch' => ['handed_over', 'tracking', 'exception', 'exception_verified', 'exact_agreed'],
         'receipt' => ['amount', 'method', 'proof', 'verified', 'reason'],
         'outcome' => ['lines', 'day', 'fee', 'agreed', 'verified', 'reason', 'previous'],
-        'collection' => ['amount', 'verified', 'reason', 'previous', 'withdraw'],
+        'collection' => ['amount', 'verified', 'reason', 'previous', 'withdraw', 'settlement'],
         'refund' => ['amount', 'method', 'proof', 'verified', 'exact_agreed', 'case_no'],
-        'case' => ['step', 'case_no', 'payload', 'verified'],
+        'case' => ['step', 'case_no', 'payload', 'verified', 'settlement'],
         'reverse' => ['amount', 'original', 'verified', 'reason'],
         'correct_tracking' => ['tracking'],
     ];

@@ -6,6 +6,8 @@ namespace App\Orders;
 
 use App\Integrity\Poisha;
 use App\Pricing\Advanced\AdvancedPrice;
+use App\Pricing\Advanced\OverridePrice;
+use App\Pricing\Advanced\OverrideRequest;
 use App\Pricing\Agreement;
 use App\Pricing\NetPrice;
 use App\Pricing\Offers;
@@ -25,7 +27,7 @@ final readonly class Quote
      * @param  list<array<string,mixed>>  $lines
      * @param  array<string,mixed>  $terms
      */
-    private function __construct(public array $lines, public array $terms, public string $fingerprint, public NetPrice|AdvancedPrice $price) {}
+    private function __construct(public array $lines, public array $terms, public string $fingerprint, public NetPrice|AdvancedPrice|OverridePrice $price) {}
 
     /**
      * Both preview and submission take the same current reads inside their transaction.
@@ -33,10 +35,18 @@ final readonly class Quote
      *
      * @param  array<mixed>  $items
      */
-    public static function locked(Channel $channel, array $items, Zone $zone, #[\SensitiveParameter] mixed $coupon = ''): self
-    {
+    public static function locked(
+        Channel $channel,
+        array $items,
+        Zone $zone,
+        #[\SensitiveParameter] mixed $coupon = '',
+        #[\SensitiveParameter] ?OverrideRequest $override = null,
+    ): self {
         if (DB::transactionLevel() === 0) {
             throw new LogicException('A quotation requires a transaction.');
+        }
+        if ($override !== null) {
+            abort_unless($channel->source === 'instagram' && Offers::overrideEnabled(), 403, 'Promotional overrides unavailable');
         }
         $basket = self::basket($items);
         Offers::lock();
@@ -60,13 +70,51 @@ final readonly class Quote
             $gross = $gross->plus(new Poisha($row['line_total']));
         }
         $gross->plus(new Poisha(max($fees)));
-        $price = Agreement::evaluateLive(Agreement::scope($lines), $fees, [], Rule::coupon($coupon));
+        $scoped = Agreement::scope($lines);
+        $couponDigest = Rule::coupon($coupon);
+
+        if ($override !== null) {
+            $epoch = $channel->ownerEpoch();
+            $price = Agreement::evaluateLiveOverride($scoped, $fees, [], $couponDigest, $override, $channel->actor(), $epoch);
+            $terms = ['policy_version' => $policy->version, 'terms' => $policy->terms,
+                'zone' => $zone->value, 'delivery_agreed' => $zone !== Zone::Unknown] + $price->totals();
+            $bytes = json_encode(['override_quote', $channel->actor(), $epoch, $zone->value, $lines, $terms, $price->proposalSeal()], JSON_THROW_ON_ERROR);
+
+            return new self($lines, $terms, hash_hmac('sha256', "quote\0".$bytes, Crypt::getKey()), $price);
+        }
+
+        $price = Agreement::evaluateLive($scoped, $fees, [], $couponDigest);
         $terms = ['policy_version' => $policy->version, 'terms' => $policy->terms,
             'zone' => $zone->value, 'delivery_agreed' => $zone !== Zone::Unknown] + $price->totals();
         $priceMaterial = $price instanceof AdvancedPrice ? $price->seal() : $price->data;
         $bytes = json_encode([$channel->actor(), $lines, $terms, $priceMaterial], JSON_THROW_ON_ERROR);
 
         return new self($lines, $terms, hash_hmac('sha256', "quote\0".$bytes, Crypt::getKey()), $price);
+    }
+
+    /**
+     * Studio-safe quotation payload for P4E2B2 presentation contracts.
+     *
+     * @param  ?array<string,mixed>  $overrideOptions
+     * @return array<string,mixed>
+     */
+    public function studioPayload(?array $overrideOptions = null): array
+    {
+        $payload = [
+            'lines' => $this->lines,
+            'terms' => $this->terms,
+            'fingerprint' => $this->fingerprint,
+            'price' => Agreement::displayPrice($this->price, studio: true),
+        ];
+        if ($this->price instanceof OverridePrice || $overrideOptions !== null) {
+            $payload['selection_mode'] = $this->price instanceof OverridePrice ? $this->price->selectionMode() : 'automatic';
+            $payload['override'] = $this->price instanceof OverridePrice ? OverridePrice::studioSummary($this->price->data) : null;
+        }
+        if ($overrideOptions !== null) {
+            $payload['override_options'] = $overrideOptions;
+        }
+
+        return $payload;
     }
 
     /**

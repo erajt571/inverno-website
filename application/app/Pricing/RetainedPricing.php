@@ -8,6 +8,8 @@ use App\Pricing\Advanced\AdvancedEvaluator;
 use App\Pricing\Advanced\AdvancedPrice;
 use App\Pricing\Advanced\Compatibility;
 use App\Pricing\Advanced\ExactMath;
+use App\Pricing\Advanced\OverridePrice;
+use App\Pricing\Advanced\OverrideRequest;
 use App\Pricing\Advanced\PricingException;
 use App\Pricing\Advanced\RuleDefinition;
 use App\Pricing\Advanced\Workload;
@@ -38,24 +40,33 @@ final readonly class RetainedPricing
         private array $winningMerchRules,
         private Compatibility $winningCompat,
         private array $winningAvail,
-        private int $compatVersion,
+        private ?int $compatVersion,
         private ?string $sealedCoupon,
         private int $originalMerchandise,
         private array $sealedWinningSummary,
     ) {}
 
     /**
-     * Build a RetainedPricing evaluator for a shipped bdt-net-v3 revision with winning merchandise offers.
-     * Returns null for bdt-whole-v1, bdt-net-v2, or bdt-net-v3 orders without winning merchandise offers.
+     * Build a RetainedPricing evaluator for a shipped bdt-net-v3 or alternative bdt-net-v4 revision
+     * with winning merchandise offers.
+     *
+     * Returns null for bdt-whole-v1, bdt-net-v2, discretionary bdt-net-v4 overrides (which use
+     * original allocated net amounts without fictional campaign recalculation), or revisions without
+     * winning merchandise campaigns. For alternative bdt-net-v4 overrides, uses ONLY the actual
+     * selected sealed campaign(s), never discarded automatic winners.
      *
      * @param  array<int, object>  $shippedLines  Keyed by order_lines.id
      */
     public static function fromRevision(object $revision, array $shippedLines): ?self
     {
-        if (($revision->pricing_version ?? null) !== AdvancedPrice::VERSION) {
+        $version = $revision->pricing_version ?? null;
+        if (! in_array($version, [AdvancedPrice::VERSION, OverridePrice::VERSION], true)) {
             return null;
         }
         $data = Agreement::data($revision);
+        if ($version === OverridePrice::VERSION && ($data['selection_mode'] ?? null) === OverrideRequest::MODE_DISCRETIONARY) {
+            return null;
+        }
         $scenario = $data['scenarios'][0] ?? null;
         if (! is_array($scenario)) {
             abort(409, 'Check pricing seal');
@@ -71,7 +82,10 @@ final readonly class RetainedPricing
             return null;
         }
 
-        [$applicableDefs, , $compatVersion] = Agreement::advancedRulesAndCompatibility($data);
+        [$applicableDefs, , $compatVersion] = Agreement::advancedRulesAndCompatibility(
+            $data,
+            allowNullCompatForOverride: $version === OverridePrice::VERSION,
+        );
 
         $defByCampaign = [];
         foreach ($applicableDefs as $def) {

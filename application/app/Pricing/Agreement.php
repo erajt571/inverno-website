@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace App\Pricing;
 
+use App\Orders\Channel;
 use App\Pricing\Advanced\AdvancedEvaluator;
 use App\Pricing\Advanced\AdvancedPrice;
 use App\Pricing\Advanced\BasketLine;
 use App\Pricing\Advanced\Compatibility;
+use App\Pricing\Advanced\OverridePrice;
+use App\Pricing\Advanced\OverrideRequest;
 use App\Pricing\Advanced\PricingException;
 use App\Pricing\Advanced\RuleDefinition;
 use App\Pricing\Advanced\Workload;
@@ -42,6 +45,9 @@ final class Agreement
     public static function display(object $r, bool $studio = false): array
     {
         $data = self::data($r);
+        if (($r->pricing_version ?? null) === OverridePrice::VERSION) {
+            return $studio ? OverridePrice::studioScenarios($data) : OverridePrice::customerScenarios($data);
+        }
         if (($r->pricing_version ?? null) === AdvancedPrice::VERSION) {
             return $studio ? AdvancedPrice::studioScenarios($data) : AdvancedPrice::customerScenarios($data);
         }
@@ -50,13 +56,66 @@ final class Agreement
     }
 
     /** @return NetPrice|list<array<string,mixed>> */
-    public static function displayPrice(NetPrice|AdvancedPrice $price, bool $studio = false): NetPrice|array
+    public static function displayPrice(NetPrice|AdvancedPrice|OverridePrice $price, bool $studio = false): NetPrice|array
     {
+        if ($price instanceof OverridePrice) {
+            return $studio ? OverridePrice::studioScenarios($price->data) : OverridePrice::customerScenarios($price->data);
+        }
         if ($price instanceof AdvancedPrice) {
             return $studio ? AdvancedPrice::studioScenarios($price->data) : AdvancedPrice::customerScenarios($price->data);
         }
 
         return $price;
+    }
+
+    /**
+     * Owner-only Studio presentation summary for a sealed bdt-net-v4 revision (null for automatic revisions).
+     * Never expose this projection on customer-facing endpoints.
+     *
+     * @return ?array<string,mixed>
+     */
+    public static function overrideSummary(object $r): ?array
+    {
+        if (($r->pricing_version ?? null) !== OverridePrice::VERSION) {
+            return null;
+        }
+
+        return OverridePrice::studioSummary(self::data($r));
+    }
+
+    /**
+     * Owner-only P4E2B2 Studio options payload describing available alternative eligible offers
+     * and discretionary merchandise discount bounds for an Instagram order quote or amendment.
+     *
+     * @param  list<array<string,mixed>>  $scopedLines
+     * @param  list<int>  $fees
+     * @param  list<int>  $held
+     * @return array<string,mixed>
+     */
+    public static function studioOverrideOptions(array $scopedLines, array $fees, array $held, ?string $coupon): array
+    {
+        $active = Offers::activeSet($held);
+        $now = now('UTC')->toDateTimeString();
+        $gross = 0;
+        foreach ($scopedLines as $line) {
+            $gross += (int) $line['line_total'];
+        }
+        $alternatives = AdvancedEvaluator::eligibleOptions(
+            $scopedLines,
+            $fees,
+            $active['rules'],
+            $active['compatibility'],
+            $now,
+            $coupon,
+            $active['availability'],
+        );
+
+        return [
+            'reason_codes' => OverrideRequest::REASON_CODES,
+            'max_discretionary_discount' => $gross,
+            'attestation_notice' => OverrideRequest::ATTESTATION_NOTICE,
+            'eligible_alternatives' => $alternatives,
+        ];
     }
 
     /** @return list<int> */
@@ -80,7 +139,7 @@ final class Agreement
         if ($data === []) {
             return [];
         }
-        if (($r->pricing_version ?? null) === AdvancedPrice::VERSION) {
+        if (in_array($r->pricing_version ?? null, [AdvancedPrice::VERSION, OverridePrice::VERSION], true)) {
             if ($scenario !== null) {
                 return array_map('intval', $data['scenarios'][$scenario]['campaigns'] ?? []);
             }
@@ -113,9 +172,9 @@ final class Agreement
     }
 
     /** @return list<int> */
-    public static function priceCampaigns(NetPrice|AdvancedPrice $price, int $scenario = 0): array
+    public static function priceCampaigns(NetPrice|AdvancedPrice|OverridePrice $price, int $scenario = 0): array
     {
-        if ($price instanceof AdvancedPrice) {
+        if ($price instanceof AdvancedPrice || $price instanceof OverridePrice) {
             return $price->selectedCampaigns($scenario);
         }
         $cid = $price->data['scenarios'][$scenario]['campaign'] ?? null;
@@ -139,13 +198,18 @@ final class Agreement
     }
 
     /**
-     * Load immutable published RuleDefinitions and verify canonical non-null compatibility snapshot
-     * binding (M1) for a persisted bdt-net-v3 pricing document.
+     * Load immutable published RuleDefinitions and verify canonical compatibility snapshot
+     * binding (M1) for a persisted bdt-net-v3 or bdt-net-v4 pricing document.
+     *
+     * For bdt-net-v3, compatibility.version must ALWAYS be a positive integer.
+     * For bdt-net-v4 ($allowNullCompatForOverride = true), compatibility.version may be null
+     * ONLY when pairs is empty and all applicable rules are simple types (stores without any
+     * offer_compatibilities snapshot at revision creation).
      *
      * @param  array<string,mixed>  $data
-     * @return array{list<RuleDefinition>, Compatibility, int, array<int,int>}
+     * @return array{list<RuleDefinition>, Compatibility, ?int, array<int,int>}
      */
-    public static function advancedRulesAndCompatibility(array $data): array
+    public static function advancedRulesAndCompatibility(array $data, bool $allowNullCompatForOverride = false): array
     {
         $applicable = $data['applicable'] ?? null;
         $compatData = $data['compatibility'] ?? null;
@@ -173,7 +237,23 @@ final class Agreement
         $compatVersion = $compatData['version'];
         $storedPairs = $compatData['pairs'];
         abort_unless(is_array($storedPairs) && array_is_list($storedPairs), 409, 'Check offer compatibility history');
-        // M1: persisted bdt-net-v3 documents must anchor to a non-null authoritative offer_compatibilities snapshot.
+
+        if ($compatVersion === null && $allowNullCompatForOverride) {
+            abort_unless($storedPairs === [], 409, 'Check offer compatibility history');
+            foreach ($ruleDefs as $def) {
+                abort_unless(in_array($def->type, RuleDefinition::SIMPLE_TYPES, true), 409, 'Check offer compatibility history');
+            }
+            try {
+                $compat = Compatibility::none($ruleDefs);
+                Workload::assertValid($ruleDefs, $compat);
+            } catch (PricingException) {
+                abort(409, 'Check offer compatibility workload');
+            }
+
+            return [$ruleDefs, $compat, null, $applicableMap];
+        }
+
+        // M1: persisted bdt-net-v3 documents (and bdt-net-v4 with any compatibility snapshot) must anchor to offer_compatibilities.
         abort_unless(is_int($compatVersion) && $compatVersion > 0, 409, 'Check offer compatibility history');
 
         $snap = Offers::compatibilitySnapshot($compatVersion);
@@ -207,8 +287,11 @@ final class Agreement
 
     /** @param list<array<string,mixed>> $lines
      * @return array<string,mixed> */
-    public static function replay(object $r, array $lines): array
+    public static function replay(object $r, array $lines, ?string $orderSource = null): array
     {
+        if (($r->pricing_version ?? null) === OverridePrice::VERSION) {
+            return self::replayOverride($r, $lines, $orderSource);
+        }
         if (($r->pricing_version ?? null) === AdvancedPrice::VERSION) {
             return self::replayAdvanced($r, $lines);
         }
@@ -286,26 +369,106 @@ final class Agreement
         return ['version' => 3, 'seal' => hash('sha256', $r->pricing), 'scenarios' => $net];
     }
 
+    /** @param list<array<string,mixed>> $lines
+     * @return array<string,mixed> */
+    private static function replayOverride(object $r, array $lines, ?string $orderSource): array
+    {
+        $source = $orderSource;
+        if ($source === null && isset($r->order_id)) {
+            $source = DB::table('orders')->where('id', $r->order_id)->value('source');
+        }
+        abort_unless($source === 'instagram', 409, 'Check pricing seal');
+
+        $data = self::data($r);
+        $scoped = self::scope($lines);
+        try {
+            $basketLines = BasketLine::normalizeAll($scoped)['lines'];
+            OverridePrice::verify($data, $basketLines, requireRecordedAt: true);
+            $storedReq = OverrideRequest::fromStoredData($data['override']);
+        } catch (PricingException) {
+            abort(409, 'Check pricing seal');
+        }
+
+        $attestation = $data['override']['attestation'];
+        abort_unless(
+            isset($r->agreed_at) && $attestation['recorded_at'] === $r->agreed_at,
+            409,
+            'Check pricing seal',
+        );
+        if (isset($r->operation_id)) {
+            abort_unless(
+                DB::table('operations')->where('id', $r->operation_id)->whereIn('action', ['order.pending', 'order.change'])->exists(),
+                409,
+                'Check pricing seal',
+            );
+        }
+
+        [$ruleDefs, $compat, $compatVersion, $applicableMap] = self::advancedRulesAndCompatibility($data, allowNullCompatForOverride: true);
+        $availability = array_fill_keys(array_keys($applicableMap), true);
+        try {
+            $price = AdvancedEvaluator::evaluateOverride(
+                $scoped,
+                array_column($data['scenarios'], 'gross_fee'),
+                $ruleDefs,
+                $compat,
+                '',
+                $data['coupon'],
+                $availability,
+                $compatVersion,
+                $storedReq,
+                $attestation['actor'],
+                $attestation['epoch'],
+            )->withRecordedAt($attestation['recorded_at']);
+        } catch (PricingException) {
+            abort(409, 'Check pricing seal');
+        }
+
+        abort_unless($price->encode() === $r->pricing && count($price->fees()) === ($r->delivery_agreed ? 1 : 2), 409, 'Check pricing seal');
+        foreach ($price->totals() as $key => $value) {
+            abort_unless($value === $r->$key, 409, 'Check pricing totals');
+        }
+
+        $ids = [];
+        foreach ($lines as $line) {
+            $ids[$line['sku_id']][$line['edition_id']] = $line['id'];
+        }
+        $net = [];
+        foreach ($data['scenarios'] as $scenario) {
+            $parts = [];
+            foreach ($scenario['lines'] as $line) {
+                $parts[$ids[$line['sku']][$line['edition']]] = AdvancedPrice::sliceLine($line, 0, $line['qty']);
+            }
+            $net[] = ['lines' => $parts, 'delivery' => $scenario['fee']];
+        }
+
+        return [
+            'version' => 4,
+            'seal' => hash('sha256', $r->pricing),
+            'selection_mode' => $data['selection_mode'],
+            'scenarios' => $net,
+        ];
+    }
+
     /** @param list<array<string,mixed>> $old
      * @param list<array<string,mixed>> $lines
      * @param list<int> $fees
      * @param array<string,mixed> $input */
-    public static function amend(object $order, object $r, array $old, array $lines, array $fees, array $input): NetPrice|AdvancedPrice
+    public static function amend(object $order, object $r, array $old, array $lines, array $fees, array $input, ?Channel $channel = null): NetPrice|AdvancedPrice|OverridePrice
     {
-        return self::amendWithBasis($order, $r, $old, $lines, $fees, $input)['price'];
+        return self::amendWithBasis($order, $r, $old, $lines, $fees, $input, $channel)['price'];
     }
 
     /**
      * Evaluate a pre-dispatch amendment and return both the authoritative price and an explicit
      * Studio presentation contract (L2) describing whether existing agreed promotions were preserved
-     * while unrelated additions were priced at gross, or whether live recalculation applied.
+     * while unrelated additions were priced at gross, or whether live recalculation / D3 override applied.
      *
      * @param  list<array<string,mixed>>  $old
      * @param  list<array<string,mixed>>  $lines
      * @param  list<int>  $fees
      * @param  array<string,mixed>  $input
      * @return array{
-     *     price: NetPrice|AdvancedPrice,
+     *     price: NetPrice|AdvancedPrice|OverridePrice,
      *     basis: array{
      *         mode: string,
      *         explicit_reprice_available: bool,
@@ -314,8 +477,52 @@ final class Agreement
      *     }
      * }
      */
-    public static function amendWithBasis(object $order, object $r, array $old, array $lines, array $fees, array $input): array
+    public static function amendWithBasis(object $order, object $r, array $old, array $lines, array $fees, array $input, ?Channel $channel = null): array
     {
+        if (array_key_exists('override', $input)) {
+            abort_unless($order->source === 'instagram' && Offers::overrideEnabled() && $channel !== null, 403, 'Promotional overrides unavailable');
+            $epoch = $channel->ownerEpoch();
+            $reprice = $input['reprice'] ?? false;
+            abort_unless(is_bool($reprice), 422);
+            try {
+                $overrideReq = OverrideRequest::fromInput($input['override'], requireCommitConsent: false, allowAutomatic: true);
+            } catch (PricingException $e) {
+                abort($e->httpStatus, $e->getMessage());
+            }
+            abort_if($reprice && $overrideReq !== null, 422, 'Cannot combine automatic repricing with an override.');
+
+            $data = self::data($r);
+            $held = $order->status === 'pending' ? [] : self::selectedCampaigns($r, 0);
+            $coupon = array_key_exists('coupon', $input) ? Rule::coupon($input['coupon']) : ($data['coupon'] ?? null);
+            $new = self::scope($lines);
+
+            if ($overrideReq === null) {
+                return [
+                    'price' => self::evaluateLive($new, $fees, $held, $coupon),
+                    'basis' => [
+                        'mode' => 'live_reprice',
+                        'explicit_reprice_available' => false,
+                        'preserved_campaigns' => [],
+                        'unpriced_added_skus' => [],
+                    ],
+                ];
+            }
+
+            return [
+                'price' => self::evaluateLiveOverride($new, $fees, $held, $coupon, $overrideReq, $channel->actor(), $epoch),
+                'basis' => [
+                    'mode' => 'override_'.$overrideReq->mode,
+                    'explicit_reprice_available' => false,
+                    'preserved_campaigns' => [],
+                    'unpriced_added_skus' => [],
+                ],
+            ];
+        }
+
+        if (($r->pricing_version ?? null) === OverridePrice::VERSION) {
+            return self::amendOverride($order, $r, $old, $lines, $fees, $input, $channel);
+        }
+
         if (($r->pricing_version ?? null) === AdvancedPrice::VERSION) {
             return self::amendAdvanced($order, $r, $old, $lines, $fees, $input);
         }
@@ -557,6 +764,162 @@ final class Agreement
     }
 
     /**
+     * Material amendment handler for existing bdt-net-v4 override revisions when no new explicit
+     * override payload was submitted.
+     *
+     * - Preserves unaffected sealed discretionary or alternative overrides across contact updates
+     *   and unknown-zone resolution without silent expiry/pause repricing.
+     * - For alternative overrides, adding unrelated lines preserves untouched selected alternative
+     *   allocations while pricing newly added lines at gross (`mode = 'preserved_override_winners'`,
+     *   `explicit_reprice_available = true`).
+     * - For discretionary overrides, ANY basket change or zone change outside the sealed fee set
+     *   fails closed (never silently propagates a discretionary discount onto newly added items).
+     * - Affected commercial changes fail closed unless explicit `reprice = true` (returning to
+     *   automatic pricing) or a new explicit `override` with renewed agreement is submitted.
+     *
+     * @param  list<array<string,mixed>>  $old
+     * @param  list<array<string,mixed>>  $lines
+     * @param  list<int>  $fees
+     * @param  array<string,mixed>  $input
+     * @return array{
+     *     price: NetPrice|AdvancedPrice|OverridePrice,
+     *     basis: array{
+     *         mode: string,
+     *         explicit_reprice_available: bool,
+     *         preserved_campaigns: list<int>,
+     *         unpriced_added_skus: list<int>
+     *     }
+     * }
+     */
+    private static function amendOverride(object $order, object $r, array $old, array $lines, array $fees, array $input, ?Channel $channel): array
+    {
+        abort_unless($order->source === 'instagram' && $channel !== null, 403, 'Promotional overrides unavailable');
+        $epoch = $channel->ownerEpoch();
+        $data = self::data($r);
+        $oldFees = array_column($data['scenarios'], 'gross_fee');
+        $selected0 = self::selectedCampaigns($r, 0);
+        $held = $order->status === 'pending' ? [] : $selected0;
+        $coupon = $data['coupon'] ?? null;
+        $before = self::scope($old);
+        $new = self::scope($lines);
+        $changedCoupon = array_key_exists('coupon', $input) && ($coupon = Rule::coupon($input['coupon'])) !== ($data['coupon'] ?? null);
+        $reprice = $input['reprice'] ?? false;
+        abort_unless(is_bool($reprice), 422);
+
+        $sameItemsAndFees = $old === $lines && array_diff($fees, $oldFees) === [];
+        if ($reprice) {
+            $capacityExhausted = $order->status === 'pending' && $r->delivery_agreed
+                && $selected0 !== [] && Offers::anyFull($selected0);
+            abort_unless($capacityExhausted || ! $sameItemsAndFees || $changedCoupon, 409, 'Keep agreed offer');
+
+            return [
+                'price' => self::evaluateLive($new, $fees, $held, $coupon),
+                'basis' => [
+                    'mode' => 'live_reprice',
+                    'explicit_reprice_available' => false,
+                    'preserved_campaigns' => [],
+                    'unpriced_added_skus' => [],
+                ],
+            ];
+        }
+
+        if ($changedCoupon) {
+            abort(409, 'Coupon change affects override terms. Agree a new override or automatic pricing.');
+        }
+
+        [$applicableDefs, $applicableCompat, $compatVersion, $applicableMap] = self::advancedRulesAndCompatibility($data, allowNullCompatForOverride: true);
+        try {
+            $storedReq = OverrideRequest::fromStoredData($data['override']);
+        } catch (PricingException) {
+            abort(409, 'Check pricing seal');
+        }
+
+        if ($sameItemsAndFees) {
+            return [
+                'price' => AdvancedEvaluator::evaluateOverride(
+                    $new,
+                    $fees,
+                    $applicableDefs,
+                    $applicableCompat,
+                    '',
+                    $coupon,
+                    array_fill_keys(array_keys($applicableMap), true),
+                    $compatVersion,
+                    $storedReq,
+                    $channel->actor(),
+                    $epoch,
+                ),
+                'basis' => [
+                    'mode' => 'preserved_override',
+                    'explicit_reprice_available' => false,
+                    'preserved_campaigns' => self::selectedCampaigns($r, null),
+                    'unpriced_added_skus' => [],
+                ],
+            ];
+        }
+
+        if ($storedReq->mode === OverrideRequest::MODE_DISCRETIONARY) {
+            abort(409, 'Discretionary discount cannot be applied automatically to changed items or delivery zone. Agree a new override or automatic pricing.');
+        }
+
+        // Alternative override with changed items/fees: preserve untouched selected alternative campaigns
+        // only when no selected campaign is affected and the delivery fee remains within the sealed fee set.
+        $beforeBasket = BasketLine::normalizeAll($before)['lines'];
+        $newBasket = BasketLine::normalizeAll($new)['lines'];
+        $winnerIds = self::selectedCampaigns($r, null);
+        $touchedWinners = [];
+        $untouchedWinners = [];
+        foreach ($applicableDefs as $def) {
+            if (! in_array($def->campaign, $winnerIds, true)) {
+                continue;
+            }
+            if (self::ruleTouched($def, $beforeBasket, $newBasket, $oldFees, $fees)) {
+                $touchedWinners[] = $def;
+            } else {
+                $untouchedWinners[] = $def;
+            }
+        }
+
+        if ($winnerIds !== [] && $touchedWinners === [] && array_diff($fees, $oldFees) === []) {
+            $retainedIds = array_map(static fn (RuleDefinition $d): int => $d->campaign, $untouchedWinners);
+            sort($retainedIds, SORT_NUMERIC);
+            $retainedSet = array_fill_keys($retainedIds, true);
+            $retainedPairs = array_values(array_filter(
+                $data['compatibility']['pairs'],
+                static fn (array $p): bool => isset($retainedSet[$p[0]], $retainedSet[$p[1]]),
+            ));
+            $retainedCompat = $retainedPairs === []
+                ? Compatibility::none($untouchedWinners)
+                : Compatibility::fromPairs($retainedPairs, $untouchedWinners);
+            $addedSkus = self::addedSkus($old, $lines);
+
+            return [
+                'price' => AdvancedEvaluator::evaluateOverride(
+                    $new,
+                    $fees,
+                    $untouchedWinners,
+                    $retainedCompat,
+                    '',
+                    $coupon,
+                    $retainedSet,
+                    $compatVersion,
+                    $storedReq,
+                    $channel->actor(),
+                    $epoch,
+                ),
+                'basis' => [
+                    'mode' => 'preserved_override_winners',
+                    'explicit_reprice_available' => true,
+                    'preserved_campaigns' => $retainedIds,
+                    'unpriced_added_skus' => $addedSkus,
+                ],
+            ];
+        }
+
+        abort(409, 'Override terms affected by change. Agree a new override or automatic pricing.');
+    }
+
+    /**
      * Sorted unique SKU IDs whose quantity increased or was newly introduced in the edited basket.
      *
      * @param  list<array<string,mixed>>  $old
@@ -615,6 +978,46 @@ final class Agreement
         }
 
         return NetPrice::best($scopedLines, $fees, $active['simple_rules'], $now, $coupon);
+    }
+
+    /**
+     * Evaluate a live D3 Instagram promotional override inside a locked transaction using authoritative
+     * published offers, compatibility snapshot, and D2 redemption availability.
+     *
+     * @param  list<array<string,mixed>>  $scopedLines
+     * @param  list<int>  $fees
+     * @param  list<int>  $held
+     */
+    public static function evaluateLiveOverride(
+        array $scopedLines,
+        array $fees,
+        array $held,
+        ?string $coupon,
+        OverrideRequest $override,
+        string $actor,
+        int $epoch,
+    ): OverridePrice {
+        abort_unless(Offers::overrideEnabled(), 403, 'Promotional overrides unavailable');
+        $active = Offers::activeSet($held);
+        $now = now('UTC')->toDateTimeString();
+
+        try {
+            return AdvancedEvaluator::evaluateOverride(
+                $scopedLines,
+                $fees,
+                $active['rules'],
+                $active['compatibility'],
+                $now,
+                $coupon,
+                $active['availability'],
+                $active['compatibility_version'],
+                $override,
+                $actor,
+                $epoch,
+            );
+        } catch (PricingException $e) {
+            abort($e->httpStatus, $e->getMessage());
+        }
     }
 
     /**

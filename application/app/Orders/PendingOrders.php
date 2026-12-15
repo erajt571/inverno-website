@@ -7,7 +7,12 @@ namespace App\Orders;
 use App\Finance\Ledger;
 use App\Identity\GuestSecret;
 use App\Integrity\Operation;
+use App\Pricing\Advanced\OverridePrice;
+use App\Pricing\Advanced\OverrideRequest;
+use App\Pricing\Advanced\PricingException;
+use App\Pricing\Agreement;
 use App\Pricing\Offers;
+use App\Pricing\Rule;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -28,12 +33,68 @@ final readonly class PendingOrders
     }
 
     /** @param array<mixed> $items */
-    public function quote(Channel $channel, array $items, Zone $zone = Zone::Unknown, #[SensitiveParameter] mixed $coupon = ''): Quote
-    {
-        return DB::transaction(function () use ($channel, $items, $zone, $coupon) {
+    public function quote(
+        Channel $channel,
+        array $items,
+        Zone $zone = Zone::Unknown,
+        #[SensitiveParameter] mixed $coupon = '',
+        #[SensitiveParameter] mixed $override = null,
+    ): Quote {
+        $overrideReq = null;
+        if ($override !== null) {
+            abort_unless($channel->source === 'instagram' && Offers::overrideEnabled(), 403, 'Promotional overrides unavailable');
+            try {
+                $overrideReq = OverrideRequest::fromInput($override, requireCommitConsent: false, allowAutomatic: true);
+            } catch (PricingException $e) {
+                abort($e->httpStatus, $e->getMessage());
+            }
+        }
+
+        return DB::transaction(function () use ($channel, $items, $zone, $coupon, $overrideReq) {
             $channel->authorize();
 
-            return Quote::locked($channel, $items, $zone, $coupon);
+            return Quote::locked($channel, $items, $zone, $coupon, $overrideReq);
+        }, 3);
+    }
+
+    /**
+     * Studio quotation transaction returning the authoritative quote alongside locked P4E2B2
+     * override eligibility options when Instagram overrides are enabled.
+     *
+     * @param  array<mixed>  $items
+     * @return array<string,mixed>
+     */
+    public function studioQuote(
+        Channel $channel,
+        array $items,
+        Zone $zone = Zone::Unknown,
+        #[SensitiveParameter] mixed $coupon = '',
+        #[SensitiveParameter] mixed $override = null,
+    ): array {
+        $overrideReq = null;
+        if ($override !== null) {
+            abort_unless($channel->source === 'instagram' && Offers::overrideEnabled(), 403, 'Promotional overrides unavailable');
+            try {
+                $overrideReq = OverrideRequest::fromInput($override, requireCommitConsent: false, allowAutomatic: true);
+            } catch (PricingException $e) {
+                abort($e->httpStatus, $e->getMessage());
+            }
+        }
+
+        return DB::transaction(function () use ($channel, $items, $zone, $coupon, $overrideReq) {
+            $channel->authorize();
+            $quote = Quote::locked($channel, $items, $zone, $coupon, $overrideReq);
+            $options = null;
+            if ($channel->source === 'instagram' && Offers::overrideEnabled()) {
+                $options = Agreement::studioOverrideOptions(
+                    Agreement::scope($quote->lines),
+                    $quote->price->fees(),
+                    [],
+                    Rule::coupon($coupon),
+                );
+            }
+
+            return $quote->studioPayload($options);
         }, 3);
     }
 
@@ -97,13 +158,30 @@ final readonly class PendingOrders
                 if (array_key_exists('bagRevision', $input)) {
                     abort_unless($channel->source === 'website' && is_string($input['bagRevision']) && Str::isUuid($input['bagRevision'], 4), 422);
                 }
-                abort_unless(count($input) === (isset($input['bagRevision']) ? 5 : 4) + (int) array_key_exists('coupon', $input) && ($input['agreed'] ?? null) === true
+                $overrideReq = null;
+                if (array_key_exists('override', $input)) {
+                    abort_unless($channel->source === 'instagram' && Offers::overrideEnabled(), 403, 'Promotional overrides unavailable');
+                    try {
+                        $overrideReq = OverrideRequest::fromInput($input['override'], requireCommitConsent: false, allowAutomatic: false);
+                    } catch (PricingException $e) {
+                        abort($e->httpStatus, $e->getMessage());
+                    }
+                }
+                abort_unless(count($input) === (isset($input['bagRevision']) ? 5 : 4) + (int) array_key_exists('coupon', $input) + (int) array_key_exists('override', $input)
+                    && ($input['agreed'] ?? null) === true
                     && is_array($input['items'] ?? null) && is_array($input['contact'] ?? null)
                     && is_string($input['fingerprint'] ?? null) && preg_match('/\A[a-f0-9]{64}\z/', $input['fingerprint']), 422);
                 $contact = self::contact($input['contact']);
-                $quote = Quote::locked($channel, $input['items'], $zone, $input['coupon'] ?? '');
+                $quote = Quote::locked($channel, $input['items'], $zone, $input['coupon'] ?? '', $overrideReq);
                 if (! hash_equals($quote->fingerprint, $input['fingerprint'])) {
                     throw new Requote($quote);
+                }
+                if ($overrideReq !== null && $quote->price instanceof OverridePrice) {
+                    try {
+                        $overrideReq->assertCommitConsent($quote->price->hasHigherPayable(), $quote->price->removesDeliveryBenefit());
+                    } catch (PricingException $e) {
+                        abort($e->httpStatus, $e->getMessage());
+                    }
                 }
 
                 return $this->persist($op, $channel, $quote, $contact, $confirm, $input['bagRevision'] ?? null);
@@ -124,7 +202,15 @@ final readonly class PendingOrders
             'reference' => $reference, 'source' => $channel->source, 'revision' => null, 'status' => 'building',
             'duplicate_key' => $duplicateKey, 'possible_duplicate' => $duplicate !== null,
         ]);
-        Snapshot::append($id, 1, $op, $quote->terms + $protected + ['bag_revision' => $bagRevision, 'pricing' => $quote->price->encode()], $quote->lines, $quote->fingerprint);
+        $extra = ['bag_revision' => $bagRevision];
+        if ($quote->price instanceof OverridePrice) {
+            $recordedAt = (string) DB::scalar('SELECT UTC_TIMESTAMP(6)');
+            $extra['agreed_at'] = $recordedAt;
+            $extra['pricing'] = $quote->price->withRecordedAt($recordedAt)->encode();
+        } else {
+            $extra['pricing'] = $quote->price->encode();
+        }
+        Snapshot::append($id, 1, $op, $quote->terms + $protected + $extra, $quote->lines, $quote->fingerprint);
         DB::table('orders')->where('id', $id)->update(['status' => 'pending', 'revision' => 1]);
         Ledger::read(DB::table('orders')->find($id), true, $op);
         DB::table('guest_credentials')->insert(['order_id' => $id, 'epoch' => 1, 'restore_epoch' => GuestAccess::restoreEpoch()] + $this->secrets->issue('order:'.$reference.':1'));

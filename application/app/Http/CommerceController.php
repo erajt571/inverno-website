@@ -97,16 +97,30 @@ final class CommerceController
             if ($task === 'quote') {
                 abort_unless(is_array($input['items'] ?? null) && is_array($input['contact'] ?? null), 422);
                 PendingOrders::contact($input['contact']);
+                if (array_key_exists('override', $input)) {
+                    abort_unless(Offers::overrideEnabled(), 403, 'Promotional overrides unavailable');
+                }
 
-                return response()->json($orders->quote($owner, $input['items'], Zone::from($zone), $input['coupon'] ?? ''));
+                return response()->json($orders->studioQuote(
+                    $owner,
+                    $input['items'],
+                    Zone::from($zone),
+                    $input['coupon'] ?? '',
+                    array_key_exists('override', $input) ? $input['override'] : null,
+                ));
             }
             $bytes = json_encode($input, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
             abort_unless(in_array($task, ['direct', 'pending'], true), 404);
             $reference = $orders->studio($owner, $key, $bytes, Zone::from($zone), $task === 'direct');
 
             return response()->json(['id' => DB::table('orders')->where('reference', $reference)->value('id')]);
-        } catch (Requote) {
-            return response()->json(['reason' => 'Review changed terms'], 409);
+        } catch (Requote $e) {
+            $body = ['reason' => 'Review changed terms'];
+            if (Offers::overrideEnabled()) {
+                $body['quote'] = $e->current->studioPayload(null);
+            }
+
+            return response()->json($body, 409);
         } catch (DomainException) {
             return response()->json(['reason' => 'Retry key conflict'], 409);
         } catch (HttpException $e) {

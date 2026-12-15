@@ -33,6 +33,12 @@ final class Offers
             && config('database.connections.mariadb.host') === 'sql';
     }
 
+    // D3 Instagram promotional overrides share the guarded activation gate until P4E2B2 approval.
+    public static function overrideEnabled(): bool
+    {
+        return self::advancedEnabled();
+    }
+
     // All capacity-changing operations already hold the singleton owner FOR UPDATE
     // before their first consistent read. Public quotes share that lock before
     // policy and stock. The current sealed revision IS the order's entitlement:
@@ -45,8 +51,9 @@ final class Offers
 
     /**
      * D2 multi-campaign usage across confirmed, packed, and dispatched current sealed revisions.
-     * Includes historical bdt-net-v2 and bdt-net-v3 records, counting at most one redemption
-     * per order per stable campaign identity regardless of repetitions or rule versions.
+     * Includes historical bdt-net-v2, bdt-net-v3, and bdt-net-v4 records, counting at most one
+     * redemption per order per stable campaign identity regardless of repetitions or rule versions.
+     * Discretionary bdt-net-v4 overrides have empty scenarios[0].campaigns and consume zero capacity.
      *
      * @return array<int,int>
      */
@@ -68,7 +75,7 @@ FROM (
     JOIN order_revisions AS r ON r.order_id = o.id AND r.revision = o.revision
     JOIN JSON_TABLE(r.pricing, '$.scenarios[0].campaigns[*]' COLUMNS(cid BIGINT UNSIGNED PATH '$')) AS j
     WHERE o.status IN ('confirmed', 'packed', 'dispatched')
-      AND BINARY r.pricing_version = 'bdt-net-v3'
+      AND BINARY r.pricing_version IN ('bdt-net-v3', 'bdt-net-v4')
       AND r.pricing IS NOT NULL
 ) AS usage_rows
 WHERE cid > 0

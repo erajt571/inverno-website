@@ -32,6 +32,8 @@ final class FinanceUpgradeTest extends OrderTestCase
         $other = $this->orders->submit($this->web, random_bytes(32), $this->body($this->orders->quote($this->web, $this->items)));
         $flow->perform($this->manual, random_bytes(32), ['reference' => $other->reference, 'revision' => 1, 'version' => 1, 'action' => 'cancel']);
 
+        $overrides = require database_path('migrations/2026_12_15_000020_promotional_overrides.php');
+        $overrides->down();
         $advanced = require database_path('migrations/2026_12_15_000019_advanced_pricing.php');
         $advanced->down();
         $pricing = require database_path('migrations/2026_12_15_000018_pricing.php');
@@ -252,6 +254,84 @@ final class FinanceUpgradeTest extends OrderTestCase
             } catch (RuntimeException $e) {
                 self::assertStringContainsString('Preserve advanced pricing history', $e->getMessage());
             }
+
+            // Populate a live bdt-net-v3 order on migration 019 before upgrading to 020.
+            $v3Sku = $this->piece(119000, 10);
+            $bogoDraft = Offers::changeAdvanced($this->manual, random_bytes(32), [
+                'action' => 'draft',
+                'rule' => [
+                    'name' => 'Upgrade BOGO',
+                    'type' => 'bxgy',
+                    'reward_type' => 'percent',
+                    'value' => 5000,
+                    'buy_quantity' => 1,
+                    'get_quantity' => 1,
+                    'max_repetitions' => 1,
+                    'qualifier' => ['skus' => [$v3Sku]],
+                    'reward' => ['skus' => [$v3Sku]],
+                ],
+            ]);
+            $v3Items = [['sku' => $v3Sku, 'quantity' => 2]];
+            $review = Offers::preview($this->manual, ['items' => $v3Items, 'zone' => 'inside'] + $bogoDraft);
+            $bogoLive = Offers::changeAdvanced($this->manual, random_bytes(32), [
+                'action' => 'publish',
+                'reviewed' => true,
+                'fingerprint' => $review['fingerprint'],
+                'items' => $v3Items,
+                'zone' => 'inside',
+            ] + $bogoDraft);
+            $v3Quote = $this->orders->quote($this->manual, $v3Items, Zone::Inside);
+            self::assertSame('bdt-net-v3', $v3Quote->terms['pricing_version']);
+            $v3Ref = $this->orders->createConfirmed($this->manual, random_bytes(32), $this->body($v3Quote, ['items' => $v3Items]), Zone::Inside)->reference;
+            $v3Order = DB::table('orders')->where('reference', $v3Ref)->sole();
+            $v3SummaryBefore = Ledger::read($v3Order)->summary();
+            $beforeV4 = [$rows(), DB::table('parcel_reports')->orderBy('order_id')->orderBy('entry')->get()->all(), $history(), DB::table('offer_versions')->orderBy('campaign')->orderBy('version')->get()->all()];
+
+            // Upgrade populated gross-v1 + bdt-net-v2 + bdt-net-v3 database from 019 to 020.
+            $overrides->up();
+            $overrides->down();
+            $overrides->up();
+            $overrides->up();
+            self::assertEquals($beforeV4, [$rows(), DB::table('parcel_reports')->orderBy('order_id')->orderBy('entry')->get()->all(), $history(), DB::table('offer_versions')->orderBy('campaign')->orderBy('version')->get()->all()]);
+            self::assertSame($v2SummaryBefore, Ledger::read($v2Order)->summary());
+            self::assertSame($v3SummaryBefore, Ledger::read($v3Order)->summary());
+
+            // Partial trigger refusal on migration 020.
+            DB::statement('DROP TRIGGER net_seal');
+            DB::unprepared('CREATE TRIGGER net_seal BEFORE INSERT ON order_seals FOR EACH ROW SET @dummy=1');
+            try {
+                $overrides->up();
+                self::fail('Unexpected v4 net_seal accepted');
+            } catch (RuntimeException $e) {
+                self::assertStringContainsString('net_seal', $e->getMessage());
+            }
+            DB::statement('DROP TRIGGER net_seal');
+            $overrides->up();
+
+            // Populate a bdt-net-v4 override order and verify downgrade refuses to discard override history.
+            $v4Items = [['sku' => $v3Sku, 'quantity' => 1]];
+            $ovInput = ['mode' => 'discretionary', 'discount' => 20000, 'reason_code' => 'loyalty_goodwill'];
+            $v4Quote = $this->orders->quote($this->manual, $v4Items, Zone::Inside, '', $ovInput);
+            self::assertSame('bdt-net-v4', $v4Quote->terms['pricing_version']);
+            $v4Ref = $this->orders->createConfirmed(
+                $this->manual,
+                random_bytes(32),
+                $this->body($v4Quote, [
+                    'items' => $v4Items,
+                    'override' => $ovInput + ['customer_agreed' => true, 'higher_payable_agreed' => false, 'delivery_benefit_loss_agreed' => false],
+                ]),
+                Zone::Inside,
+            )->reference;
+            $v4Order = DB::table('orders')->where('reference', $v4Ref)->sole();
+            self::assertSame(107000, Ledger::read($v4Order)->summary()['total']);
+            try {
+                $overrides->down();
+                self::fail('Destructive override downgrade accepted');
+            } catch (RuntimeException $e) {
+                self::assertStringContainsString('Preserve promotional override history', $e->getMessage());
+            }
+
+            Offers::changeAdvanced($this->manual, random_bytes(32), ['action' => 'end'] + $bogoLive);
             Offers::change($this->manual, random_bytes(32), ['action' => 'end'] + $legacyOffer);
         } finally {
             config(['commerce.advanced_promotions' => false]);

@@ -7,8 +7,10 @@ namespace App\Orders;
 use App\Finance\Ledger;
 use App\Integrity\Operation;
 use App\Inventory\Inventory;
+use App\Pricing\Advanced\OverridePrice;
 use App\Pricing\Agreement;
 use App\Pricing\Offers;
+use App\Pricing\Rule;
 use DomainException;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Crypt;
@@ -20,7 +22,7 @@ final class Lifecycle
 {
     private const ACTIONS = [
         'confirm' => [],
-        'edit' => ['coupon', 'reprice', 'items', 'zone', 'contact', 'agreed', 'fingerprint'],
+        'edit' => ['coupon', 'reprice', 'override', 'items', 'zone', 'contact', 'agreed', 'fingerprint'],
         'pack' => ['checked'],
         'cancel' => [],
         'dispatch' => ['handed_over', 'tracking', 'exception', 'exception_verified', 'exact_agreed'],
@@ -149,7 +151,7 @@ final class Lifecycle
         $tracking = null;
         $exception = null;
         if ($action === 'edit') {
-            $proposal = Amendment::propose($current, $revision, $lines, $target, $selection, $policy, $input);
+            $proposal = Amendment::propose($current, $revision, $lines, $target, $selection, $policy, $input, $channel);
             abort_if(! $proposal->terms['delivery_agreed'] && $ledger->summary()['net'] > 0, 409, 'Agree delivery first');
         } elseif ($action === 'confirm') {
             abort_unless($revision->delivery_agreed, 409, 'Agree delivery first');
@@ -179,14 +181,31 @@ final class Lifecycle
             }
             $preview = ['reference' => $reference, 'version' => $order->version, 'revision' => $order->revision, 'balance' => $ledger->summary(),
                 'status' => $from, 'price' => $price, 'lines' => $lines, 'total_min' => $revision->total_min, 'total_max' => $revision->total_max];
+            $currentOverride = Agreement::overrideSummary($revision);
+            if ($currentOverride !== null) {
+                $preview['override'] = $currentOverride;
+            }
             if ($proposal) {
-                $preview['proposal'] = [
+                $proposalData = [
                     'price' => Agreement::displayPrice($proposal->price, studio: true),
                     'lines' => $proposal->lines,
                     'terms' => $proposal->terms,
                     'fingerprint' => $proposal->fingerprint,
                     'pricing_basis' => $proposal->basis,
                 ];
+                if ($current->source === 'instagram' && Offers::overrideEnabled()) {
+                    $revData = Agreement::data($revision);
+                    $proposalCoupon = array_key_exists('coupon', $input) ? Rule::coupon($input['coupon']) : ($revData['coupon'] ?? null);
+                    $proposalData['selection_mode'] = $proposal->price instanceof OverridePrice ? $proposal->price->selectionMode() : 'automatic';
+                    $proposalData['override'] = $proposal->price instanceof OverridePrice ? OverridePrice::studioSummary($proposal->price->data) : null;
+                    $proposalData['override_options'] = Agreement::studioOverrideOptions(
+                        Agreement::scope($proposal->lines),
+                        $proposal->price->fees(),
+                        $from === 'pending' ? [] : Agreement::selectedCampaigns($revision, 0),
+                        $proposalCoupon,
+                    );
+                }
+                $preview['proposal'] = $proposalData;
             }
 
             return $preview;

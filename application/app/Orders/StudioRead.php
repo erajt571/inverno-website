@@ -180,6 +180,7 @@ final class StudioRead
         $order->contact = json_decode(Crypt::decryptString($r->contact), true, flags: JSON_THROW_ON_ERROR);
         $order->terms = array_intersect_key((array) $r, array_flip(['terms', 'zone', 'subtotal', 'delivery_agreed', 'fee_min', 'fee_max', 'total_min', 'total_max']));
         $order->price = Agreement::display($r, studio: true);
+        $order->override = Agreement::overrideSummary($r);
         $order->lines = Snapshot::lines($r->id);
         $order->balance = Ledger::read($order)->studio();
         if ($order->balance['delivery']['outcome'] ?? null) {

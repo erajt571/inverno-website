@@ -813,3 +813,12 @@ Planning snapshot: 50d81771edfb7fd64682edcc927d60f0c39db017
   - Local browser verification used Chromium emulation (not physical iPhone / Safari WebKit hardware qualification). `commerce.advanced_promotions` remains `false` by default; PR `#10` remains draft/unmerged; all P4F/P4G/P5/P6 and pre-launch gates remain intact. Work stopped pending independent ChatGPT review and explicit owner authorization.
 
 Planning snapshot: 0d85033302103570bb4a25788cc99b9971e02324
+
+## 2026-12-16 — P4X2 checkpoint 1 pushed
+
+- PR #10 open draft, codex/p4-business-operations remote verified da4b0ffd0eaec6e08da87cf01a506427a341c127 from accepted 1847c805f2238f87d873ece327009517c4cdd653. Clean tree. Seven pinned blobs in protocol, planning, development, Studio, architecture, audit, baseline order (abbreviated) d3b8b924, 5315a01f, 65f41372, f400979a, bc8774c5, 4bbd80c4, e934e815. Rechecked unchanged.
+- Canonical Funds/Ledger/CaseBook v6 corrections, original refund clocks, financial-only case stage, sealed applied/blocked/cleared evidence, additive migration 023 alongside 022. Owner-locked HMAC preview and commit core included to verify SQL writes through the real operation boundary. Old unpreviewed submissions fail closed. No new Studio controls yet. Guest stage label included.
+- Fresh isolated pinned MariaDB migration through 023. Populated FinanceUpgradeTest 1/76 and focused Finance, Delivery, AfterSales, Settlement, ReplacementReturnFoundation + Integration 48/949 passed including both golden examples, overdue child, spent/real-transfer blocks, poisha, replay, immutable SQL and downgrade checks. PHPStan clean, Pint 10 PHP files passed, hook Gitleaks clean.
+- Continue on same branch for Studio and review queue, customer privacy, focused HTTP/races/rollback/settlement coverage, mobile journeys, full dev/check.sh, review document and exact-head hosted CI. No merge, deploy, promotion activation or launch approval. P4F/G, integrated exit and prior gates unchanged.
+
+Planning snapshot: 1f0bbb40dc6504c42b5027feb276a2d74edf2738

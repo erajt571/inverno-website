@@ -724,3 +724,29 @@ Planning snapshot: 0aa2ecc5833e094bc91d621ff6a0f6b6d937484c
 - Continuation: resume in the same worktree on `codex/p4-business-operations` at `9bdc6a8b3fad2e696809a595794dcad9ca968fc9` (Execution Engine: Antigravity Gemini 4 Neon Extra High).
 
 Planning snapshot: 1b69c599d6c7bf2e382a0d42b370598e2ed92d77
+
+## 2026-12-16 — P4E2B2 Completed (Checkpoint 3, Full Verification & Exact-Head Hosted Foundation CI)
+
+- **Execution Engine**: Antigravity Gemini 4 Neon Extra High (exclusive worktree writer; stopped after P4E2B2 handoff pending independent ChatGPT review and explicit owner authorization).
+- **Consumed context baseline**: Initial explicit authorization at `0aa2ecc5833e094bc91d621ff6a0f6b6d937484c` (Checkpoint 1 synced `1b69c599d6c7bf2e382a0d42b370598e2ed92d77`; Checkpoint 2 synced `65f8d171c8411b42919dbf5d88cba8438d40d73f`). All six normative context documents unchanged across P4E2B2 (`protocol.md` `d3b8b9249baca4f45ea0c0a0ae2968b3ed6efc57`, `planning.md` `506c0612bf848f77885e61efc547e86a290c9ecc`, `build-baseline.md` `e934e815e8b5e2c375f1de3d63c57de8159ee419`, `studio-specification.md` `f400979ad796b54c13e8ec0f8e1c8287a94880ae`, `technical-architecture.md` `bc8774c5666a9941868aa41fe2aff02681874557`, `integrated-preproduction-audit.md` `4bbd80c440ee56e067ceb629852cd9e9e5b86050`).
+- **Branch / PR / Dependency & Three Verified Checkpoints**:
+  - Branch: `codex/p4-business-operations`, Draft PR `#10` (`https://github.com/erajt571/inverno-website/pull/10`, base `main` `9cac7cdb529b033b77dfae83b3826c97b6d901c9`).
+  - Conditionally accepted dependency (P4E2B1): `cee9634f80319f2ec93d01a390d979ebc00fc8ba`.
+  - **Checkpoint 1** (`5357c5006f90f014025aaf6abe1849b6f3ab58a9`, remotely verified): R1 truthful preserved-override comparison & provenance (`PreservedOverridePrice` `bdt-net-v5`, migration `021` `TOTALS_V5`/`SEAL_V5`/`FINANCE_V5`) + R2 single-campaign manual alternative selection preserving pre-R2 multi-campaign `bdt-net-v4` historical replay.
+  - **Checkpoint 2** (`9bdc6a8b3fad2e696809a595794dcad9ca968fc9`, remotely verified): Inverno Studio template-first advanced promotion authoring, compatibility management, Instagram D3/R1/R2/L2 orders & amendments, D4 partial delivery & returns, and mobile browser journeys (`p4e2b2Studio.mjs`, 8/8 stages pass at `390×844` & `320×640`).
+  - **Checkpoint 3 (Final)** (`b4d4e7cb6be534a1d6e6758fae693993e3cdc4d2`, pushed without `[skip ci]` and remotely verified via `git ls-remote`): Edition II customer-facing promotion presentation (product/collection disclosures, bag/checkout authoritative quotes & qualifying guidance, guest `403` override rejection, post-delivery original promotional terms without private leaks), `StorefrontPromotionPresentationTest`, `p4e2b2Storefront.mjs`, and `docs/p4e2b2-review.md`.
+- **Pinned Local Verification (`dev/check.sh` on fresh Docker stack, PHP `8.4.28`, MariaDB `11.4.14`, Node `24.24.0`, npm `11.21.3`, Composer `2.11.3`)**:
+  - `composer validate --strict`, `check-platform-reqs`, `audit --locked` (`0` advisories); `npm ci --ignore-scripts`, `npm audit` (`0` vulnerabilities); Pint (`170` files PASS); PHPStan level 6 (`0` errors); failing assertion negative control (`exit 1`); `vue-tsc` (`0` errors); `vite build` (`640` modules PASS); migrations `001`–`021` up/rollback/up PASS.
+  - Full PHPUnit suite: **230 tests, 29,722 assertions** PASS (`empty-order-history`: `1`/`9`; `studio-upgrade`: `1`/`14`; `finance-upgrade`: `1`/`64`; main suite: `227`/`29,635`; `0` failures/errors/warnings/risky/skipped).
+  - Local Chromium/Edge Playwright suites (`0` console/page errors, `0` horizontal overflow): `browser.mjs` PASS (`390×844`); `storefrontGuard.mjs` PASS (AG-01 7 viewports + DPR + reduce/nojs, AG-02, AG-03); `p4e2b2Studio.mjs` PASS (8/8 stages, `390×844` & `320×640`); `p4e2b2Storefront.mjs` PASS (3/3 stages across `320×640`, `390×844`, `430×932`, `1440×900`, reduced motion, keyboard, default-disabled vs synthetic-enabled vs post-disable historical preservation).
+  - Synthetic visual evidence: 12 synthetic PNG screenshots captured and inspected in gitignored `local-only/p4e2b2/` (`studio-*.png` × 6, `customer-*.png` × 6); zero private data, excluded from Git history.
+  - Gitleaks pre-commit scan: `0` leaks across all 3 checkpoints.
+- **Exact-Head Hosted Foundation CI**:
+  - Run ID `49634773908` (`https://github.com/erajt571/inverno-website/actions/runs/49634773908`), Job `verify` ID `152865307353` (`https://github.com/erajt571/inverno-website/actions/runs/49634773908/job/152865307353`) on exact `headSha` `b4d4e7cb6be534a1d6e6758fae693993e3cdc4d2`: **SUCCESS** (`4m28s`) — `Scan proposed history and prove detection`, `Run locked build and SQL checks`, `Verify the Studio session in Chrome`, `Verify storefront regression guard in Chrome`, and `Run docker compose down -v` all passed.
+- **Activation Boundary, Caveats & Open Gates**:
+  - `config('commerce.advanced_promotions')` remains hardcoded `false` in `application/config/commerce.php`; no real campaigns, inventory, or customer data activated.
+  - Physical-device qualification (physical iPhone / iOS Safari WebKit / Safari WebAuthn / mobile keyboard / live host) was **not** executed; headless Chromium emulation is not physical-device signoff.
+  - Both mandatory P4 exit requirements remain explicitly open: (1) subsequent returns of accepted replacement merchandise; (2) expanded resolved-case receipt/refund corrections beyond bounded reviewed gross.
+  - Local Docker stack torn down (`docker compose -p inverno-p1 -f compose.yaml down -v`); `codex/p4-business-operations` worktree is clean and synchronized. Awaiting independent ChatGPT review (`docs/p4e2b2-review.md`) and explicit owner authorization before any subsequent phase.
+
+Planning snapshot: 65f8d171c8411b42919dbf5d88cba8438d40d73f

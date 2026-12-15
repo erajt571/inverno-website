@@ -544,3 +544,58 @@ Planning snapshot: ff360d2914fa8c6b06e1c5e258b2cde26d0a4195
 - **Checkpoint 3**: Add comprehensive `tests/AdvancedIntegrationTest.php` covering nonuniform same-SKU advanced partial acceptance/non-contiguous returns/replacement parcel separation/partial & fractional receipts & refunds/REDX settlement isolation with independently calculated expected figures, material amendments (unaffected preserved, safe partial recalculation, fail-closed partial recalculation requiring explicit `reprice` + renewed agreement), real HTTP synthetic integration (`/checkout`, `/order/status`, Studio `/commerce/*`, confirming public advanced activation remains unavailable), and pinned lab quote/transaction lock-duration measurements; run `npm ci --ignore-scripts`, `npm run typecheck`, `npm run build`, full `dev/test.sh`, write `docs/p4e2a-review.md`, push Checkpoint 3, run exact-head hosted Foundation CI (including storefront regression guard), sync final `development.md`, and stop for independent ChatGPT review.
 
 Planning snapshot: a4a949cf2247418d507b7fffe1c615cd174fe12c
+
+## 2026-12-15 — P4E2A Complete (Checkpoint 3, Exact-Head Hosted CI Green, Ready for Independent ChatGPT Review)
+
+- **Repository / Branch / PR**: `erajt571/inverno-website`, `codex/p4-business-operations`, Draft PR `#10` (base `main` `9cac7cdb529b033b77dfae83b3826c6dfe05ee4f`)
+- **Dependencies**:
+  - Accepted P4D dependency: `654376978a71a2c50e48b93301a26c6dfe05ee4f`
+  - P4E1 dependency: `25fd043a70d1271ab14a1b3b1cc4a2c6e9974948`
+  - Approved baseline: `v1.2.2` (`e934e815e8b5e2c375f1de3d63c57de8159ee419`)
+- **P4E2A Implementation Commits (all pushed & verified on `origin/codex/p4-business-operations`)**:
+  - Checkpoint 1 (R1/R2 corrections): `2b89d88a31783c8d4b1dc46d6e8f1aeae77f906e`
+  - Checkpoint 2 (canonical v3 persistence, replay, D2 caps, Delivery/CaseBook wiring): `2c238508fe838cebecd9a73421009b6309b61020`
+  - Checkpoint 3 (financial/amendment/HTTP integration tests, read-path compatibility, tx benchmark, `docs/p4e2a-review.md`): `999759577baa75ef25682831c5d0bf831ca788b2`
+- **Consumed Context Revisions & Blob IDs**:
+  - Live context tip consumed before completion: `c2ef6c21c5ca293fc9213f1389414f4ad478e9f8` (normative blobs unchanged from `ff360d2914fa8c6b06e1c5e258b2cde26d0a4195`):
+    - `docs/context/protocol.md`: `d3b8b9249baca4f45ea0c0a0ae2968b3ed6efc57`
+    - `docs/context/planning.md`: `92e876ec18209a5c76612ee7fff5e535307c7889`
+    - `docs/context/development.md`: `3d2fe637b1f4cbe9c46baa124de36a55e0999023`
+    - `docs/context/studio-specification.md`: `f400979ad796b54c13e8ec0f8e1c8287a94880ae`
+    - `docs/context/technical-architecture.md`: `bc8774c5666a9941868aa41fe2aff02681874557`
+    - `docs/context/integrated-preproduction-audit.md`: `4bbd80c440ee56e067ceb629852cd9e9e5b86050`
+    - `docs/context/build-baseline.md`: `e934e815e8b5e2c375f1de3d63c57de8159ee419`
+- **Local & Remote Worktree Status**: Clean worktree (`git status --short` empty); local HEAD and `origin/codex/p4-business-operations` both equal `999759577baa75ef25682831c5d0bf831ca788b2`; zero uncommitted or unpushed changes; local Docker stack torn down (`docker compose down -v`).
+
+### Verification Summary (Exact Head `999759577baa75ef25682831c5d0bf831ca788b2`)
+- **Hosted Foundation CI**: **PASS (`success`, 3m17s)** — Run `49516646265` (`https://github.com/erajt571/inverno-website/actions/runs/49516646265`), Job `verify` (`152444923700`, `https://github.com/erajt571/inverno-website/actions/runs/49516646265/job/152444923700`):
+  - `Scan proposed history and prove detection` (Gitleaks): PASS
+  - `Run locked build and SQL checks` (`dev/check.sh` + `dev/test.sh`): PASS
+  - `Verify the Studio session in Chrome`: PASS
+  - `Verify storefront regression guard in Chrome`: PASS
+- **Pinned Local Full Pipeline (`dev/check.sh` + `dev/test.sh`, PHP 8.4.28 / MariaDB 11.4.14 / Node 24.24.0 / npm 11.21.3)**:
+  - `composer validate --strict`, `composer check-platform-reqs`, `composer audit --locked`: 0 advisories
+  - `npm ci --ignore-scripts`, `npm audit --audit-level=moderate`: 0 vulnerabilities
+  - `vendor/bin/pint --test`: PASS (158 files)
+  - `vendor/bin/phpstan analyse --memory-limit=512M`: `[OK] No errors` (147 files)
+  - `npm run typecheck` (`vue-tsc --noEmit`): PASS (0 errors)
+  - `npm run build` (`vite build`): PASS (`2.10s`)
+  - Intentional failing assertion gate: PASS (correctly exited `1`)
+  - Migrations `001`–`019` up → rollback (`019`→`001`) → up: PASS
+  - PHPUnit `--group empty-order-history`: `OK (1 test, 9 assertions)`
+  - PHPUnit `--group studio-upgrade`: `OK (1 test, 14 assertions)`
+  - PHPUnit `--group finance-upgrade`: `OK (1 test, 40 assertions)` (populated `gross-v1` + `bdt-net-v2` upgrade through `019`, partial DDL/trigger refusals, downgrade refusal with v3/compatibility data)
+  - PHPUnit main suite (incl. `AdvancedFoundationTest`, `AdvancedEvaluatorTest` w/ 1,500-scenario independent oracle, `AdvancedPersistenceTest`, `AdvancedIntegrationTest`, `AfterSalesTest`, `WorkflowTest`, `NetPriceTest`, `StorefrontCommerceTest`, `StudioCommerceTest`, `SettlementTest`, etc.): `OK (194 tests, 28,240 assertions)`
+  - Grand total: **197 tests, 28,303 assertions** (0 failures, 0 errors, 0 warnings, 0 risky, 0 skipped).
+- **Pinned Lab Benchmarks**:
+  - Computational (`tests/advanced-pricing-benchmark.php`, B1–B11): peak `6.65 MB` real / `8 MB` alloc; B1 `0.402 ms` (`2/2` flows), B4 adversarial `256/256` spend scans `157.442 ms`, B5 `674.863 ms` (`73/86`), B6 `202.360 ms` (`105/117`), B10/B11 rejected `< 0.1 ms`.
+  - Transactional & lock duration (`tests/advanced-pricing-tx-benchmark.php`, 5 rows / 12 units / 8 campaigns / 5 compatible pairs on MariaDB 11.4.14): `quote` (`Zone::Unknown`, `FOR SHARE`) `10.078 ms` median (`20.727 ms` p95), `quote` (`Zone::Inside`, `FOR SHARE`) `10.684 ms` median, `submit` (`net_seal` + `Agreement::replay` + `net_terms`) `48.202 ms` median (`75.566 ms` p95), `confirm` (`users id=1 FOR UPDATE` + D2 `used()` + stock + replay) `28.190 ms` median (`49.519 ms` p95), `outcome` + `case` return request `45.656 ms` median (`58.910 ms` p95), peak `30.00 MB`. Production-host qualification remains a separate later gate.
+
+### Scope Boundaries, Open Gaps & Next Step
+- Public and Studio advanced promotion authoring/activation remain inactive by default (`config('commerce.advanced_promotions') === false`; `/desk/offer` rejects `bxgy`/`mix_match` with `422`).
+- Both previously recorded mandatory P4 exit gaps remain open and untouched outside P4E2A.
+- Complete contract, independent financial example, benchmarks, and explicit P4E2B dependencies are recorded in `docs/p4e2a-review.md` and `docs/p4e1-review.md`.
+- **Execution Engine / Environment**: Gemini 4 Neon (Extra High reasoning); quota consumption not directly observable.
+- **Stopped for independent ChatGPT review**. Do not proceed into P4E2B without separate explicit authorization.
+
+Planning snapshot: c2ef6c21c5ca293fc9213f1389414f4ad478e9f8

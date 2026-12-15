@@ -67,9 +67,9 @@ final class NetPriceTest extends AppTestCase
     public function test_large_rational_allocation_and_transport_bound(): void
     {
         $lines = [$this->line(1, 2, 3000000000000000)];
-        $price = NetPrice::best($lines, [0], [$this->rule(2,'fixed',5000000000000100)], '');
-        self::assertSame(999999999999900,NetPrice::slice($price->data['scenarios'][0]['units'][0],0,2));
+        $price = NetPrice::best($lines, [0], [$this->rule(2, 'fixed', 5000000000000100)], '');
+        self::assertSame(999999999999900, NetPrice::slice($price->data['scenarios'][0]['units'][0], 0, 2));
         $this->expectException(HttpException::class);
-        NetPrice::best($lines,[4000000000000000],[],'');
+        NetPrice::best($lines, [4000000000000000], [], '');
     }
 }

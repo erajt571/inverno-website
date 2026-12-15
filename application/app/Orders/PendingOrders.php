@@ -7,6 +7,7 @@ namespace App\Orders;
 use App\Finance\Ledger;
 use App\Identity\GuestSecret;
 use App\Integrity\Operation;
+use App\Pricing\Offers;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -27,12 +28,12 @@ final readonly class PendingOrders
     }
 
     /** @param array<mixed> $items */
-    public function quote(Channel $channel, array $items, Zone $zone = Zone::Unknown): Quote
+    public function quote(Channel $channel, array $items, Zone $zone = Zone::Unknown, #[SensitiveParameter] mixed $coupon = ''): Quote
     {
-        return DB::transaction(function () use ($channel, $items, $zone) {
+        return DB::transaction(function () use ($channel, $items, $zone, $coupon) {
             $channel->authorize();
 
-            return Quote::locked($channel, $items, $zone);
+            return Quote::locked($channel, $items, $zone, $coupon);
         }, 3);
     }
 
@@ -86,6 +87,7 @@ final readonly class PendingOrders
 
         return (new Operation)->run($channel->actor(), 'order.pending', $key, $scope.($confirm ? "confirm\0".$request : $request),
             function (string $op) use ($channel, $request, $zone, $confirm, $beforeCreate): string {
+                Offers::lock();
                 if ($beforeCreate !== null) {
                     $beforeCreate();
                 }
@@ -95,11 +97,11 @@ final readonly class PendingOrders
                 if (array_key_exists('bagRevision', $input)) {
                     abort_unless($channel->source === 'website' && is_string($input['bagRevision']) && Str::isUuid($input['bagRevision'], 4), 422);
                 }
-                abort_unless(count($input) === (isset($input['bagRevision']) ? 5 : 4) && ($input['agreed'] ?? null) === true
+                abort_unless(count($input) === (isset($input['bagRevision']) ? 5 : 4) + (int) array_key_exists('coupon', $input) && ($input['agreed'] ?? null) === true
                     && is_array($input['items'] ?? null) && is_array($input['contact'] ?? null)
                     && is_string($input['fingerprint'] ?? null) && preg_match('/\A[a-f0-9]{64}\z/', $input['fingerprint']), 422);
                 $contact = self::contact($input['contact']);
-                $quote = Quote::locked($channel, $input['items'], $zone);
+                $quote = Quote::locked($channel, $input['items'], $zone, $input['coupon'] ?? '');
                 if (! hash_equals($quote->fingerprint, $input['fingerprint'])) {
                     throw new Requote($quote);
                 }
@@ -122,7 +124,7 @@ final readonly class PendingOrders
             'reference' => $reference, 'source' => $channel->source, 'revision' => null, 'status' => 'building',
             'duplicate_key' => $duplicateKey, 'possible_duplicate' => $duplicate !== null,
         ]);
-        Snapshot::append($id, 1, $op, $quote->terms + $protected + ['bag_revision' => $bagRevision], $quote->lines, $quote->fingerprint);
+        Snapshot::append($id, 1, $op, $quote->terms + $protected + ['bag_revision' => $bagRevision, 'pricing' => $quote->price->encode()], $quote->lines, $quote->fingerprint);
         DB::table('orders')->where('id', $id)->update(['status' => 'pending', 'revision' => 1]);
         Ledger::read(DB::table('orders')->find($id), true, $op);
         DB::table('guest_credentials')->insert(['order_id' => $id, 'epoch' => 1, 'restore_epoch' => GuestAccess::restoreEpoch()] + $this->secrets->issue('order:'.$reference.':1'));

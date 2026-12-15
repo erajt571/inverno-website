@@ -4,11 +4,12 @@ declare(strict_types=1);
 
 namespace App\Finance;
 
+use App\Pricing\Agreement;
+use App\Pricing\NetPrice;
 use Illuminate\Support\Facades\DB;
 
 // Reconstruct the immutable order side independently of the financial stream.
-// Only gross v1 exists in P3. A future net pricing version must provide its own
-// sealed allocation and validation, never reinterpret these units.
+// Gross-v1 facts retain their exact original allocation bytes.
 final class Obligations
 {
     /** @return list<array<string,mixed>> */
@@ -17,10 +18,10 @@ final class Obligations
         $revisions = DB::table('order_revisions as r')->join('order_seals as s', fn ($join) => $join
             ->on('r.order_id', 's.order_id')->on('r.revision', 's.revision'))
             ->where('r.order_id', $order->id)->orderBy('r.revision')
-            ->get(['r.id', 'r.revision', 'r.pricing_version', 'r.operation_id', 'r.agreed_at', 'r.subtotal',
+            ->get(['r.id', 'r.pricing', 'r.revision', 'r.pricing_version', 'r.operation_id', 'r.agreed_at', 'r.subtotal',
                 'r.total_min', 'r.total_max', 'r.fee_min', 'r.fee_max', 'r.delivery_agreed', 's.line_count']);
         $lines = DB::table('order_lines')->whereIn('revision_id', $revisions->pluck('id'))->orderBy('id')
-            ->get(['id', 'revision_id', 'quantity', 'unit_price', 'line_total'])->groupBy('revision_id');
+            ->get(['id', 'sku_id', 'edition_id', 'revision_id', 'quantity', 'unit_price', 'line_total'])->groupBy('revision_id');
         $events = DB::table('order_events')->where('order_id', $order->id)->orderBy('version')
             ->get(['revision', 'action', 'status', 'operation_id', 'actor', 'epoch', 'created_at']);
         $edits = $events->where('action', 'edit')->keyBy('revision');
@@ -31,7 +32,7 @@ final class Obligations
         $facts = [];
         foreach ($revisions as $r) {
             $edit = $edits->get($r->revision);
-            abort_unless($r->revision === count($facts) + 1 && $r->pricing_version === 'bdt-whole-v1'
+            abort_unless($r->revision === count($facts) + 1 && in_array($r->pricing_version, ['bdt-whole-v1', NetPrice::VERSION], true)
                 && ($r->revision === 1 || $edit?->operation_id === $r->operation_id)
                 && $r->total_max <= Funds::MAX && $r->line_count > 0, 409, 'Payment review required');
             $net = [];
@@ -43,12 +44,12 @@ final class Obligations
                 $subtotal += $line->line_total;
             }
             abort_unless(count($net) === $r->line_count && $subtotal === $r->subtotal
-                && $r->total_max === $subtotal + $r->fee_max && $r->total_min === $subtotal + $r->fee_min
+                && ($r->pricing_version === NetPrice::VERSION || ($r->pricing === null && $r->total_max === $subtotal + $r->fee_max && $r->total_min === $subtotal + $r->fee_min))
                 && (! $r->delivery_agreed || $r->total_min === $r->total_max), 409, 'Payment review required');
             $facts[] = ['kind' => 'terms', 'revision' => $r->revision, 'operation_id' => $r->operation_id,
                 'actor' => $edit->actor ?? $order->source, 'epoch' => $edit->epoch ?? null, 'created_at' => $r->agreed_at,
                 'amount' => $r->delivery_agreed ? $r->total_max : null,
-                'allocation' => ['version' => 1, 'lines' => $net, 'delivery' => $r->delivery_agreed ? $r->fee_max : null]];
+                'allocation' => $r->pricing_version === NetPrice::VERSION ? Agreement::replay($r, $lines->get($r->id)->map(fn ($l) => (array) $l)->values()->all()) : ['version' => 1, 'lines' => $net, 'delivery' => $r->delivery_agreed ? $r->fee_max : null]];
         }
         $parcel = DB::table('parcels')->where('order_id', $order->id)->first(['revision', 'operation_id', 'cod']);
         $closing = $events->whereIn('action', ['cancel', 'dispatch']);

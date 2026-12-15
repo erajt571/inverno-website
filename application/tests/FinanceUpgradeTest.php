@@ -30,6 +30,8 @@ final class FinanceUpgradeTest extends OrderTestCase
         $other = $this->orders->submit($this->web, random_bytes(32), $this->body($this->orders->quote($this->web, $this->items)));
         $flow->perform($this->manual, random_bytes(32), ['reference' => $other->reference, 'revision' => 1, 'version' => 1, 'action' => 'cancel']);
 
+        $pricing = require database_path('migrations/2026_12_15_000018_pricing.php');
+        DB::statement('DROP TRIGGER net_terms');
         $history = fn () => array_map(fn ($table) => DB::table($table)->get()->all(),
             ['orders', 'order_revisions', 'order_lines', 'order_seals', 'parcels', 'order_events', 'stock_events', 'operations']);
         $before = $history();
@@ -172,5 +174,20 @@ final class FinanceUpgradeTest extends OrderTestCase
         self::assertCount(3, DB::select("SHOW TRIGGERS WHERE `Table`='redx_entries'"));
         self::assertContains(114655, array_column(SettlementQueue::page()['shipments'], 'remaining'));
         self::assertEquals($frozen, $b1());
+        $pricing->up();
+        $pricing->down();
+        $pricing->up();
+        $pricing->up();
+        self::assertEquals($frozen, $b1());
+        DB::statement('DROP TRIGGER net_seal');
+        DB::unprepared('CREATE TRIGGER net_seal BEFORE INSERT ON order_seals FOR EACH ROW SET @dummy=1');
+        try {
+            $pricing->up();
+            self::fail('Unexpected net guard accepted');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('net_seal', $e->getMessage());
+        }
+        DB::statement('DROP TRIGGER net_seal');
+        $pricing->up();
     }
 }

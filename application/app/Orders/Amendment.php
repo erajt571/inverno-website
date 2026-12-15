@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Orders;
 
 use App\Integrity\Poisha;
+use App\Pricing\Agreement;
+use App\Pricing\NetPrice;
 use Illuminate\Support\Facades\Crypt;
 use SensitiveParameter;
 
@@ -19,7 +21,7 @@ final readonly class Amendment
         public array $lines,
         public array $terms,
         public string $fingerprint,
-        private array $protected,
+        private array $protected, public NetPrice $price,
     ) {}
 
     /**
@@ -55,13 +57,11 @@ final readonly class Amendment
                 $lines[$id][$edition] = $line;
             }
         }
-        $subtotal = new Poisha(0);
         $result = [];
         foreach ($target as $id => $quantity) {
             foreach ($lines[$id] as $line) {
                 $amount = (new Poisha($line['unit_price']))->times($line['quantity']);
                 $line['line_total'] = $amount->value;
-                $subtotal = $subtotal->plus($amount);
                 $result[] = $line;
             }
         }
@@ -78,7 +78,7 @@ final readonly class Amendment
         $zone = $input['zone'] ?? $revision->zone;
         abort_unless(in_array($zone, ['inside', 'outside', 'unknown'], true), 422);
         abort_if($zone === 'unknown' && $order->status !== 'pending', 409, 'Agree delivery first');
-        $fees = [$revision->fee_min, $revision->fee_max];
+        $fees = array_column(Agreement::display($revision), 'gross_fee') ?: ($revision->delivery_agreed ? [$revision->fee_max] : [$revision->fee_min, $revision->fee_max]);
         $version = $revision->policy_version;
         $text = $revision->terms;
         if ($zone !== $revision->zone || $moved) {
@@ -87,16 +87,11 @@ final readonly class Amendment
             $text = $policy->terms;
             $fees = $zone === 'unknown' ? [$policy->inside, $policy->outside] : [$policy->$zone];
         }
-        $terms = [
-            'policy_version' => $version, 'terms' => $text, 'pricing_version' => $revision->pricing_version,
-            'zone' => $zone, 'delivery_agreed' => $zone !== 'unknown', 'subtotal' => $subtotal->value,
-            'fee_min' => min($fees), 'fee_max' => max($fees),
-            'total_min' => $subtotal->plus(new Poisha(min($fees)))->value,
-            'total_max' => $subtotal->plus(new Poisha(max($fees)))->value,
-        ];
-        $bytes = json_encode([$order->reference, $order->version, $order->revision, $input['finance'] ?? 0, $result, $terms, $contact], JSON_THROW_ON_ERROR);
+        $price = Agreement::amend($order, $revision, $old, $result, $fees, $input);
+        $terms = ['policy_version' => $version, 'terms' => $text, 'zone' => $zone, 'delivery_agreed' => $zone !== 'unknown'] + $price->totals();
+        $bytes = json_encode([$order->reference, $order->version, $order->revision, $input['finance'] ?? 0, $result, $terms, $price->data, $contact], JSON_THROW_ON_ERROR);
 
-        return new self($result, $terms, hash_hmac('sha256', "edit\0".$bytes, Crypt::getKey()), Snapshot::protect($contact));
+        return new self($result, $terms, hash_hmac('sha256', "edit\0".$bytes, Crypt::getKey()), Snapshot::protect($contact), $price);
     }
 
     /** @param array<string,mixed> $input */
@@ -104,7 +99,7 @@ final readonly class Amendment
     {
         abort_unless(($input['agreed'] ?? null) === true && is_string($input['fingerprint'] ?? null)
             && hash_equals($this->fingerprint, $input['fingerprint']), 409, 'Review changed terms');
-        Snapshot::append($order->id, $order->revision + 1, $op, $this->terms + $this->protected, $this->lines, $this->fingerprint);
+        Snapshot::append($order->id, $order->revision + 1, $op, $this->terms + $this->protected + ['pricing' => $this->price->encode()], $this->lines, $this->fingerprint);
 
         return Snapshot::duplicateKey($this->protected['phone_index'], $this->lines);
     }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Finance;
 
+use App\Pricing\NetPrice;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -77,6 +78,40 @@ final class CaseBook
         return $left;
     }
 
+    // Reserve the lowest still-free ordinal ranges. Cancelling an earlier
+    // claim frees its holes without renumbering another open case's units.
+    /** @return list<array{int,int}> */
+    private function ranges(int $id, string $source, int $qty): array
+    {
+        $line = array_column($this->delivery->status()['lines'], null, 'line')[$id];
+        $start = match ($source) {
+            'accepted' => 0,
+            'returning' => $line['accepted'],
+            default => $line['accepted'] + $line['returning'],
+        };
+        $used = [$start + $line[$source] => 0];
+        foreach ($this->cases as $case) {
+            if ($case['source'] === $source && ! in_array($case['stage'], ['cancelled', 'declined'], true)) {
+                foreach ($case['items'][$id]['ranges'] ?? [] as [$offset,$length]) {
+                    $used[$offset] = $length;
+                }
+            }
+        }
+        ksort($used, SORT_NUMERIC);
+        $ranges = [];
+        foreach ($used as $offset => $length) {
+            $take = min($qty, $offset - $start);
+            if ($take > 0) {
+                $ranges[] = [$start, $take];
+                $qty -= $take;
+            }
+            $start = $offset + $length;
+        }
+        abort_unless($qty === 0, 409, 'Check unit history');
+
+        return $ranges;
+    }
+
     private static function time(mixed $date, string $now): CarbonImmutable
     {
         abort_unless(is_string($date) && preg_match('/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}\z/', $date), 422, 'Check case dates');
@@ -108,11 +143,21 @@ final class CaseBook
             abort_unless(is_array($item) && count($item) === 2 && is_int($id) && is_int($qty) && $qty > 0 && ! isset($items[$id])
                 && $qty <= ($left[$id][$source] ?? 0), 409, 'Quantity already claimed');
             $line = $this->original[$id];
-            // Only accepted gross-v1 units still contribute to the obligation.
-            // A later net pricing version must supply its exact unit slices.
-            $value = $source === 'accepted' ? intdiv($line->line_total, $line->quantity) * $qty : 0;
+            $claim = self::item($id, $line->sku_id, $qty);
+            $run = $this->delivery->units[$id] ?? null;
+            $value = 0;
+            if ($run) {
+                $claim['ranges'] = $this->ranges($id, $source, $qty);
+                if ($source === 'accepted') {
+                    foreach ($claim['ranges'] as [$offset,$length]) {
+                        $value += NetPrice::slice($run, $offset, $length);
+                    }
+                }
+            } elseif ($source === 'accepted') {
+                $value = intdiv($line->line_total, $line->quantity) * $qty;
+            }
             $credit += $value;
-            $items[$id] = self::item($id, $line->sku_id, $qty) + ['credit' => $value];
+            $items[$id] = $claim + ['credit' => $value];
         }
         $this->cases[$entry] = ['number' => $entry, 'stage' => 'requested', 'reason' => $reason, 'source' => $source, 'items' => $items,
             'credit' => $credit, 'fee' => 0, 'line' => null, 'charge' => 0, 'approved_at' => null, 'released' => false, 'shipment' => null,
@@ -207,6 +252,10 @@ final class CaseBook
             abort_unless($agreed && is_int($fee) && $fee >= 0 && $fee <= Funds::MAX && $fee % 100 === 0
                 && (! $free || $fee === 0), 422, 'Agree case charges');
             abort_if($c['late'] && ($p['exception'] ?? null) !== true, 422, 'Review rights');
+            if ($c['source'] === 'accepted' && $this->delivery->units) {
+                abort_unless(($p['treatment'] ?? null) === 'original_net', 422, 'Review original promotional credit');
+                $c['treatment'] = 'original_net';
+            }
             $c['exception'] = $c['late'];
             $c['fee'] = $fee;
             $c['line'] = $p['line'] ?? null;

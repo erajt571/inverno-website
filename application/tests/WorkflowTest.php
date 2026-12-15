@@ -10,8 +10,10 @@ use App\Inventory\Balance;
 use App\Inventory\Inventory;
 use App\Models\User;
 use App\Orders\Lifecycle;
+use App\Orders\Requote;
 use App\Orders\StudioRead;
 use App\Orders\Zone;
+use App\Pricing\Offers;
 use DomainException;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
@@ -125,6 +127,91 @@ final class WorkflowTest extends OrderTestCase
         $winner();
         self::assertSame(0, $peer->wait());
         self::assertSame($expected, explode(':', $peer->getOutput())[1]);
+    }
+
+    public function test_expired_offer_pending_agreement_zero_cod_and_rollback(): void
+    {
+        DB::table('order_policy')->update(['inside' => 0]);
+        $offer = OfferFixture::publish($this->manual, $this->sku, ['type' => 'percent', 'value' => 10000,
+            'end' => now('Asia/Dhaka')->addHour()->format('Y-m-d\TH:i')], 1);
+        $body = $this->body($this->orders->quote($this->web, $this->items, Zone::Inside));
+        $key = random_bytes(32);
+        $receipt = $this->orders->submit($this->web, $key, $body, Zone::Inside);
+        self::assertSame(0, $receipt->totalMax);
+        $this->travel(2)->hours();
+        self::assertSame($receipt->reference, $this->orders->submit($this->web, $key, $body, Zone::Inside)->reference);
+        try {
+            $this->orders->submit($this->web, random_bytes(32), $body, Zone::Inside);
+            self::fail('Expired quote accepted');
+        } catch (Requote $changed) {
+            self::assertSame(119000, $changed->current->terms['total_max']);
+        }
+        $ref = $receipt->reference;
+        DB::unprepared("CREATE TRIGGER reject_redemption BEFORE INSERT ON order_events FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture'");
+        try {
+            $this->runCommand($this->command($ref, 'confirm'));
+            self::fail('Expected rollback');
+        } catch (QueryException $e) {
+            self::assertSame('45000', $e->errorInfo[0]);
+        } finally {
+            DB::statement('DROP TRIGGER reject_redemption');
+        }
+        $this->assertBalance(3, 0);
+        self::assertSame(0, Offers::listing()[0]['used']);
+        $this->runCommand($this->command($ref, 'confirm'));
+        $this->runCommand($this->command($ref, 'pack', ['checked' => true]));
+        $this->runCommand($this->dispatch($ref));
+        self::assertSame(0, DB::table('parcels')->where('order_id', $this->order($ref)->id)->value('cod'));
+        self::assertSame(1, Offers::listing()[0]['used']);
+        $this->travelBack();
+    }
+
+    public function test_zone_specific_best_offer_is_sealed_and_preserved_after_pause(): void
+    {
+        OfferFixture::publish($this->manual, $this->sku, ['value' => 9900]);
+        $offer = OfferFixture::publish($this->manual, $this->sku, ['type' => 'delivery', 'value' => 12000]);
+        $ref = $this->pending(Zone::Unknown);
+        $ord = $this->order($ref);
+        $r = DB::table('order_revisions')->where('order_id', $ord->id)->sole();
+        self::assertSame([117100, 119000], [$r->total_min, $r->total_max]);
+        Offers::change($this->manual, random_bytes(32), ['action' => 'pause'] + $offer);
+        $this->runCommand($this->edit($ref, ['zone' => 'outside']));
+        $this->runCommand($this->command($ref, 'confirm'));
+        self::assertSame(119000, DB::table('financial_events')->where('order_id', $ord->id)->where('entry', 2)->value('amount'));
+    }
+
+    public function test_last_offer_slot_serializes_with_stock_and_releases_only_before_dispatch(): void
+    {
+        $offer = OfferFixture::publish($this->manual, $this->sku, [], 1);
+        $a = $this->pending();
+        $b = $this->pending();
+        $direct = $this->body($this->orders->quote($this->manual, $this->items, Zone::Inside));
+        $this->race(fn () => $this->runCommand($this->command($a, 'confirm')), $this->command($b, 'confirm'));
+        $this->assertBalance(3, 1);
+        self::assertSame('pending', $this->order($b)->status);
+        try {
+            $this->orders->createConfirmed($this->manual, random_bytes(32), $direct, Zone::Inside);
+            self::fail('Silent repricing');
+        } catch (Requote $changed) {
+            self::assertSame(127000, $changed->current->terms['total_max']);
+        }
+        $this->runCommand($this->command($a, 'receipt', ['finance' => 0, 'verified' => true, 'amount' => 10001, 'method' => 'cash']));
+        $key = random_bytes(32);
+        $cancel = $this->command($a, 'cancel', ['finance' => 1]);
+        $this->runCommand($cancel, $key);
+        $this->runCommand($cancel, $key);
+        $this->assertBalance(3, 0);
+        $this->runCommand($this->command($b, 'confirm'));
+        $pause = Offers::change($this->manual, random_bytes(32), ['action' => 'pause'] + $offer);
+        $resume = Offers::change($this->manual, random_bytes(32), ['action' => 'resume'] + $pause);
+        $revision = OfferFixture::publish($this->manual, $this->sku, ['value' => 200], null, $resume);
+        self::assertSame(127000, $this->orders->quote($this->web, $this->items, Zone::Inside)->terms['total_max']);
+        $this->runCommand($this->edit($b));
+        self::assertSame(126900, DB::table('order_revisions')->where('order_id', $this->order($b)->id)->where('revision', 2)->value('total_max'));
+        $this->runCommand($this->edit($b, ['items' => [['sku' => $this->sku, 'quantity' => 2]]]));
+        $this->assertBalance(3, 2);
+        self::assertSame(245800, DB::table('order_revisions')->where('order_id', $this->order($b)->id)->where('revision', 3)->value('total_max'));
+        self::assertSame(1, collect(Offers::listing())->firstWhere('campaign', $revision['campaign'])['used']);
     }
 
     public function test_competing_batches_cannot_consume_the_same_gross(): void

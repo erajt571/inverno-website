@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Finance;
 
+use App\Pricing\Agreement;
+use App\Pricing\NetPrice;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 
@@ -15,6 +17,9 @@ final class Delivery
     private array $shipped;
 
     private object $parcel;
+
+    /** @var array<int,array<string,mixed>> */
+    public private(set) array $units = [];
 
     /** @var array<int,int> Outstanding original gross per collection increment, before refunds. */
     private array $credits = [];
@@ -63,11 +68,20 @@ final class Delivery
         }
         $this->parcel = DB::table('parcels')->where('order_id', $id)->sole();
         $revision = DB::table('order_revisions')->where('order_id', $id)->where('revision', $this->parcel->revision)
-            ->sole(['id', 'fee_max', 'pricing_version']);
-        abort_unless($revision->pricing_version === 'bdt-whole-v1', 409, 'Payment review required');
+            ->sole(['id', 'fee_max', 'pricing_version', 'pricing']);
+        abort_unless(in_array($revision->pricing_version, ['bdt-whole-v1', NetPrice::VERSION], true), 409, 'Payment review required');
         $this->originalFee = $this->delivery = $revision->fee_max;
         $this->shipped = DB::table('order_lines')->where('revision_id', $revision->id)->orderBy('id')
-            ->get(['id', 'quantity', 'line_total'])->keyBy('id')->all();
+            ->get(['id', 'quantity', 'line_total', 'sku_id', 'edition_id'])->keyBy('id')->all();
+        if ($revision->pricing_version === NetPrice::VERSION && isset(Agreement::display($revision)[0]['campaign'])) {
+            $runs = [];
+            foreach (Agreement::display($revision)[0]['units'] as $unit) {
+                $runs[$unit['sku']][$unit['edition']] = $unit;
+            }
+            foreach ($this->shipped as $line) {
+                $this->units[$line->id] = $runs[$line->sku_id][$line->edition_id] ?? abort(409, 'Check unit history');
+            }
+        }
         $this->earliest = self::date($this->parcel->handed_over_at);
     }
 
@@ -104,9 +118,8 @@ final class Delivery
                 $left -= $qty;
             }
             abort_unless($left === 0, 422, 'Check shipped quantities');
-            // Gross v1 has uniform unit allocations within each sealed line.
-            // Never average a future non-uniform net allocation.
-            $net = intdiv($original->line_total, $original->quantity) * $line['accepted'];
+            // Accepted ordinals first, then returning, then missing.
+            $net = isset($this->units[$id]) ? NetPrice::slice($this->units[$id], 0, $line['accepted']) : intdiv($original->line_total, $original->quantity) * $line['accepted'];
             abort_unless($net <= Funds::MAX - $total, 422, 'Check amount');
             $total += $net;
             $this->lines[$id] = $line + ['net' => $net];

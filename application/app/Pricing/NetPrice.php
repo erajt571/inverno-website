@@ -8,7 +8,7 @@ use App\Finance\Funds;
 
 // Unit identity is (SKU, immutable edition, one-based ordinal). A run's first
 // "extra" units receive one more taka. No unit list crosses the wire.
-final readonly class NetPrice
+final readonly class NetPrice implements \JsonSerializable
 {
     public const VERSION = 'bdt-net-v2';
 
@@ -75,7 +75,25 @@ final readonly class NetPrice
                 'units' => self::allocate($lines, $winner, $discount)];
         }
 
-        return new self(['currency' => 'BDT', 'gross' => $gross, 'scenarios' => $scenarios, 'applicable' => $applicable]);
+        return new self(['currency' => 'BDT', 'coupon' => $coupon, 'gross' => $gross, 'scenarios' => $scenarios, 'applicable' => $applicable]);
+    }
+
+    /** @return list<int> */
+    public function fees(): array
+    {
+        return array_column($this->data['scenarios'], 'gross_fee');
+    }
+
+    /** @return list<array<string,mixed>> */
+    public function jsonSerialize(): array
+    {
+        return $this->data['scenarios'];
+    }
+
+    public function encode(): ?string
+    {
+        return $this->data['applicable'] || $this->data['coupon'] !== null
+            ? json_encode($this->data, JSON_THROW_ON_ERROR) : null;
     }
 
     // Exact divmod(a*b,d), with both factors <= d <= JSON_MAX/100.
@@ -142,7 +160,7 @@ final readonly class NetPrice
         $low = $this->data['scenarios'][0];
         $high = $this->data['scenarios'][1] ?? $low;
 
-        return ['pricing_version' => self::VERSION, 'subtotal' => $this->data['gross'], 'fee_min' => min($low['fee'], $high['fee']),
+        return ['pricing_version' => $this->encode() === null ? 'bdt-whole-v1' : self::VERSION, 'subtotal' => $this->data['gross'], 'fee_min' => min($low['fee'], $high['fee']),
             'fee_max' => max($low['fee'], $high['fee']), 'total_min' => $low['total'], 'total_max' => $high['total']];
     }
 }

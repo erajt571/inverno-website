@@ -216,6 +216,8 @@ final class InventoryTest extends OwnerTestCase
         $finance = require database_path('migrations/2026_12_14_000014_finance.php');
         $delivery = require database_path('migrations/2026_12_14_000015_delivery.php');
         $cases = require database_path('migrations/2026_12_15_000016_after_sales.php');
+        $pricing = require database_path('migrations/2026_12_15_000018_pricing.php');
+        $pricing->down();
         $cases->down();
         $delivery->down();
         $finance->down();
@@ -240,6 +242,7 @@ final class InventoryTest extends OwnerTestCase
             $finance->up();
             $delivery->up();
             $cases->up();
+            $pricing->up();
         }
         $this->record($this->opening());
         try {

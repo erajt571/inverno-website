@@ -45,7 +45,7 @@ final readonly class CaseStock
         $p = $input['payload'];
         $fields = match ($step) {
             'request' => ['source', 'reason', 'items', 'received_at', 'requested_at'],
-            'approve' => ['agreed', 'fee', 'sku', 'quantity', 'price', 'exception'],
+            'approve' => ['treatment', 'agreed', 'fee', 'sku', 'quantity', 'price', 'exception'],
             'receive','receive_back' => ['items'],
             'inspect','inspect_back' => ['items', 'received', 'approved'],
             'finalize','release' => ['agreed'],

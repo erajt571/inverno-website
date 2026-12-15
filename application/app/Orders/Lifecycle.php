@@ -7,6 +7,8 @@ namespace App\Orders;
 use App\Finance\Ledger;
 use App\Integrity\Operation;
 use App\Inventory\Inventory;
+use App\Pricing\Agreement;
+use App\Pricing\Offers;
 use DomainException;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Crypt;
@@ -18,7 +20,7 @@ final class Lifecycle
 {
     private const ACTIONS = [
         'confirm' => [],
-        'edit' => ['items', 'zone', 'contact', 'agreed', 'fingerprint'],
+        'edit' => ['coupon', 'reprice', 'items', 'zone', 'contact', 'agreed', 'fingerprint'],
         'pack' => ['checked'],
         'cancel' => [],
         'dispatch' => ['handed_over', 'tracking', 'exception', 'exception_verified', 'exact_agreed'],
@@ -92,6 +94,9 @@ final class Lifecycle
             return Ledger::record($channel, $input, $op);
         }
 
+        if (in_array($action, ['confirm', 'edit', 'cancel'], true)) {
+            Offers::lock();
+        }
         // Discover immutable lines without holding an order lock across a stock wait.
         $order = DB::table('orders')->where('reference', $reference)->first();
         abort_unless($order && $order->version === $input['version'] && $order->revision === $input['revision'], 409, 'Stale order');
@@ -149,6 +154,11 @@ final class Lifecycle
             $allocation->packable();
             abort_unless($revision->delivery_agreed, 409, 'Agree delivery first');
         }
+        $price = Agreement::display($revision);
+        if ($next === 'confirmed') {
+            $campaign = $proposal ? ($proposal->price->data['scenarios'][0]['campaign'] ?? null) : ($price[0]['campaign'] ?? null);
+            Offers::available($campaign, $from === 'pending' ? null : ($price[0]['campaign'] ?? null));
+        }
         if ($op === null) {
             // A bare preview checks readiness. Supplied final fields must pass the write guards.
             if ($action === 'dispatch' && array_intersect(array_keys($input), self::ACTIONS['dispatch'])) {
@@ -159,9 +169,9 @@ final class Lifecycle
                 abort_unless($input['checked'] === true, 422, 'Check packed items');
             }
             $preview = ['reference' => $reference, 'version' => $order->version, 'revision' => $order->revision, 'balance' => $ledger->summary(),
-                'status' => $from, 'lines' => $lines, 'total_min' => $revision->total_min, 'total_max' => $revision->total_max];
+                'status' => $from, 'price' => $price, 'lines' => $lines, 'total_min' => $revision->total_min, 'total_max' => $revision->total_max];
             if ($proposal) {
-                $preview['proposal'] = ['lines' => $proposal->lines, 'terms' => $proposal->terms, 'fingerprint' => $proposal->fingerprint];
+                $preview['proposal'] = ['price' => $proposal->price, 'lines' => $proposal->lines, 'terms' => $proposal->terms, 'fingerprint' => $proposal->fingerprint];
             }
 
             return $preview;

@@ -29,6 +29,27 @@ final class StudioCommerceTest extends OrderTestCase
         return $this->visit('/desk/'.$task, json_encode(compact('data', 'key') + ['zone' => 'inside'], JSON_THROW_ON_ERROR));
     }
 
+    public function test_offer_preview_signed_publication_and_epoch_replay(): void
+    {
+        $this->visit('/offers')->assertUnauthorized();
+        $this->loginWith($this->device);
+        $draft = $this->desk('offer', ['action' => 'draft', 'rule' => ['type' => 'percent', 'value' => 1500, 'name' => 'Fixture',
+            'coupon' => 'SYNTHETIC-15', 'products' => [$this->product]]])->assertOk()->json();
+        $input = ['items' => $this->items, 'zone' => 'inside'] + $draft;
+        $review = $this->desk('sample', $input)->assertOk()->assertJsonPath('sample.0.total', 109100)->assertDontSee('SYNTHETIC-15');
+        $publish = ['action' => 'publish', 'reviewed' => true, 'fingerprint' => $review->json('fingerprint')] + $input;
+        $this->desk('offer', ['zone' => 'outside'] + $publish)->assertConflict();
+        $key = bin2hex(random_bytes(32));
+        $this->desk('offer', $publish, $key)->assertOk()->assertJsonPath('version', 2);
+        $this->desk('offer', $publish, $key)->assertOk()->assertJsonPath('version', 2);
+        $this->desk('read', ['screen' => 'offers'])->assertJsonPath('offers.0.coupon', true)->assertDontSee('SYNTHETIC-15');
+        $this->desk('quote', ['items' => $this->items, 'coupon' => 'synthetic-15', 'contact' => json_decode($this->body(
+            $this->orders->quote($this->web, $this->items)), true, flags: JSON_THROW_ON_ERROR)['contact']])
+            ->assertOk()->assertJsonPath('terms.total_max', 109100)->assertDontSee('synthetic-15');
+        DB::table('users')->where('id', 1)->increment('epoch');
+        $this->desk('offer', $publish, $key)->assertUnauthorized();
+    }
+
     public function test_private_lookup_confirmation_shortage_and_stale_owner(): void
     {
         $body = $this->body($this->orders->quote($this->web, $this->items, Zone::Inside));

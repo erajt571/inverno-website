@@ -8,6 +8,8 @@ use App\Catalogue\Piece;
 use App\Finance\Ledger;
 use App\Finance\SettlementQueue;
 use App\Inventory\Inventory;
+use App\Pricing\Agreement;
+use App\Pricing\Offers;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\Crypt;
@@ -32,6 +34,7 @@ final class StudioRead
 
         return match ($input['screen'] ?? null) {
             'home' => $this->home(),
+            'offers' => ['offers' => Offers::listing(), 'choices' => $this->stock(sale: true)],
             'orders' => $this->orders($input),
             'payments' => $this->refunds($input['page'] ?? 1),
             'settlements' => ['redx' => SettlementQueue::page()],
@@ -176,6 +179,7 @@ final class StudioRead
         $r = DB::table('order_revisions')->where('order_id', $id)->where('revision', $order->revision)->firstOrFail();
         $order->contact = json_decode(Crypt::decryptString($r->contact), true, flags: JSON_THROW_ON_ERROR);
         $order->terms = array_intersect_key((array) $r, array_flip(['terms', 'zone', 'subtotal', 'delivery_agreed', 'fee_min', 'fee_max', 'total_min', 'total_max']));
+        $order->price = Agreement::display($r);
         $order->lines = Snapshot::lines($r->id);
         $order->balance = Ledger::read($order)->studio();
         if ($order->balance['delivery']['outcome'] ?? null) {
@@ -253,7 +257,7 @@ final class StudioRead
             }
             $blocked = ! $balance && ($held > 0 || $row->independent !== null);
             $result[] = ['sku' => $sku, 'price' => $row->price, 'product' => $row->product_id, 'product_revision' => $row->revision,
-                'name' => $data['name'], 'kind' => $data['kind'] ?? null, 'size' => $variant['size'] ?? null, 'colour' => $variant['colour'] ?? null,
+                'collection' => $data['collection'] ?? null, 'name' => $data['name'], 'kind' => $data['kind'] ?? null, 'size' => $variant['size'] ?? null, 'colour' => $variant['colour'] ?? null,
                 'active' => $active, 'balance' => $balance, 'held' => $held, 'blocked' => $blocked,
                 'issue' => $held > 0 && ($blocked || $balance?->shortage > 0)];
         }

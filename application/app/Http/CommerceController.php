@@ -16,6 +16,7 @@ use App\Orders\PendingOrders;
 use App\Orders\Requote;
 use App\Orders\StudioRead;
 use App\Orders\Zone;
+use App\Pricing\Offers;
 use DomainException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -45,6 +46,13 @@ final class CommerceController
 
                     return (new StudioRead)->page($input);
                 }, 3));
+            }
+            if ($task === 'offer' || $task === 'sample') {
+                abort_unless(app()->environment('testing') && DB::connection()->getDatabaseName() === 'inverno_testing'
+                    && config('database.connections.mariadb.host') === 'sql', 403);
+
+                return response()->json($task === 'sample' ? Offers::preview($owner, $input)
+                    : Offers::change($owner, $this->key($request->json('key')), $input));
             }
             if ($task === 'preview') {
                 return response()->json($workflow->preview($owner, $input));
@@ -90,7 +98,7 @@ final class CommerceController
                 abort_unless(is_array($input['items'] ?? null) && is_array($input['contact'] ?? null), 422);
                 PendingOrders::contact($input['contact']);
 
-                return response()->json($orders->quote($owner, $input['items'], Zone::from($zone)));
+                return response()->json($orders->quote($owner, $input['items'], Zone::from($zone), $input['coupon'] ?? ''));
             }
             $bytes = json_encode($input, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
             abort_unless(in_array($task, ['direct', 'pending'], true), 404);

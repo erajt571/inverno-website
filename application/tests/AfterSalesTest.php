@@ -18,6 +18,7 @@ use App\Orders\GuestAccess;
 use App\Orders\Lifecycle;
 use App\Orders\StudioRead;
 use App\Orders\Zone;
+use App\Pricing\Offers;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
@@ -36,9 +37,12 @@ final class AfterSalesTest extends OrderTestCase
 
     private string $session;
 
-    private function shipped(int $quantity = 1, int $accepted = 1, int $gross = 128000, int $advance = 0): void
+    private function shipped(int $quantity = 1, int $accepted = 1, int $gross = 128000, int $advance = 0, bool $promotion = false): void
     {
         $this->sku = $this->piece(120000, 5);
+        if ($promotion) {
+            OfferFixture::publish($this->manual, $this->sku, [], 1);
+        }
         $this->replacement = $this->piece(100000, 3);
         $this->items = [['sku' => $this->sku, 'quantity' => $quantity]];
         $quote = $this->orders->quote($this->web, $this->items, Zone::Inside);
@@ -118,6 +122,31 @@ final class AfterSalesTest extends OrderTestCase
         $b = Inventory::balances([$sku])[$sku];
 
         return [$b->physical, $b->reserved, $b->available];
+    }
+
+    public function test_partial_discounted_acceptance_and_separate_return_ordinals(): void
+    {
+        $this->shipped(3, 2, 237899, 10001, true);
+        self::assertSame(357899, DB::table('parcels')->where('order_id', $this->id)->value('cod'));
+        self::assertSame(247900, $this->read()['total']);
+        self::assertSame(239900, GuestAccess::status($this->session)['price'][0]['net'] - 120000);
+        self::assertContains(237899, array_column(SettlementQueue::page()['shipments'], 'remaining'));
+        $first = $this->step(0, 'request', $this->request())['entry'];
+        $second = $this->step(0, 'request', $this->request())['entry'];
+        $cases = array_column($this->read()['cases'], null, 'number');
+        self::assertSame(119900, $cases[$first]['credit']);
+        self::assertSame(120000, $cases[$second]['credit']);
+        $this->step($first, 'decline');
+        $again = $this->step(0, 'request', $this->request())['entry'];
+        self::assertSame(119900, array_column($this->read()['cases'], null, 'number')[$again]['credit']);
+        $approve = ['fee' => 0, 'agreed' => true];
+        $this->denied(422, fn () => $this->step($again, 'approve', $approve));
+        $this->step($again, 'approve', $approve + ['treatment' => 'original_net']);
+        $result = $this->step($again, 'inspect', $this->inspection());
+        self::assertSame(119900, $result['refund']);
+        $this->send(['action' => 'refund', 'method' => 'bank', 'amount' => 119899, 'exact_agreed' => true, 'case_no' => $again]);
+        self::assertSame(1, $this->read()['refund']);
+        self::assertSame(1, Offers::listing()[0]['used']);
     }
 
     public function test_paid_exchange_real_handover_deadline_and_bounded_manual_refunds(): void

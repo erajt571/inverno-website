@@ -83,6 +83,23 @@ final class StorefrontCommerceTest extends OrderTestCase
         $this->shop('/order', '{"code":"invalid"}')->assertStatus(429);
     }
 
+    public function test_private_coupon_quote_and_committed_replay(): void
+    {
+        OfferFixture::publish($this->manual, $this->sku, ['type' => 'percent', 'value' => 1500, 'coupon' => 'SAMPLE15']);
+        $this->shop('/checkout')->assertOk();
+        $payload = ['items' => $this->items, 'district' => 'Sample', 'area' => 'Example'];
+        $quote = fn ($coupon) => $this->shop('/checkout/quote', json_encode($payload + compact('coupon'), JSON_THROW_ON_ERROR))->assertOk()
+            ->assertDontSee('SAMPLE15')->assertDontSee('sample15')->assertDontSee('capacity')->assertDontSee('available');
+        $quote('wrong')->assertJsonPath('terms.total_min', 127000);
+        $q = $quote(' sample15 ')->assertJsonPath('terms.total_min', 109100);
+        $body = $this->body($this->orders->quote($this->web, $this->items), ['fingerprint' => $q->json('fingerprint'), 'coupon' => 'SAMPLE15']);
+        $this->shop('/checkout', str_replace('SAMPLE15', 'OTHER', $body))->assertConflict()->assertJsonPath('quote.terms.total_min', 127000);
+        $this->shop('/checkout', $body)->assertNoContent();
+        $this->shop('/checkout', $body)->assertNoContent();
+        $this->shop('/receipt')->assertOk()->assertDontSee('SAMPLE15');
+        self::assertStringNotContainsString('SAMPLE15', DB::table('order_revisions')->orderByDesc('id')->value('pricing'));
+    }
+
     public function test_http_stale_quote_loss_recovery_switch_and_private_status(): void
     {
         $this->shop('/checkout')->assertOk()->assertSee('Delivery');

@@ -137,7 +137,7 @@ final class GuestController
         }
         $items = $request->json('items');
         abort_unless($request->isJson() && is_array($items), 422);
-        $quote = (new PendingOrders(Checkout::key() ?? abort(503)))->quote($request->attributes->get('channel'), $items, Checkout::zone($request->json()->all()));
+        $quote = (new PendingOrders(Checkout::key() ?? abort(503)))->quote($request->attributes->get('channel'), $items, Checkout::zone($request->json()->all()), $request->json('coupon', ''));
 
         return response()->json($quote);
     }

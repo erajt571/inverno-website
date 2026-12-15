@@ -505,3 +505,42 @@ Planning snapshot: 90d075ffdf9c67b87a40020ec95179d28e62fa77
 - **Status**: Incomplete intermediate checkpoint (1/3) — isolated computational corrections verified; no schema, active quote, checkout, or financial path modified yet. **Next continuation (Checkpoint 2/3)**: implement additive `bdt-net-v3` persistence migration, immutable compatibility & rule-version storage, canonical SQL/PHP seals and historical replay, D2 multi-campaign redemption accounting, publication validation in `Offers::change()`, and server-side quote/agreement integration from `2b89d88a31783c8d4b1dc46d6e8f1aeae77f906e`.
 
 Planning snapshot: ff360d2914fa8c6b06e1c5e258b2cde26d0a4195
+
+## 2026-12-15 — P4E2A Checkpoint 2 (Canonical v3 Persistence, Replay, D2 Multi-Campaign Redemption, and Delivery/CaseBook Core Wiring)
+
+- **Branch / PR**: `codex/p4-business-operations` (Draft PR `#10`, base `main` `9cac7cdb529b033b77dfae83b3826c6dfe05ee4f`)
+- **Remote Commit SHA**: `2c238508fe838cebecd9a73421009b6309b61020` (on top of Checkpoint 1 `2b89d88a31783c8d4b1dc46d6e8f1aeae77f906e` and P4E1 dependency `25fd043a70d1271ab14a1b3b1cc4a2c6e9974948`)
+- **Consumed Context Revision**: `a4a949cf2247418d507b7fffe1c615cd174fe12c` (all six non-development normative blobs unchanged from `ff360d2914fa8c6b06e1c5e258b2cde26d0a4195`: `protocol.md` `d3b8b9249baca4f45ea0c0a0ae2968b3ed6efc57`, `planning.md` `92e876ec18209a5c76612ee7fff5e535307c7889`, `studio-specification.md` `f400979ad796b54c13e8ec0f8e1c8287a94880ae`, `technical-architecture.md` `bc8774c5666a9941868aa41fe2aff02681874557`, `integrated-preproduction-audit.md` `4bbd80c440ee56e067ceb629852cd9e9e5b86050`, `build-baseline.md` `e934e815e8b5e2c375f1de3d63c57de8159ee419`)
+- **Status**: Checkpoint 2 complete, pushed, and verified locally on pinned MariaDB 11.4.14 + PHP 8.4.28; zero uncommitted or unpushed changes. Checkpoint 3 (comprehensive transactional/after-sales/HTTP integration verification, lock & workload benchmarks, frontend typecheck/build, full `dev/test.sh`, review doc, and exact-head hosted Foundation CI) is next.
+
+### Completed in Checkpoint 2
+1. **Additive schema evolution (`2026_12_15_000019_advanced_pricing.php`)**:
+   - Added immutable append-only `offer_compatibilities` table (`version`, `pairs`, `declared`, `rules`, `digest`, `operation_id`, `epoch`, `created_at`) with `offer_compat_insert` (owner epoch + live `offer.change` op + strict sequential version + published rule-version verification + pair membership + SHA-256 digest verification) and immutability triggers (`offer_compat_update`, `offer_compat_delete`).
+   - Extended `order_revisions.revision_amounts` CHECK constraint to permit `bdt-net-v3` while preserving `bdt-whole-v1` and `bdt-net-v2` unchanged.
+   - Extended `order_seals.net_seal` trigger to validate `bdt-net-v3` documents in MariaDB (published `applicable`, immutable `offer_compatibilities` rule-version binding and authorized pairs, D1 aggregate ceiling, selected campaign attribution and pairwise compatibility, 1-to-1 `order_lines` match, window-function contiguous 1-based ordinal segment conservation, and per-campaign qualifier/reward conservation) while preserving exact `bdt-whole-v1` and `bdt-net-v2` branches.
+   - Extended `financial_events.net_terms` trigger to require `allocation.version = 3` + `SHA2(r.pricing, 256)` for `bdt-net-v3`, keeping v1 and v2 unchanged.
+   - Added idempotent `up()` schema/trigger validation and history-preserving `down()` refusal.
+2. **Canonical persistence, replay, and safe serialization**:
+   - Updated `AdvancedPrice` & `AdvancedEvaluator` to bind canonical `compatibility: {version, pairs}` into `bdt-net-v3`, verify selected pairs against compatibility, and serialize customer-safe bounded `customerScenarios()` / owner-safe `studioScenarios()` stripping internal `segments`, `exact_discount_bps`/`exact_benefit_bps` (which may exceed JS `Number.MAX_SAFE_INTEGER`), `applicable`, `compatibility`, and private coupon digests.
+   - Extended `Agreement::replay()` and `Obligations::history()` to canonically replay `bdt-net-v3` from immutable `order_lines`, `editions`, `offer_versions`, and `offer_compatibilities`, verifying induced compatibility pairs and byte-identical JSON seal.
+   - Extended `Quote` and `Amendment` to keep authoritative `bdt-net-v3` JSON server-side, bind `$price->seal()` into quote/edit HMAC fingerprints, and preserve `bdt-net-v2` unchanged whenever active rules are simple-only with empty compatibility pairs.
+   - Added hardcoded fail-closed test-only gate `config('commerce.advanced_promotions') = false` (`Offers::advancedEnabled()`), keeping incomplete public/Studio advanced authoring inactive (`CommerceController` `/offer` and `/sample` remain simple-only).
+3. **D2 multi-campaign redemption accounting & publication validation**:
+   - Extended `Offers::used()` to union `bdt-net-v2` and `bdt-net-v3` (`JSON_TABLE` over `$.scenarios[0].campaigns[*]`) with `COUNT(DISTINCT order_id)` across confirmed/packed/dispatched current revisions.
+   - Added locked transactional `Offers::activeSet()` (never unrestricted null availability), atomic `Offers::availableAll()`, and `Offers::anyFull()`, wired into `Lifecycle`.
+   - Enforced `Compatibility::fromPairs()` + `Workload::assertValid()` across `draft`, `publish`, `resume`, `pause`, `end`, and domain-only `Offers::setCompatibility()` / `Offers::changeAdvanced()`, preventing version-bump or pause/resume bypasses.
+4. **Amendment, Delivery, and CaseBook core integration**:
+   - Implemented `Agreement::amend()` for `bdt-net-v3`: preserves unaffected agreed unit allocations across expiry/pause, resolves `Zone::Unknown`, allows safe partial recalculation only when untouched winners' exact segments and discounts remain identical, and fails closed (`409`) requiring explicit `reprice: true` + renewed customer agreement otherwise.
+   - Wired `Delivery` (`AdvancedPrice::sliceLine()`) and `CaseBook` (`AdvancedPrice::sliceRanges()` + Studio `unit_details` without guest leakage) and `StudioRead` (`studio: true`) for `bdt-net-v3` orders.
+
+### Focused Local Verification (Pinned MariaDB 11.4.14 + PHP 8.4.28)
+- **Pint**: `PASS` (156 files).
+- **PHPStan (level 6)**: `[OK] No errors` (145 files).
+- **Gitleaks (staged pre-commit)**: `no leaks found` (~120.54 KB scanned).
+- **`tests/FinanceUpgradeTest.php`**: `OK (1 test, 40 assertions)` — populated historical `gross-v1` + `bdt-net-v2` upgrade through `019`, partial DDL/trigger refusals, idempotency, and downgrade refusal with v3/compatibility data.
+- **`tests/AdvancedPersistenceTest.php` + `AfterSalesTest.php` + `WorkflowTest.php` + `NetPriceTest.php` + `AdvancedFoundationTest.php` + `AdvancedEvaluatorTest.php`**: `OK (67 tests, 22,997 assertions)` — includes SQL tamper triggers, replay commercial-validity negative control, publication/pause/resume workload & version guards, two-connection concurrency race (`lifecycle-worker.php`) on last multi-campaign slot, partial-capacity atomic rollback, pre-dispatch cancel idempotent restore, post-dispatch retention, `Zone::Unknown` post-expiry resolution, committed retry, and `exact_discount_bps = 9,999,000,000,000,000 > JS Number.MAX_SAFE_INTEGER` safe-serialization check.
+
+### Pending Work & Continuation Instructions
+- **Checkpoint 3**: Add comprehensive `tests/AdvancedIntegrationTest.php` covering nonuniform same-SKU advanced partial acceptance/non-contiguous returns/replacement parcel separation/partial & fractional receipts & refunds/REDX settlement isolation with independently calculated expected figures, material amendments (unaffected preserved, safe partial recalculation, fail-closed partial recalculation requiring explicit `reprice` + renewed agreement), real HTTP synthetic integration (`/checkout`, `/order/status`, Studio `/commerce/*`, confirming public advanced activation remains unavailable), and pinned lab quote/transaction lock-duration measurements; run `npm ci --ignore-scripts`, `npm run typecheck`, `npm run build`, full `dev/test.sh`, write `docs/p4e2a-review.md`, push Checkpoint 3, run exact-head hosted Foundation CI (including storefront regression guard), sync final `development.md`, and stop for independent ChatGPT review.
+
+Planning snapshot: a4a949cf2247418d507b7fffe1c615cd174fe12c

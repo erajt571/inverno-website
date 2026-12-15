@@ -404,3 +404,12 @@ Planning snapshot: cd50313e0530ea464d01c64c0159e55141360652
 - Verify manual deposits without unique references against existing entries. Queue and journal reads need volume qualification. Remaining P4 exit items include subsequent returns of accepted replacements and resolved-case corrections beyond bounded reviewed gross evidence. Physical device, legal, channel, inventory, hosting, restore and launch gates remain. No real data, spend, integrations, activation, deployment or merge. Stop for independent ChatGPT review before P4D.
 
 Planning snapshot: b18711247138a1dc2cd84f60e004d2206f69b17f
+
+## 2026-12-15 — P4D pricing foundation, checkpoint 1 of 3
+
+- Draft PR #10, codex/p4-business-operations from accepted 4f033e01dbffe30d475f9fab31a3d70cf72f5cee to pushed a62a0b2196fc8c288bffbca5c068647e90aea73b. Clean. Consumed protocol d3b8b9249baca4f45ea0c0a0ae2968b3ed6efc57, planning 10161d3e7d90f410197c71b0d701f36169c6a90e, development 2c21b4534a7e17e1710c886fbe581b6436310f58, Studio f400979ad796b54c13e8ec0f8e1c8287a94880ae, architecture bc8774c5666a9941868aa41fe2aff02681874557, audit 4bbd80c440ee56e067ceb629852cd9e9e5b86050, baseline v1.2.2 e934e815e8b5e2c375f1de3d63c57de8159ee419. P4D authorization c2f83b3 remains operative.
+- Pure readonly bdt-net-v2 evaluator. Whole-taka largest remainder by SKU, edition and ordinal, bounded integer divmod, independent best offer for each fee estimate, Dhaka boundaries, private coupon digest. Pinned PHP 8.4.28 / MariaDB 11.4 NetPriceTest 4 tests / 31 assertions passed, scoped PHPStan and Pint clean. Historical path unchanged. No promotion entry points enabled.
+- Next checkpoint covers persisted seals, upgrades and replay, D2, financial integration and SQL/HTTP checks. UI, mobile and hosted Foundation still outstanding. Intermediate CI skipped intentionally. Both P4 exit gaps, all staging and launch gates retained. No activation, merge or deployment.
+- Initial revision 91b4f8e956ac3de69a926228be3260a66daba584. Reconciled intervening planning 9f3f56aa6629594a44bd09aa5c524cba75aeadaa for publication. AG-01–03 remain separate after independent P4D acceptance.
+
+Planning snapshot: 830b305039aa1c921a1c1a8d3a61ebdfdf5e9aab

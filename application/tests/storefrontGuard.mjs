@@ -65,7 +65,11 @@ async function makePage({
   page.setDefaultTimeout(25000)
   page.on('pageerror', (err) => faults.push('pageerror: ' + err.message))
   page.on('console', (msg) => {
-    if (msg.type() === 'error') faults.push('console: ' + msg.text().slice(0, 140))
+    if (msg.type() !== 'error') return
+    const text = msg.text().slice(0, 140)
+    // Private .woff binaries are intentionally absent in Git CI; real HTTP errors are checked in route().
+    if (!useLoopback && text.includes('status of 404 (Not Found)')) return
+    faults.push('console: ' + text)
   })
   await page.route('**/*', async (route) => {
     const request = route.request()
@@ -73,6 +77,9 @@ async function makePage({
     if (url.origin !== origin) return route.abort()
     if (useLoopback) {
       const res = await local(request, url, await request.allHeaders())
+      if (res.status >= 400 && url.pathname !== '/favicon.ico') {
+        faults.push(`http ${res.status}: ${url.pathname}`)
+      }
       return route.fulfill(res)
     }
     if (/^\/build\/assets\/[\w-]+\.(css|js)$/.test(url.pathname)) {
@@ -95,6 +102,12 @@ async function makePage({
       cookies,
       headers: await request.allHeaders(),
     })
+    const expectedPrivateMissing =
+      response.status === 404 &&
+      (/^\/edition\/[a-f0-9]{64}\.woff$/.test(url.pathname) || url.pathname === '/favicon.ico')
+    if (response.status >= 400 && !expectedPrivateMissing) {
+      faults.push(`http ${response.status}: ${url.pathname}`)
+    }
     const fulfilled = { ...response, body: Buffer.from(response.body, 'base64') }
     if (cacheable && response.status === 200) assetMemo.set(key, fulfilled)
     await route.fulfill(fulfilled)

@@ -1,0 +1,1113 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Pricing\Advanced;
+
+// Pure, deterministic, versioned (bdt-net-v3) advanced promotion evaluator.
+// Evaluates single promotions and explicitly mutually compatible combinations
+// without modifying P4D NetPrice/Rule/Agreement/Offers or mutating campaign caps.
+final class AdvancedEvaluator
+{
+    /**
+     * Evaluate optimal valid promotions and deterministic unit-level allocations.
+     *
+     * @param  array<mixed>  $rawLines  Basket lines in P4D Agreement::scope format.
+     * @param  array<mixed>  $fees  1 or 2 delivery fee scenarios in whole-taka poisha.
+     * @param  list<RuleDefinition>  $rules  Validated promotion definitions (<= 32).
+     * @param  ?Compatibility  $compatibility  Mutual compatibility graph (null = single offers only).
+     * @param  string  $nowUtc  UTC timestamp ('Y-m-d H:i:s'), or '' when no rule has schedule bounds.
+     * @param  ?string  $couponDigest  Optional 64-hex HMAC coupon digest.
+     * @param  ?array<mixed>  $availability  D2 campaign availability map (null = all available; array = fail-closed).
+     */
+    public static function evaluate(
+        array $rawLines,
+        array $fees,
+        array $rules,
+        ?Compatibility $compatibility = null,
+        string $nowUtc = '',
+        ?string $couponDigest = null,
+        ?array $availability = null,
+    ): AdvancedPrice {
+        ExactMath::assert64Bit();
+
+        $normalized = BasketLine::normalizeAll($rawLines);
+        $lines = $normalized['lines'];
+        $gross = $normalized['gross'];
+        $totalUnits = $normalized['totalUnits'];
+
+        $sortedFees = self::validateFees($fees, $gross);
+        self::validateCoupon($couponDigest);
+        self::validateAvailability($availability);
+
+        $compat = $compatibility ?? Compatibility::none($rules);
+        $workload = Workload::assertValid($rules, $compat);
+
+        // Canonical rule ordering: priority DESC, campaign ASC.
+        $orderedRules = $rules;
+        usort($orderedRules, static fn (RuleDefinition $a, RuleDefinition $b): int => [$b->priority, $a->campaign] <=> [$a->priority, $b->campaign]);
+
+        // Filter active rules by schedule, coupon and D2 availability (fail-closed when map supplied).
+        /** @var array<int, RuleDefinition> $activeById */
+        $activeById = [];
+        /** @var list<RuleDefinition> $activeMerch */
+        $activeMerch = [];
+        /** @var list<RuleDefinition> $activeDelivery */
+        $activeDelivery = [];
+
+        foreach ($orderedRules as $rule) {
+            if ($availability !== null && ($availability[$rule->campaign] ?? false) !== true) {
+                continue;
+            }
+            if (($rule->start !== null || $rule->end !== null) && $nowUtc === '') {
+                throw PricingException::invalid('now_utc', 'UTC evaluation timestamp is required for scheduled promotions.');
+            }
+            if (! $rule->isActiveAt($nowUtc) || ! $rule->matchesCoupon($couponDigest)) {
+                continue;
+            }
+            $activeById[$rule->campaign] = $rule;
+            if ($rule->isDelivery()) {
+                $activeDelivery[] = $rule;
+            } else {
+                $activeMerch[] = $rule;
+            }
+        }
+
+        // 1. Evaluate qualifying delivery rules (independent of merchandise unit assignment).
+        /** @var array<int, RuleDefinition> $qualifiedDelivery */
+        $qualifiedDelivery = [];
+        /** @var array<int, int> $applicableMap campaign => version */
+        $applicableMap = [];
+        $maxFee = max($sortedFees);
+
+        foreach ($activeDelivery as $rule) {
+            $eligAmount = 0;
+            $eligQty = 0;
+            foreach ($lines as $line) {
+                if ($rule->qualifier->matches($line)) {
+                    $eligAmount = ExactMath::checkedAdd($eligAmount, $line->lineTotal);
+                    $eligQty += $line->quantity;
+                }
+            }
+            if ($eligQty > 0 && $eligQty >= $rule->quantity && $eligAmount >= $rule->spend) {
+                $qualifiedDelivery[$rule->campaign] = $rule;
+                if (min($maxFee, $rule->value) > 0) {
+                    $applicableMap[$rule->campaign] = $rule->version;
+                }
+            }
+        }
+
+        // 2. Solve single merchandise rules once (fee-independent).
+        /** @var array<int, MerchandiseSolution> $singleMerchSolutions */
+        $singleMerchSolutions = [];
+        /** @var array<string, MerchandiseSolution> $merchSolutions key => solution */
+        $merchSolutions = [];
+
+        foreach ($activeMerch as $rule) {
+            $sol = SingleRuleSolver::solve($lines, $rule);
+            if ($sol !== null && $sol->totalExactBps > 0) {
+                $singleMerchSolutions[$rule->campaign] = $sol;
+                $merchSolutions[(string) $rule->campaign] = $sol;
+                $applicableMap[$rule->campaign] = $rule->version;
+            }
+        }
+
+        // 3. Collect unique active merchandise cliques of size 2..3 from validated workload cliques.
+        /** @var array<string, list<RuleDefinition>> $uniqueMerchCliques */
+        $uniqueMerchCliques = [];
+        foreach ($workload->cliques as $cliqueIds) {
+            $merchInClique = [];
+            $allActive = true;
+            foreach ($cliqueIds as $cid) {
+                if (! isset($activeById[$cid])) {
+                    $allActive = false;
+                    break;
+                }
+                if ($activeById[$cid]->isMerchandise()) {
+                    $merchInClique[] = $activeById[$cid];
+                }
+            }
+            if (! $allActive || count($merchInClique) < 2) {
+                continue;
+            }
+            // Every member of a merchandise clique must at least be individually solvable on the basket.
+            $possible = true;
+            foreach ($merchInClique as $mRule) {
+                if (! isset($singleMerchSolutions[$mRule->campaign])) {
+                    $possible = false;
+                    break;
+                }
+            }
+            if (! $possible) {
+                continue;
+            }
+            // Already in canonical order (Workload preserves priority DESC, campaign ASC).
+            $key = implode(',', array_map(static fn (RuleDefinition $r): string => (string) $r->campaign, $merchInClique));
+            $uniqueMerchCliques[$key] = $merchInClique;
+        }
+
+        // Solve each unique merchandise clique (size 2..3) once (fee-independent).
+        foreach ($uniqueMerchCliques as $key => $cliqueMerch) {
+            $sol = self::solveMerchandiseClique($lines, $totalUnits, $cliqueMerch, $singleMerchSolutions);
+            if ($sol !== null) {
+                $merchSolutions[$key] = $sol;
+            }
+        }
+
+        // 4. Select exact optimal valid combination for each delivery fee scenario.
+        $scenarios = [];
+        foreach ($sortedFees as $fee) {
+            $best = self::selectBestForFee($lines, $gross, $fee, $merchSolutions, $qualifiedDelivery, $compat);
+            $scenarios[] = self::materializeScenario($lines, $gross, $fee, $best['merch'], $best['delivery']);
+        }
+
+        ksort($applicableMap, SORT_NUMERIC);
+        $applicable = [];
+        foreach ($applicableMap as $cid => $ver) {
+            $applicable[] = ['campaign' => $cid, 'version' => $ver];
+        }
+
+        return AdvancedPrice::fromData([
+            'version' => AdvancedPrice::VERSION,
+            'currency' => 'BDT',
+            'coupon' => $couponDigest,
+            'gross' => $gross,
+            'applicable' => $applicable,
+            'scenarios' => $scenarios,
+        ], $lines);
+    }
+
+    /**
+     * Solve a mutually compatible clique of 2 or 3 merchandise rules by decomposing
+     * into runtime basket-line connected components.
+     *
+     * @param  list<BasketLine>  $lines
+     * @param  list<RuleDefinition>  $cliqueMerch  Sorted canonically (priority DESC, campaign ASC).
+     * @param  array<int, MerchandiseSolution>  $singleSolutions
+     */
+    private static function solveMerchandiseClique(
+        array $lines,
+        int $totalUnits,
+        array $cliqueMerch,
+        array $singleSolutions,
+    ): ?MerchandiseSolution {
+        $mCount = count($cliqueMerch);
+        $lineCount = count($lines);
+
+        // Determine which basket lines each rule can touch (qualifier or reward).
+        /** @var list<array<int, bool>> $touches */
+        $touches = [];
+        for ($j = 0; $j < $mCount; $j++) {
+            $rule = $cliqueMerch[$j];
+            $t = [];
+            foreach ($lines as $i => $line) {
+                if ($rule->qualifier->matches($line) || $rule->reward->matches($line)) {
+                    $t[$i] = true;
+                }
+            }
+            $touches[] = $t;
+        }
+
+        // Partition rules into runtime connected components based on shared eligible basket lines.
+        $visited = array_fill(0, $mCount, false);
+        $qualCounts = array_fill(0, $lineCount, array_fill(0, $mCount, 0));
+        $rewardCounts = array_fill(0, $lineCount, array_fill(0, $mCount, 0));
+        $repetitions = array_fill(0, $mCount, 1);
+        $exactBenefits = array_fill(0, $mCount, 0);
+        $totalExact = 0;
+
+        for ($start = 0; $start < $mCount; $start++) {
+            if ($visited[$start]) {
+                continue;
+            }
+            $compRuleIdx = [];
+            $queue = [$start];
+            $visited[$start] = true;
+            while ($queue !== []) {
+                $cur = array_shift($queue);
+                $compRuleIdx[] = $cur;
+                for ($next = 0; $next < $mCount; $next++) {
+                    if (! $visited[$next] && array_intersect_key($touches[$cur], $touches[$next]) !== []) {
+                        $visited[$next] = true;
+                        $queue[] = $next;
+                    }
+                }
+            }
+            sort($compRuleIdx, SORT_NUMERIC);
+
+            if (count($compRuleIdx) === 1) {
+                $j = $compRuleIdx[0];
+                $rule = $cliqueMerch[$j];
+                $sol = $singleSolutions[$rule->campaign] ?? null;
+                if ($sol === null) {
+                    return null;
+                }
+                $repetitions[$j] = $sol->repetitions[0];
+                $exactBenefits[$j] = $sol->exactBenefitBps[0];
+                $totalExact = ExactMath::checkedAdd($totalExact, $sol->exactBenefitBps[0], ExactMath::MAX_TAKA_BPS);
+                for ($i = 0; $i < $lineCount; $i++) {
+                    $qualCounts[$i][$j] = $sol->qualCounts[$i][0];
+                    $rewardCounts[$i][$j] = $sol->rewardCounts[$i][0];
+                }
+
+                continue;
+            }
+
+            // Runtime overlapping component of size 2 or 3:
+            // All overlapping compatible merchandise rules are validated linear-for-overlap
+            // (percent, bxgy, mix_match(percent), spend == 0) by Compatibility.
+            $compRules = array_map(static fn (int $idx): RuleDefinition => $cliqueMerch[$idx], $compRuleIdx);
+            $compLineIndices = [];
+            foreach ($compRuleIdx as $idx) {
+                foreach (array_keys($touches[$idx]) as $li) {
+                    $compLineIndices[$li] = true;
+                }
+            }
+            $compLineList = array_keys($compLineIndices);
+            sort($compLineList, SORT_NUMERIC);
+            $compLines = array_map(static fn (int $li): BasketLine => $lines[$li], $compLineList);
+
+            $compSol = self::solveOverlappingLinearComponent($compLines, $compRules);
+            if ($compSol === null) {
+                return null;
+            }
+
+            foreach ($compRuleIdx as $localJ => $globalJ) {
+                $repetitions[$globalJ] = $compSol->repetitions[$localJ];
+                $exactBenefits[$globalJ] = $compSol->exactBenefitBps[$localJ];
+                $totalExact = ExactMath::checkedAdd($totalExact, $compSol->exactBenefitBps[$localJ], ExactMath::MAX_TAKA_BPS);
+                foreach ($compLineList as $localI => $globalI) {
+                    $qualCounts[$globalI][$globalJ] = $compSol->qualCounts[$localI][$localJ];
+                    $rewardCounts[$globalI][$globalJ] = $compSol->rewardCounts[$localI][$localJ];
+                }
+            }
+        }
+
+        // Verify total assigned units per line never exceed quantity and every rule has > 0 benefit.
+        foreach ($exactBenefits as $b) {
+            if ($b <= 0) {
+                return null;
+            }
+        }
+        $totalAssigned = 0;
+        for ($i = 0; $i < $lineCount; $i++) {
+            $used = array_sum($qualCounts[$i]) + array_sum($rewardCounts[$i]);
+            if ($used > $lines[$i]->quantity) {
+                throw PricingException::invariant('Line unit capacity exceeded during clique assembly.');
+            }
+            $totalAssigned += $used;
+        }
+        if ($totalAssigned > $totalUnits) {
+            throw PricingException::invariant('Basket unit capacity exceeded.');
+        }
+
+        return new MerchandiseSolution(
+            rules: $cliqueMerch,
+            repetitions: $repetitions,
+            exactBenefitBps: $exactBenefits,
+            qualCounts: $qualCounts,
+            rewardCounts: $rewardCounts,
+            totalExactBps: $totalExact,
+        );
+    }
+
+    /**
+     * Exact solver for an overlapping linear connected component of 2 or 3 merchandise rules
+     * using exact concave binary search on repetition counts + FlowSolver.
+     *
+     * @param  list<BasketLine>  $lines
+     * @param  list<RuleDefinition>  $rules
+     */
+    private static function solveOverlappingLinearComponent(array $lines, array $rules): ?MerchandiseSolution
+    {
+        $p = count($rules);
+        $lineCount = count($lines);
+        $compUnits = 0;
+        foreach ($lines as $line) {
+            $compUnits += $line->quantity;
+        }
+
+        // Precompute per-rule feasibility upper bounds on repetition count and static role metadata.
+        $repIndices = [];
+        $repMax = [];
+        $minNonRepUnits = 0;
+
+        for ($j = 0; $j < $p; $j++) {
+            $rule = $rules[$j];
+            if (! $rule->isLinearForOverlap()) {
+                throw PricingException::invariant('Non-linear rule entered overlapping flow component.');
+            }
+            if ($rule->isRepeatable()) {
+                $kCap = self::maxFeasibleRepsForRule($lines, $rule);
+                if ($kCap <= 0) {
+                    return null;
+                }
+                $repIndices[] = $j;
+                $repMax[$j] = $kCap;
+            } else {
+                $minNonRepUnits += max(1, $rule->quantity);
+            }
+        }
+
+        // Tighten repetition upper bounds by total available component units minus other rules' minimum units.
+        foreach ($repIndices as $j) {
+            $otherMin = $minNonRepUnits;
+            foreach ($repIndices as $other) {
+                if ($other !== $j) {
+                    $otherMin += $rules[$other]->minUnitsPerRepetition();
+                }
+            }
+            $avail = $compUnits - $otherMin;
+            if ($avail < $rules[$j]->minUnitsPerRepetition()) {
+                return null;
+            }
+            $repMax[$j] = min($repMax[$j], intdiv($avail, $rules[$j]->minUnitsPerRepetition()));
+        }
+
+        // Precompute role weights (shared across all repetition evaluations).
+        /** @var list<array{type: string, ruleIdx: int, weights: array<int, int>}> $roleSpecs */
+        $roleSpecs = [];
+        $lineHasPercent = array_fill(0, $lineCount, false);
+
+        for ($j = 0; $j < $p; $j++) {
+            $rule = $rules[$j];
+            if ($rule->type === 'bxgy') {
+                $qW = [];
+                $rW = [];
+                foreach ($lines as $i => $line) {
+                    if ($rule->qualifier->matches($line)) {
+                        $qW[$i] = 0;
+                    }
+                    if ($rule->reward->matches($line)) {
+                        $rW[$i] = $rule->unitRewardBenefitBps($line);
+                    }
+                }
+                $roleSpecs[] = ['type' => 'q', 'ruleIdx' => $j, 'weights' => $qW];
+                $roleSpecs[] = ['type' => 'r', 'ruleIdx' => $j, 'weights' => $rW];
+            } elseif ($rule->type === 'mix_match') {
+                $rW = [];
+                foreach ($lines as $i => $line) {
+                    if ($rule->reward->matches($line)) {
+                        $rW[$i] = $rule->unitRewardBenefitBps($line);
+                    }
+                }
+                $roleSpecs[] = ['type' => 'm', 'ruleIdx' => $j, 'weights' => $rW];
+            } else {
+                // percent
+                $rW = [];
+                foreach ($lines as $i => $line) {
+                    if ($rule->reward->matches($line)) {
+                        $rW[$i] = $rule->unitRewardBenefitBps($line);
+                        $lineHasPercent[$i] = true;
+                    }
+                }
+                $roleSpecs[] = ['type' => 'p', 'ruleIdx' => $j, 'weights' => $rW];
+            }
+        }
+
+        // Unused role: omit lines eligible for any active percent rule to enforce maximal-eligibility invariant.
+        $uW = [];
+        for ($i = 0; $i < $lineCount; $i++) {
+            if (! $lineHasPercent[$i]) {
+                $uW[$i] = 0;
+            }
+        }
+        $roleSpecs[] = ['type' => 'u', 'ruleIdx' => -1, 'weights' => $uW];
+
+        /** @var array<string, int> $memo */
+        $memo = [];
+        $evalBenefit = static function (array $reps) use ($lines, $rules, $roleSpecs, $compUnits, &$memo): int {
+            $key = implode(':', $reps);
+            if (isset($memo[$key])) {
+                return $memo[$key];
+            }
+            $roles = self::buildRolesForReps($rules, $roleSpecs, $reps, $compUnits);
+            $res = FlowSolver::solve($lines, $roles, false);
+
+            return $memo[$key] = $res === null ? -1 : $res['benefit_bps'];
+        };
+
+        $rCount = count($repIndices);
+        $bestReps = null;
+        $bestBenefit = -1;
+
+        $consider = static function (array $reps, int $benefit) use (&$bestReps, &$bestBenefit): void {
+            if ($benefit <= 0) {
+                return;
+            }
+            if ($benefit > $bestBenefit || ($benefit === $bestBenefit && $bestReps !== null && self::compareIntLists($reps, $bestReps) < 0)) {
+                $bestBenefit = $benefit;
+                $bestReps = $reps;
+            }
+        };
+
+        if ($rCount === 0) {
+            $reps = array_fill(0, $p, 1);
+            $consider($reps, $evalBenefit($reps));
+        } elseif ($rCount === 1) {
+            $j0 = $repIndices[0];
+            $base = array_fill(0, $p, 1);
+            [$kBest, $val] = self::binarySearchConcaveRep($j0, $repMax[$j0], $base, $evalBenefit);
+            if ($val > 0) {
+                $base[$j0] = $kBest;
+                $consider($base, $val);
+            }
+        } elseif ($rCount === 2) {
+            // Iterate smaller repetition cap, binary-search larger repetition cap.
+            [$jSmall, $jLarge] = $repMax[$repIndices[0]] <= $repMax[$repIndices[1]]
+                ? [$repIndices[0], $repIndices[1]]
+                : [$repIndices[1], $repIndices[0]];
+            $base = array_fill(0, $p, 1);
+            for ($ks = 1; $ks <= $repMax[$jSmall]; $ks++) {
+                $base[$jSmall] = $ks;
+                $maxLarge = min(
+                    $repMax[$jLarge],
+                    intdiv(max(0, $compUnits - $minNonRepUnits - $ks * $rules[$jSmall]->minUnitsPerRepetition()), $rules[$jLarge]->minUnitsPerRepetition()),
+                );
+                if ($maxLarge < 1) {
+                    break;
+                }
+                [$kl, $val] = self::binarySearchConcaveRep($jLarge, $maxLarge, $base, $evalBenefit);
+                if ($val > 0) {
+                    $cand = $base;
+                    $cand[$jLarge] = $kl;
+                    $consider($cand, $val);
+                }
+            }
+        } else {
+            // 3 overlapping repeatables: iterate two smaller caps, binary-search largest cap.
+            $sortedRep = $repIndices;
+            usort($sortedRep, static fn (int $a, int $b): int => [$repMax[$a], $a] <=> [$repMax[$b], $b]);
+            [$j0, $j1, $j2] = $sortedRep;
+            $base = array_fill(0, $p, 1);
+            for ($k0 = 1; $k0 <= $repMax[$j0]; $k0++) {
+                $base[$j0] = $k0;
+                $remAfter0 = $compUnits - $minNonRepUnits - $k0 * $rules[$j0]->minUnitsPerRepetition();
+                if ($remAfter0 < $rules[$j1]->minUnitsPerRepetition() + $rules[$j2]->minUnitsPerRepetition()) {
+                    break;
+                }
+                $maxK1 = min($repMax[$j1], intdiv($remAfter0 - $rules[$j2]->minUnitsPerRepetition(), $rules[$j1]->minUnitsPerRepetition()));
+                for ($k1 = 1; $k1 <= $maxK1; $k1++) {
+                    $base[$j1] = $k1;
+                    $remAfter1 = $remAfter0 - $k1 * $rules[$j1]->minUnitsPerRepetition();
+                    $maxK2 = min($repMax[$j2], intdiv($remAfter1, $rules[$j2]->minUnitsPerRepetition()));
+                    if ($maxK2 < 1) {
+                        break;
+                    }
+                    [$k2, $val] = self::binarySearchConcaveRep($j2, $maxK2, $base, $evalBenefit);
+                    if ($val > 0) {
+                        $cand = $base;
+                        $cand[$j2] = $k2;
+                        $consider($cand, $val);
+                    }
+                }
+            }
+        }
+
+        if ($bestReps === null || $bestBenefit <= 0) {
+            return null;
+        }
+
+        // Single final FlowSolver run with exact complementary-slackness lexicographic refinement.
+        $finalRoles = self::buildRolesForReps($rules, $roleSpecs, $bestReps, $compUnits);
+        $final = FlowSolver::solve($lines, $finalRoles, true);
+        if ($final === null || $final['benefit_bps'] !== $bestBenefit) {
+            throw PricingException::invariant('Final lexicographic flow solve disagreed with optimal benefit.');
+        }
+
+        $qualCounts = array_fill(0, $lineCount, array_fill(0, $p, 0));
+        $rewardCounts = array_fill(0, $lineCount, array_fill(0, $p, 0));
+        $exactBenefits = array_fill(0, $p, 0);
+
+        foreach ($roleSpecs as $rIdx => $spec) {
+            $j = $spec['ruleIdx'];
+            if ($j < 0) {
+                continue;
+            }
+            for ($i = 0; $i < $lineCount; $i++) {
+                $assigned = $final['flow'][$i][$rIdx];
+                if ($assigned <= 0) {
+                    continue;
+                }
+                if ($spec['type'] === 'q') {
+                    $qualCounts[$i][$j] = $assigned;
+                } else {
+                    $rewardCounts[$i][$j] = $assigned;
+                    $exactBenefits[$j] = ExactMath::checkedAdd(
+                        $exactBenefits[$j],
+                        $assigned * $spec['weights'][$i],
+                        ExactMath::MAX_TAKA_BPS,
+                    );
+                }
+            }
+        }
+
+        foreach ($exactBenefits as $b) {
+            if ($b <= 0) {
+                return null;
+            }
+        }
+
+        return new MerchandiseSolution(
+            rules: $rules,
+            repetitions: $bestReps,
+            exactBenefitBps: $exactBenefits,
+            qualCounts: $qualCounts,
+            rewardCounts: $rewardCounts,
+            totalExactBps: $final['benefit_bps'],
+        );
+    }
+
+    /**
+     * Binary search for the smallest feasible k in [1..$kMax] maximizing concave $eval($reps).
+     * Handles the possibility that feasible k is a contiguous sub-interval [1..$feasHi]
+     * (where infeasible k returns -1).
+     *
+     * @param  list<int>  $baseReps
+     * @param  callable(list<int>): int  $eval
+     * @return array{int, int}
+     */
+    private static function binarySearchConcaveRep(int $j, int $kMax, array $baseReps, callable $eval): array
+    {
+        // Note: if k is feasible, any k' in [1..k] is also feasible in our flow polytope
+        // because reducing a repeatable rule's demand frees units into unused/percent roles
+        // (and all percent rules' lower bounds remain satisfied). Therefore feasible k is [1..feasHi].
+        $at = static function (int $k) use ($j, $baseReps, $eval): int {
+            $reps = $baseReps;
+            $reps[$j] = $k;
+
+            return $eval($reps);
+        };
+
+        if ($at(1) < 0) {
+            return [1, -1];
+        }
+        if ($kMax === 1) {
+            return [1, $at(1)];
+        }
+
+        $lo = 1;
+        $hi = $kMax;
+        while ($lo < $hi) {
+            $mid = intdiv($lo + $hi, 2);
+            $v1 = $at($mid);
+            $v2 = $at($mid + 1);
+            if ($v1 >= $v2) {
+                $hi = $mid;
+            } else {
+                $lo = $mid + 1;
+            }
+        }
+
+        return [$lo, $at($lo)];
+    }
+
+    /**
+     * @param  list<RuleDefinition>  $rules
+     * @param  list<array{type: string, ruleIdx: int, weights: array<int, int>}>  $roleSpecs
+     * @param  list<int>  $reps
+     * @return list<array{lo: int, hi: int, weights: array<int, int>}>
+     */
+    private static function buildRolesForReps(array $rules, array $roleSpecs, array $reps, int $compUnits): array
+    {
+        $roles = [];
+        foreach ($roleSpecs as $spec) {
+            $j = $spec['ruleIdx'];
+            if ($spec['type'] === 'q') {
+                $need = $reps[$j] * $rules[$j]->buyQuantity;
+                $roles[] = ['lo' => $need, 'hi' => $need, 'weights' => $spec['weights']];
+            } elseif ($spec['type'] === 'r') {
+                $need = $reps[$j] * $rules[$j]->getQuantity;
+                $roles[] = ['lo' => $need, 'hi' => $need, 'weights' => $spec['weights']];
+            } elseif ($spec['type'] === 'm') {
+                $need = $reps[$j] * $rules[$j]->bundleQuantity;
+                $roles[] = ['lo' => $need, 'hi' => $need, 'weights' => $spec['weights']];
+            } elseif ($spec['type'] === 'p') {
+                $roles[] = ['lo' => max(1, $rules[$j]->quantity), 'hi' => $compUnits, 'weights' => $spec['weights']];
+            } else {
+                $roles[] = ['lo' => 0, 'hi' => $compUnits, 'weights' => $spec['weights']];
+            }
+        }
+
+        return $roles;
+    }
+
+    /** @param list<BasketLine> $lines */
+    private static function maxFeasibleRepsForRule(array $lines, RuleDefinition $rule): int
+    {
+        if ($rule->type === 'mix_match') {
+            $n = 0;
+            foreach ($lines as $line) {
+                if ($rule->reward->matches($line)) {
+                    $n += $line->quantity;
+                }
+            }
+
+            return min($rule->maxRepetitions, intdiv($n, $rule->bundleQuantity));
+        }
+
+        $nQ = 0;
+        $nR = 0;
+        $nQR = 0;
+        foreach ($lines as $line) {
+            $isQ = $rule->qualifier->matches($line);
+            $isR = $rule->reward->matches($line);
+            if ($isQ && $isR) {
+                $nQR += $line->quantity;
+            } elseif ($isQ) {
+                $nQ += $line->quantity;
+            } elseif ($isR) {
+                $nR += $line->quantity;
+            }
+        }
+
+        return min(
+            $rule->maxRepetitions,
+            intdiv($nQ + $nQR, $rule->buyQuantity),
+            intdiv($nR + $nQR, $rule->getQuantity),
+            intdiv($nQ + $nR + $nQR, $rule->buyQuantity + $rule->getQuantity),
+        );
+    }
+
+    /**
+     * Select the exact optimal valid candidate for a specific delivery fee scenario using:
+     * 1. total payable ASC (equivalently total whole-taka savings DESC)
+     * 2. selected campaign count ASC (protects D2 redemption caps on ties)
+     * 3. canonical rule priority/campaign keys lexicographically ASC
+     * 4. exact pre-rounding merchandise benefit bps DESC
+     *
+     * @param  list<BasketLine>  $lines
+     * @param  array<string, MerchandiseSolution>  $merchSolutions
+     * @param  array<int, RuleDefinition>  $qualifiedDelivery
+     * @return array{merch: ?MerchandiseSolution, delivery: ?RuleDefinition}
+     */
+    private static function selectBestForFee(
+        array $lines,
+        int $gross,
+        int $fee,
+        array $merchSolutions,
+        array $qualifiedDelivery,
+        Compatibility $compat,
+    ): array {
+        $bestMerch = null;
+        $bestDel = null;
+        $bestTotal = $gross + $fee;
+        $bestCount = 0;
+        /** @var list<array{int, int}> $bestRuleKeys */
+        $bestRuleKeys = [];
+        $bestExactBps = 0;
+
+        $consider = static function (?MerchandiseSolution $merch, ?RuleDefinition $del) use (
+            $gross,
+            $fee,
+            &$bestMerch,
+            &$bestDel,
+            &$bestTotal,
+            &$bestCount,
+            &$bestRuleKeys,
+            &$bestExactBps,
+        ): void {
+            $merchDisc = $merch !== null ? $merch->totalMerchandiseDiscountPoisha() : 0;
+            $delDisc = $del !== null ? min($fee, $del->value) : 0;
+            if ($del !== null && $delDisc <= 0) {
+                return;
+            }
+            $total = $gross + $fee - $merchDisc - $delDisc;
+            $selectedRules = $merch !== null ? $merch->rules : [];
+            if ($del !== null) {
+                $selectedRules[] = $del;
+            }
+            usort($selectedRules, static fn (RuleDefinition $a, RuleDefinition $b): int => [$b->priority, $a->campaign] <=> [$a->priority, $b->campaign]);
+            $count = count($selectedRules);
+            $ruleKeys = array_map(static fn (RuleDefinition $r): array => [-$r->priority, $r->campaign], $selectedRules);
+            $exactBps = $merch !== null ? $merch->totalExactBps : 0;
+
+            $better = false;
+            if ($total < $bestTotal) {
+                $better = true;
+            } elseif ($total === $bestTotal) {
+                if ($count < $bestCount) {
+                    $better = true;
+                } elseif ($count === $bestCount) {
+                    $cmp = self::compareRuleKeyLists($ruleKeys, $bestRuleKeys);
+                    if ($cmp < 0 || ($cmp === 0 && $exactBps > $bestExactBps)) {
+                        $better = true;
+                    }
+                }
+            }
+
+            if ($better) {
+                $bestMerch = $merch;
+                $bestDel = $del;
+                $bestTotal = $total;
+                $bestCount = $count;
+                $bestRuleKeys = $ruleKeys;
+                $bestExactBps = $exactBps;
+            }
+        };
+
+        // Delivery-only candidates
+        foreach ($qualifiedDelivery as $delRule) {
+            $consider(null, $delRule);
+        }
+
+        // Merchandise-only and Merchandise + compatible Delivery candidates
+        foreach ($merchSolutions as $sol) {
+            $consider($sol, null);
+            foreach ($qualifiedDelivery as $delRule) {
+                $allCompat = true;
+                foreach ($sol->rules as $mRule) {
+                    if (! $compat->areCompatible($mRule->campaign, $delRule->campaign)) {
+                        $allCompat = false;
+                        break;
+                    }
+                }
+                if ($allCompat) {
+                    $consider($sol, $delRule);
+                }
+            }
+        }
+
+        return ['merch' => $bestMerch, 'delivery' => $bestDel];
+    }
+
+    /**
+     * Two-stage D1 allocation and compact contiguous ordinal segment builder:
+     * Stage 1 allocates aggregate whole-taka merchandise discount to rules via largest remainder.
+     * Stage 2 allocates each rule's whole-taka discount to its rewarded units via largest remainder
+     * with canonical (sku_id, edition_id, ordinal) tie-breaking.
+     *
+     * @param  list<BasketLine>  $lines
+     * @return array<string, mixed>
+     */
+    private static function materializeScenario(
+        array $lines,
+        int $gross,
+        int $fee,
+        ?MerchandiseSolution $merch,
+        ?RuleDefinition $deliveryRule,
+    ): array {
+        $lineCount = count($lines);
+        $deliverySaving = $deliveryRule !== null ? min($fee, $deliveryRule->value) : 0;
+        $exactTotalBps = $merch !== null ? $merch->totalExactBps : 0;
+        $totalDiscountTaka = ExactMath::ceilTakaBpsToTaka($exactTotalBps);
+        $totalDiscount = ExactMath::poishaFromTaka($totalDiscountTaka);
+
+        $selected = [];
+        $campaignIds = [];
+
+        /** @var list<int> $ruleDiscountTaka */
+        $ruleDiscountTaka = [];
+        /** @var list<list<int>> $unitBaseDiscTaka $unitBaseDiscTaka[$j][$i] */
+        $unitBaseDiscTaka = [];
+        /** @var list<list<int>> $unitExtraCount $unitExtraCount[$j][$i] */
+        $unitExtraCount = [];
+
+        if ($merch !== null) {
+            $p = count($merch->rules);
+
+            // Stage 1: rule-level whole-taka shares conserving aggregate D1 discount.
+            $leftRules = $totalDiscountTaka;
+            $ruleRemainders = [];
+            for ($j = 0; $j < $p; $j++) {
+                $base = intdiv($merch->exactBenefitBps[$j], ExactMath::BPS_SCALE);
+                $rem = $merch->exactBenefitBps[$j] % ExactMath::BPS_SCALE;
+                $ruleDiscountTaka[$j] = $base;
+                $leftRules -= $base;
+                if ($rem > 0) {
+                    $ruleRemainders[$j] = $rem;
+                }
+            }
+
+            // Largest remainder first; ties broken by canonical rule order (priority DESC, campaign ASC -> $j ASC).
+            $remRuleOrder = array_keys($ruleRemainders);
+            usort($remRuleOrder, static fn (int $a, int $b): int => [$ruleRemainders[$b], $a] <=> [$ruleRemainders[$a], $b]);
+            foreach ($remRuleOrder as $j) {
+                if ($leftRules <= 0) {
+                    break;
+                }
+                $ruleDiscountTaka[$j]++;
+                $leftRules--;
+            }
+            if ($leftRules !== 0) {
+                throw PricingException::invariant('Stage 1 rule remainder distribution failed conservation.');
+            }
+
+            // Stage 2: within each rule, allocate $ruleDiscountTaka[$j] across its rewarded units.
+            for ($j = 0; $j < $p; $j++) {
+                $rule = $merch->rules[$j];
+                $basePerLine = array_fill(0, $lineCount, 0);
+                $extraPerLine = array_fill(0, $lineCount, 0);
+
+                if ($rule->type === 'bxgy' && $rule->rewardType === 'fixed') {
+                    // Exact per-unit fixed discount (zero fractional remainder).
+                    $capTaka = ExactMath::takaFromPoisha($rule->value);
+                    for ($i = 0; $i < $lineCount; $i++) {
+                        if ($merch->rewardCounts[$i][$j] > 0) {
+                            $basePerLine[$i] = min($lines[$i]->unitPriceTaka, $capTaka);
+                        }
+                    }
+                } else {
+                    // Proportional largest-remainder allocation by unit price, canonical line index tie-break
+                    // (identical to P4D NetPrice::allocate when single rule).
+                    $denomTaka = 0;
+                    for ($i = 0; $i < $lineCount; $i++) {
+                        $denomTaka += $merch->rewardCounts[$i][$j] * $lines[$i]->unitPriceTaka;
+                    }
+                    $leftInRule = $ruleDiscountTaka[$j];
+                    $lineRemainders = [];
+                    for ($i = 0; $i < $lineCount; $i++) {
+                        $cnt = $merch->rewardCounts[$i][$j];
+                        if ($cnt <= 0) {
+                            continue;
+                        }
+                        [$baseUnit, $remUnit] = ExactMath::mulDivMod($ruleDiscountTaka[$j], $lines[$i]->unitPriceTaka, $denomTaka);
+                        $basePerLine[$i] = $baseUnit;
+                        $leftInRule -= $cnt * $baseUnit;
+                        if ($remUnit > 0) {
+                            $lineRemainders[$i] = $remUnit;
+                        }
+                    }
+                    $lineOrder = array_keys($lineRemainders);
+                    usort($lineOrder, static fn (int $a, int $b): int => [$lineRemainders[$b], $a] <=> [$lineRemainders[$a], $b]);
+                    foreach ($lineOrder as $i) {
+                        if ($leftInRule <= 0) {
+                            break;
+                        }
+                        $take = min($leftInRule, $merch->rewardCounts[$i][$j]);
+                        $extraPerLine[$i] = $take;
+                        $leftInRule -= $take;
+                    }
+                    if ($leftInRule !== 0) {
+                        throw PricingException::invariant('Stage 2 unit remainder distribution failed conservation.');
+                    }
+                }
+
+                $unitBaseDiscTaka[$j] = $basePerLine;
+                $unitExtraCount[$j] = $extraPerLine;
+
+                $qUnits = 0;
+                $rUnits = 0;
+                for ($i = 0; $i < $lineCount; $i++) {
+                    $qUnits += $merch->qualCounts[$i][$j];
+                    $rUnits += $merch->rewardCounts[$i][$j];
+                }
+
+                $selected[] = [
+                    'campaign' => $rule->campaign,
+                    'version' => $rule->version,
+                    'type' => $rule->type,
+                    'scope' => 'merchandise',
+                    'priority' => $rule->priority,
+                    'coupon' => $rule->coupon !== null,
+                    'repetitions' => $merch->repetitions[$j],
+                    'qualifier_units' => $qUnits,
+                    'reward_units' => $rUnits,
+                    'exact_benefit_bps' => $merch->exactBenefitBps[$j],
+                    'discount' => ExactMath::poishaFromTaka($ruleDiscountTaka[$j]),
+                ];
+                $campaignIds[] = $rule->campaign;
+            }
+        }
+
+        // Agreed application order: merchandise rules first, then delivery rule.
+        if ($deliveryRule !== null && $deliverySaving > 0) {
+            $selected[] = [
+                'campaign' => $deliveryRule->campaign,
+                'version' => $deliveryRule->version,
+                'type' => $deliveryRule->type,
+                'scope' => 'delivery',
+                'priority' => $deliveryRule->priority,
+                'coupon' => $deliveryRule->coupon !== null,
+                'repetitions' => 1,
+                'qualifier_units' => 0,
+                'reward_units' => 0,
+                'exact_benefit_bps' => ExactMath::takaBps(ExactMath::takaFromPoisha($deliverySaving), ExactMath::BPS_SCALE),
+                'discount' => $deliverySaving,
+            ];
+            $campaignIds[] = $deliveryRule->campaign;
+        }
+
+        sort($campaignIds, SORT_NUMERIC);
+
+        // Build compact contiguous 1-based ordinal segments per line.
+        $resultLines = [];
+        for ($i = 0; $i < $lineCount; $i++) {
+            $line = $lines[$i];
+            $segments = [];
+            $nextOrd = 1;
+            $lineDiscount = 0;
+            $assignedTotal = 0;
+
+            if ($merch !== null) {
+                $p = count($merch->rules);
+                for ($j = 0; $j < $p; $j++) {
+                    $rule = $merch->rules[$j];
+                    $qCnt = $merch->qualCounts[$i][$j];
+                    if ($qCnt > 0) {
+                        $segments[] = [
+                            'from' => $nextOrd,
+                            'qty' => $qCnt,
+                            'unit_net' => $line->unitPrice,
+                            'unit_discount' => 0,
+                            'role' => 'qualifier',
+                            'campaign' => $rule->campaign,
+                            'version' => $rule->version,
+                        ];
+                        $nextOrd += $qCnt;
+                        $assignedTotal += $qCnt;
+                    }
+
+                    $rCnt = $merch->rewardCounts[$i][$j];
+                    if ($rCnt > 0) {
+                        $baseDiscPoisha = ExactMath::poishaFromTaka($unitBaseDiscTaka[$j][$i]);
+                        $extraCnt = $unitExtraCount[$j][$i];
+                        if ($extraCnt > 0) {
+                            $hiDisc = $baseDiscPoisha + ExactMath::POISHA_PER_TAKA;
+                            $segments[] = [
+                                'from' => $nextOrd,
+                                'qty' => $extraCnt,
+                                'unit_net' => $line->unitPrice - $hiDisc,
+                                'unit_discount' => $hiDisc,
+                                'role' => 'reward',
+                                'campaign' => $rule->campaign,
+                                'version' => $rule->version,
+                            ];
+                            $nextOrd += $extraCnt;
+                            $lineDiscount = ExactMath::checkedAdd($lineDiscount, ExactMath::checkedMul($extraCnt, $hiDisc));
+                        }
+                        $remCnt = $rCnt - $extraCnt;
+                        if ($remCnt > 0) {
+                            $segments[] = [
+                                'from' => $nextOrd,
+                                'qty' => $remCnt,
+                                'unit_net' => $line->unitPrice - $baseDiscPoisha,
+                                'unit_discount' => $baseDiscPoisha,
+                                'role' => 'reward',
+                                'campaign' => $rule->campaign,
+                                'version' => $rule->version,
+                            ];
+                            $nextOrd += $remCnt;
+                            $lineDiscount = ExactMath::checkedAdd($lineDiscount, ExactMath::checkedMul($remCnt, $baseDiscPoisha));
+                        }
+                        $assignedTotal += $rCnt;
+                    }
+                }
+            }
+
+            $unused = $line->quantity - $assignedTotal;
+            if ($unused > 0) {
+                $segments[] = [
+                    'from' => $nextOrd,
+                    'qty' => $unused,
+                    'unit_net' => $line->unitPrice,
+                    'unit_discount' => 0,
+                    'role' => 'unused',
+                    'campaign' => null,
+                    'version' => null,
+                ];
+            }
+
+            $resultLines[] = [
+                'sku' => $line->skuId,
+                'edition' => $line->editionId,
+                'qty' => $line->quantity,
+                'unit_price' => $line->unitPrice,
+                'gross' => $line->lineTotal,
+                'discount' => $lineDiscount,
+                'net' => $line->lineTotal - $lineDiscount,
+                'segments' => $segments,
+            ];
+        }
+
+        $net = $gross - $totalDiscount;
+        $finalFee = $fee - $deliverySaving;
+
+        return [
+            'gross_fee' => $fee,
+            'delivery' => $deliverySaving,
+            'fee' => $finalFee,
+            'discount' => $totalDiscount,
+            'exact_discount_bps' => $exactTotalBps,
+            'net' => $net,
+            'total' => $net + $finalFee,
+            'campaigns' => $campaignIds,
+            'selected' => $selected,
+            'lines' => $resultLines,
+        ];
+    }
+
+    /**
+     * @param  array<mixed>  $fees
+     * @return list<int>
+     */
+    private static function validateFees(array $fees, int $gross): array
+    {
+        if (! array_is_list($fees) || count($fees) < 1 || count($fees) > 2) {
+            throw PricingException::invalid('fees', 'Expected 1 or 2 delivery fee scenarios.');
+        }
+        $out = [];
+        foreach ($fees as $fee) {
+            if (! is_int($fee) || $fee < 0 || $fee % ExactMath::POISHA_PER_TAKA !== 0 || $fee > ExactMath::MAX_AMOUNT - $gross) {
+                throw PricingException::invalid('fees', 'Delivery fee must be a bounded whole-taka poisha amount.');
+            }
+            $out[] = $fee;
+        }
+        sort($out, SORT_NUMERIC);
+
+        return $out;
+    }
+
+    private static function validateCoupon(?string $couponDigest): void
+    {
+        if ($couponDigest !== null && preg_match('/\A[0-9a-f]{64}\z/', $couponDigest) !== 1) {
+            throw PricingException::invalid('coupon', 'Coupon must be null or a 64-character lowercase hex HMAC digest.');
+        }
+    }
+
+    /** @param ?array<mixed> $availability */
+    private static function validateAvailability(?array $availability): void
+    {
+        if ($availability === null) {
+            return;
+        }
+        foreach ($availability as $cid => $isAvailable) {
+            if (! is_int($cid) || $cid <= 0 || ! is_bool($isAvailable)) {
+                throw PricingException::invalid('availability', 'Campaign availability map must use positive integer keys and boolean values.');
+            }
+        }
+    }
+
+    /**
+     * @param  list<int>  $a
+     * @param  list<int>  $b
+     */
+    private static function compareIntLists(array $a, array $b): int
+    {
+        $n = min(count($a), count($b));
+        for ($i = 0; $i < $n; $i++) {
+            if ($a[$i] !== $b[$i]) {
+                return $a[$i] <=> $b[$i];
+            }
+        }
+
+        return count($a) <=> count($b);
+    }
+
+    /**
+     * @param  list<array{int, int}>  $a
+     * @param  list<array{int, int}>  $b
+     */
+    private static function compareRuleKeyLists(array $a, array $b): int
+    {
+        $n = min(count($a), count($b));
+        for ($i = 0; $i < $n; $i++) {
+            $cmp = $a[$i] <=> $b[$i];
+            if ($cmp !== 0) {
+                return $cmp;
+            }
+        }
+
+        return count($a) <=> count($b);
+    }
+}

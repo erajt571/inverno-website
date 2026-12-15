@@ -630,3 +630,19 @@ Planning snapshot: 5199324ec4d1b1c039be74464d12174428430b8b
 - Continuation: resume on `codex/p4-business-operations` at `931887df6a4581115359151f7bdc6c3b6f08518d` in the same worktree; do not start P4E2B, merge PR `#10`, or deploy.
 
 Planning snapshot: 43c74d47398eeacebdf69ae4bd4b5ea7515d93ad
+
+### 2026-12-15 — P4E2A-R completed and verified (ready for independent ChatGPT review)
+- Context revision consumed: `aa7c60bdfab5308c6c6c3d4dda04dd04a2a04c8c` (authorization `5199324ec4d1b1c039be74464d12174428430b8b`, D4–D6 approved, P4E2A-R only; all six other shared documents unchanged).
+- Implementation branch: `codex/p4-business-operations` at exact final remote SHA `b2c726b070691efd9fdbdd17ff6d491333434933` (Draft PR `#10`, base `main` `9cac7cdb529b033b77dfae83b3826c97b6d901c9`; verified dependency `999759577baa75ef25682831c5d0bf831ca788b2`). Worktree clean (`git status --short` empty); local Docker stack torn down (`docker compose down -v`).
+- Checkpoint commits on `codex/p4-business-operations`:
+  - Checkpoint 1: `46e49352d8cb5da4000a9bfae8c93da740f452c9` (M1 SQL+PHP compatibility anchoring, D5/D6 documented semantics & regressions, L2 amendment `pricing_basis`, canonical D4 `RetainedPricing` foundation).
+  - Checkpoint 2: `931887df6a4581115359151f7bdc6c3b6f08518d` (D4 transactional integration in `Delivery`, `CaseBook`, `CaseStock`, `Ledger`, `Lifecycle`, authoritative server preview + HMAC consent fingerprint, mandatory examples 1–8).
+  - Checkpoint 3 (final): `b2c726b070691efd9fdbdd17ff6d491333434933` (mandatory examples 9–11: fractional money/REDX isolation, two-connection concurrency race, atomic rollback, stale preview rejection, committed retry, pre-P4E2A-R `bdt-net-v3` historical replay, real HTTP `/desk/preview` & `/desk/change`, `DeliveryTest` pagination fix, and `docs/p4e2a-r-review.md`).
+- Verification evidence:
+  - Pinned local `dev/check.sh` (PHP `8.4.28`, MariaDB `11.4.14`, Node `v24.24.0`, npm `11.21.3`): Composer validate/platform/audit (`0` advisories), `npm ci --ignore-scripts` & `npm audit` (`0` vulnerabilities), Pint (`160` files PASS), PHPStan level 6 (`149` files `[OK] No errors`), intentional failing-assertion negative control (`exit 1`), `vue-tsc --noEmit`, `vite build`, migrations `001`–`019` up/rollback/up, and PHPUnit (`empty-order-history`: `1` test / `9` assertions; `studio-upgrade`: `1` test / `14` assertions; `finance-upgrade`: `1` test / `40` assertions; main suite: `208` tests / `28,673` assertions; combined `211` tests, `28,736` assertions, `0` failures/errors/warnings/skips).
+  - Exact-head hosted Foundation CI (Run `49532325112`, Job `152499577570`, `headSha: b2c726b070691efd9fdbdd17ff6d491333434933`, `https://github.com/erajt571/inverno-website/actions/runs/49532325112`): **SUCCESS** (4m33s) — `Scan proposed history and prove detection`, `Run locked build and SQL checks`, `Verify the Studio session in Chrome`, `Verify storefront regression guard in Chrome`, and `Run docker compose down -v` all passed.
+  - Gitleaks pre-commit scan: `0` leaks on all commits.
+- Review deliverable: `docs/p4e2a-r-review.md`.
+- Boundaries preserved: P4E2B, D3, P4F, P4G, production activation, deployment, PR merge, real data, and spend remain unauthorized and untouched; test-only `commerce.advanced_promotions = false` guard and both open mandatory P4 exit gaps remain intact. Stopped for independent ChatGPT review.
+
+Planning snapshot: aa7c60bdfab5308c6c6c3d4dda04dd04a2a04c8c

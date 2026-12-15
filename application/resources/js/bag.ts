@@ -14,6 +14,7 @@ export type Piece = {
 }
 export type Scenario = {
   campaign: number | null
+  campaigns?: number[]
   version: number | null
   coupon: boolean
   discount: number
@@ -28,7 +29,11 @@ export function savings(parent: HTMLElement, price: Scenario[]) {
   if (!price.some((p) => p.campaign)) return
   const values = price.map((p) => p.discount + p.delivery)
   line(parent, 'You save', range(Math.min(...values), Math.max(...values)))
-  if (price.length === 2 && price[0].campaign !== price[1].campaign)
+  const diff =
+    price.length === 2 &&
+    JSON.stringify(price[0].campaigns ?? [price[0].campaign]) !==
+      JSON.stringify(price[1].campaigns ?? [price[1].campaign])
+  if (diff)
     parent.append(node('small', 'The best offer depends on your delivery area.'))
   else if (price[0].delivery)
     parent.append(node('small', 'Delivery savings are included below.'))

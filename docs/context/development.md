@@ -379,3 +379,12 @@ Pushed [86b30acd18a36abb3f94e326894908a5272d8fea](https://github.com/erajt571/in
 Limits for review. Use separate cases for different source groups or replacement SKUs. Original outcome and existing gross corrections are blocked with dependent cases. Check courier bookings manually after changes. Future settlement must follow each active gross chain. No uncommitted or unpushed implementation. Stopped for independent ChatGPT review. No P4C–G, bank settlement, promotion work, automated transfers, external integrations, real imports, activation, spending, deployment or merge. Edition II, budget and all staging and launch gates retained including legal, physical device, channel precision, host, restore, proxy, concurrency, performance, C06–08, actual stock/AUD-01 and cutover.
 
 Planning snapshot: 2c96f0b25a643d93e9e30ba66252ef48c6d979bf
+
+## 2026-12-15 — P4C verified backend checkpoint, Studio work in progress
+
+- Resumed in place from P4B2 86b30ac on codex/p4-business-operations, draft PR #10. Pushed ceb953d3c45107877f70e0cbe15544ce82885e5b. Reconciled the interruption note with initial context 4d2516863eb9c3961099ee4c29c4a68c2f227e63. P4C scope unchanged.
+- Added migration 017, shipment projections from Delivery, CaseBook and Ledger, owner-only bank batches, cost linking, allocation, review queue, explicit corrections and unresolved evidence. Bank entries stay separate from customer and stock events.
+- Local pinned synthetic SQL/HTTP passed 8 tests / 161 assertions including original and two replacement parcels, concurrent allocation, corrections, blocked refund, retries and rollback. Finance upgrade passed 1 / 31 after fixing historical replay source selection. Earlier focused regressions 4 / 53 overlap the race check. Targeted Pint, PHPStan and staged Gitleaks passed. Hosted CI reserved for final head.
+- Unpushed Studio settlement view, navigation, error guidance and browser scenario remain in this checkout. Local typecheck and build passed. Loopback fixture prepared, mobile workflow still pending, then final review guide, exact-head CI and synchronization. No merge, activation, deployment or P4D authorization. Accepted replacement subsequent return remains a P4 exit item.
+
+Planning snapshot: dce641dce7bfa23568d356806186e1791efef723

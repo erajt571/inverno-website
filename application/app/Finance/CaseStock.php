@@ -38,14 +38,17 @@ final readonly class CaseStock
 
     /** @param array<string,mixed> $input
      * @return array<string,mixed> */
-    public function prepare(array $input): array
+    public function prepare(array $input, bool $preview = false): array
     {
         $step = $input['step'] ?? null;
         $number = $input['case_no'] ?? null;
         $p = $input['payload'];
+        if ($preview) {
+            abort_unless($step === 'approve', 422);
+        }
         $fields = match ($step) {
             'request' => ['source', 'reason', 'items', 'received_at', 'requested_at'],
-            'approve' => ['treatment', 'agreed', 'fee', 'sku', 'quantity', 'price', 'exception'],
+            'approve' => ['treatment', 'agreed', 'fee', 'sku', 'quantity', 'price', 'exception', 'fingerprint'],
             'receive','receive_back' => ['items'],
             'inspect','inspect_back' => ['items', 'received', 'approved'],
             'finalize','release' => ['agreed'],
@@ -60,6 +63,9 @@ final readonly class CaseStock
             && array_diff(array_keys($p), $fields) === [], 422);
         foreach (['agreed', 'received', 'approved', 'exception', 'handed_over', 'exact_agreed', 'withdraw'] as $field) {
             abort_if(array_key_exists($field, $p) && ! is_bool($p[$field]), 422);
+        }
+        if ($step === 'approve' && array_key_exists('fingerprint', $p)) {
+            abort_unless(is_string($p['fingerprint']) && preg_match('/\A[a-f0-9]{64}\z/', $p['fingerprint']), 422);
         }
         abort_if($step === 'approve' && ! isset($p['sku']) && (isset($p['price']) || isset($p['quantity'])), 422);
         if ($step === 'approve' && isset($p['sku'])) {

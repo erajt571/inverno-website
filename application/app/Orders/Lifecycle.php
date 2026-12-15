@@ -25,7 +25,7 @@ final class Lifecycle
         'cancel' => [],
         'dispatch' => ['handed_over', 'tracking', 'exception', 'exception_verified', 'exact_agreed'],
         'receipt' => ['amount', 'method', 'proof', 'verified', 'reason'],
-        'outcome' => ['lines', 'day', 'fee', 'agreed', 'verified', 'reason', 'previous'],
+        'outcome' => ['lines', 'day', 'fee', 'agreed', 'verified', 'reason', 'previous', 'fingerprint'],
         'collection' => ['amount', 'verified', 'reason', 'previous', 'withdraw', 'settlement'],
         'refund' => ['amount', 'method', 'proof', 'verified', 'exact_agreed', 'case_no'],
         'case' => ['step', 'case_no', 'payload', 'verified', 'settlement'],
@@ -89,7 +89,15 @@ final class Lifecycle
             && array_diff(array_keys($input), ['action', 'reference', 'revision', 'version', 'finance'], self::ACTIONS[$action]) === [], 422);
 
         if (in_array($action, ['receipt', 'refund', 'reverse', 'outcome', 'collection', 'case'], true)) {
-            abort_unless($op !== null, 422);
+            if ($op === null) {
+                if ($action === 'outcome') {
+                    return Ledger::previewOutcome($channel, $input);
+                }
+                if ($action === 'case' && ($input['step'] ?? null) === 'approve') {
+                    return Ledger::previewCaseApproval($channel, $input);
+                }
+                abort(422);
+            }
 
             return Ledger::record($channel, $input, $op);
         }

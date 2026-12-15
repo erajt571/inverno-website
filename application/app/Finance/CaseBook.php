@@ -6,6 +6,7 @@ namespace App\Finance;
 
 use App\Pricing\Advanced\AdvancedPrice;
 use App\Pricing\NetPrice;
+use App\Pricing\RetainedPricing;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -37,11 +38,78 @@ final class CaseBook
     /** @var array<int,int> */
     private array $refundLinks = [];
 
+    private int $merchandiseTotal = 0;
+
+    private int $merchandiseRemaining = 0;
+
+    /** @var array<int,array<int,int>> */
+    private array $activeUnitNets = [];
+
+    /** @var array<int,array<int,array<string,mixed>>> */
+    private array $activeUnitDetails = [];
+
+    /** @var list<array{case_no:int,treatment:string}> */
+    private array $approvedSequence = [];
+
+    /**
+     * @var array<int,array{
+     *     merchandise_remaining: int,
+     *     active_unit_nets: array<int,array<int,int>>,
+     *     active_unit_details: array<int,array<int,array<string,mixed>>>
+     * }>
+     */
+    private array $preApproveSnapshots = [];
+
+    /**
+     * @var array<int,array{
+     *     nets: array<int,array<int,int>>,
+     *     details: array<int,array<int,array<string,mixed>>>
+     * }>
+     */
+    private array $approvedOriginalUnits = [];
+
+    /** @var array<string,mixed>|null */
+    private ?array $lastAdjustment = null;
+
     public function __construct(private int $id, private Delivery $delivery, private int $originalTotal)
     {
         $this->original = DB::table('parcels as p')->join('order_revisions as r', fn ($j) => $j->on('r.order_id', 'p.order_id')->on('r.revision', 'p.revision'))
             ->join('order_lines as l', 'l.revision_id', 'r.id')->where('p.order_id', $id)
             ->get(['l.id', 'l.sku_id', 'l.quantity', 'l.line_total'])->keyBy('id')->all();
+        $this->syncFromDelivery();
+    }
+
+    private function syncFromDelivery(): void
+    {
+        $this->merchandiseTotal = $this->delivery->acceptedMerchandise();
+        $this->merchandiseRemaining = $this->merchandiseTotal;
+        $this->activeUnitNets = $this->delivery->acceptedUnitNets();
+        $this->activeUnitDetails = $this->delivery->acceptedUnitDetails();
+        $this->approvedSequence = [];
+        $this->preApproveSnapshots = [];
+        $this->approvedOriginalUnits = [];
+        $this->lastAdjustment = null;
+    }
+
+    /** @return array<string,mixed>|null */
+    public function lastAdjustment(): ?array
+    {
+        return $this->lastAdjustment;
+    }
+
+    public function merchandiseRemaining(): int
+    {
+        return $this->merchandiseRemaining;
+    }
+
+    private function sumActiveUnitNets(): int
+    {
+        $sum = 0;
+        foreach ($this->activeUnitNets as $units) {
+            $sum += array_sum($units);
+        }
+
+        return $sum;
     }
 
     public function committed(): bool
@@ -59,6 +127,7 @@ final class CaseBook
     {
         abort_if($this->committed(), 409, 'Case depends on outcome');
         $this->originalTotal = $total;
+        $this->syncFromDelivery();
     }
 
     /** @return array<int,array<string,int>> */
@@ -150,21 +219,28 @@ final class CaseBook
             if ($run) {
                 $claim['ranges'] = $this->ranges($id, $source, $qty);
                 if ($this->delivery->advancedPricing) {
-                    $details = [];
-                    foreach ($claim['ranges'] as [$offset, $length]) {
-                        foreach (AdvancedPrice::unitDetails($run, $offset, $length) as $seg) {
-                            $details[] = $seg;
+                    if ($source === 'accepted' && isset($this->activeUnitNets[$id])) {
+                        $claim['unit_details'] = RetainedPricing::summarizeRanges($this->activeUnitDetails[$id], $claim['ranges']);
+                        foreach ($claim['ranges'] as [$offset, $length]) {
+                            for ($ord = $offset; $ord < $offset + $length; $ord++) {
+                                $value += $this->activeUnitNets[$id][$ord] ?? abort(409, 'Check unit history');
+                            }
+                        }
+                    } else {
+                        $details = [];
+                        foreach ($claim['ranges'] as [$offset, $length]) {
+                            foreach (AdvancedPrice::unitDetails($run, $offset, $length) as $seg) {
+                                $details[] = $seg;
+                            }
+                        }
+                        $claim['unit_details'] = $details;
+                        if ($source === 'accepted') {
+                            $value = AdvancedPrice::sliceRanges($run, $claim['ranges']);
                         }
                     }
-                    $claim['unit_details'] = $details;
-                }
-                if ($source === 'accepted') {
-                    if ($this->delivery->advancedPricing) {
-                        $value = AdvancedPrice::sliceRanges($run, $claim['ranges']);
-                    } else {
-                        foreach ($claim['ranges'] as [$offset, $length]) {
-                            $value += NetPrice::slice($run, $offset, $length);
-                        }
+                } elseif ($source === 'accepted') {
+                    foreach ($claim['ranges'] as [$offset, $length]) {
+                        $value += NetPrice::slice($run, $offset, $length);
                     }
                 }
             } elseif ($source === 'accepted') {
@@ -238,11 +314,309 @@ final class CaseBook
         unset($item);
     }
 
+    /**
+     * Authoritative non-mutating server evaluation for approving a requested case.
+     * Computes original-net and (when applicable) safeguarded retained-basket options
+     * from cumulative remaining accepted units and remaining merchandise liability.
+     *
+     * @param  array<string,mixed>  $p
+     * @return array<string,mixed>
+     */
+    public function previewApproval(int $number, array $p, int $currentTotal, int $paidNet, bool $preview = true): array
+    {
+        abort_unless(isset($this->cases[$number]), 409, 'Check case stage');
+        $c = $this->cases[$number];
+        abort_unless($c['stage'] === 'requested', 409, 'Check case stage');
+        $free = in_array($c['reason'], ['wrong', 'defect'], true);
+        $fee = $preview ? ($p['fee'] ?? 0) : ($p['fee'] ?? null);
+        abort_unless(is_int($fee) && $fee >= 0 && $fee <= Funds::MAX && $fee % 100 === 0
+            && (! $free || $fee === 0), 422, 'Agree case charges');
+        $line = $p['line'] ?? null;
+        $replacementMerchandise = is_array($line) ? (int) $line['line_total'] : 0;
+        abort_unless($replacementMerchandise <= Funds::MAX - $fee, 422, 'Check amount');
+        $replacementCharge = $fee + $replacementMerchandise;
+
+        $pendingApprovedCredits = 0;
+        $pendingApprovedCharges = 0;
+        foreach ($this->cases as $other) {
+            if ($other['stage'] === 'approved' && $other['approved_at'] === null) {
+                $pendingApprovedCredits += (int) $other['credit'];
+                $pendingApprovedCharges += (int) $other['fee'] + (int) ($other['line']['line_total'] ?? 0);
+            }
+        }
+
+        $voluntary = in_array($c['reason'], ['mind', 'fit'], true);
+        $retained = $this->delivery->retainedPricing();
+        $isAdvancedMerch = $c['source'] === 'accepted' && $retained !== null;
+
+        $buildOption = static function (
+            bool $allowed,
+            ?string $blockedReason,
+            ?string $treatment,
+            int $credit,
+            int $originalNetCredit,
+            int $remainingMerch,
+            int $rawRetainedMerch,
+            bool $wouldIncrease,
+            int $suppressed,
+            ?array $adjustment,
+        ) use ($currentTotal, $paidNet, $replacementMerchandise, $fee, $replacementCharge, $pendingApprovedCredits, $pendingApprovedCharges): array {
+            $delta = $replacementCharge - $credit;
+            $projectedTotal = $currentTotal + $delta;
+            $projectedAll = $currentTotal - $pendingApprovedCredits - $credit + $pendingApprovedCharges + $replacementCharge;
+
+            return [
+                'allowed' => $allowed,
+                'blocked_reason' => $blockedReason,
+                'treatment' => $treatment,
+                'credit' => $credit,
+                'original_net_credit' => $originalNetCredit,
+                'remaining_merchandise_liability' => $remainingMerch,
+                'raw_retained_merchandise' => $rawRetainedMerch,
+                'would_increase_liability' => $wouldIncrease,
+                'liability_increase_suppressed' => $suppressed,
+                'replacement_merchandise' => $replacementMerchandise,
+                'replacement_fee' => $fee,
+                'replacement_charge' => $replacementCharge,
+                'net_order_delta' => $delta,
+                'projected_total' => $projectedTotal,
+                'projected_due' => max(0, $projectedTotal - $paidNet),
+                'projected_refund' => max(0, $paidNet - $projectedTotal),
+                'projected_total_all_approved' => $projectedAll,
+                'projected_due_all_approved' => max(0, $projectedAll - $paidNet),
+                'projected_refund_all_approved' => max(0, $paidNet - $projectedAll),
+                'promotion_adjustment' => $adjustment,
+            ];
+        };
+
+        if ($isAdvancedMerch) {
+            $calc = $this->evaluateAcceptedCase($c, $retained);
+            $options = [
+                'original_net' => $buildOption(
+                    true,
+                    null,
+                    'original_net',
+                    $calc['original_net_credit'],
+                    $calc['original_net_credit'],
+                    $calc['original_net_remaining'],
+                    $calc['eval']['raw_retained_merchandise'],
+                    false,
+                    0,
+                    $calc['adjustments']['original_net'],
+                ),
+                'retained_basket' => $buildOption(
+                    $calc['retained_allowed'],
+                    $calc['retained_blocked_reason'],
+                    'retained_basket',
+                    $calc['retained_credit'],
+                    $calc['original_net_credit'],
+                    $calc['eval']['retained_merchandise'],
+                    $calc['eval']['raw_retained_merchandise'],
+                    $calc['eval']['would_increase_liability'],
+                    $calc['eval']['liability_increase_suppressed'],
+                    $calc['adjustments']['retained_basket'],
+                ),
+            ];
+
+            return [
+                'case_no' => $number,
+                'source' => $c['source'],
+                'reason' => $c['reason'],
+                'voluntary' => $voluntary,
+                'late' => (bool) $c['late'],
+                'requires_exception' => (bool) $c['late'],
+                'advanced_promotional' => true,
+                'fingerprint_required' => true,
+                'default_treatment' => 'original_net',
+                'is_complete_return' => $calc['is_complete_return'],
+                'merchandise_liability_before' => $this->merchandiseRemaining,
+                'current_order_total' => $currentTotal,
+                'paid_net' => $paidNet,
+                'pending_approved_credits' => $pendingApprovedCredits,
+                'pending_approved_charges' => $pendingApprovedCharges,
+                'replacement_merchandise' => $replacementMerchandise,
+                'replacement_fee' => $fee,
+                'replacement_charge' => $replacementCharge,
+                'options' => $options,
+            ];
+        }
+
+        $credit = (int) $c['credit'];
+        $defaultTreatment = ($c['source'] === 'accepted' && $this->delivery->units !== []) ? 'original_net' : null;
+        $remAfter = $c['source'] === 'accepted' ? max(0, $this->merchandiseRemaining - $credit) : $this->merchandiseRemaining;
+
+        return [
+            'case_no' => $number,
+            'source' => $c['source'],
+            'reason' => $c['reason'],
+            'voluntary' => $voluntary,
+            'late' => (bool) $c['late'],
+            'requires_exception' => (bool) $c['late'],
+            'advanced_promotional' => false,
+            'fingerprint_required' => false,
+            'default_treatment' => $defaultTreatment,
+            'is_complete_return' => $c['source'] === 'accepted' && $remAfter === 0,
+            'merchandise_liability_before' => $this->merchandiseRemaining,
+            'current_order_total' => $currentTotal,
+            'paid_net' => $paidNet,
+            'pending_approved_credits' => $pendingApprovedCredits,
+            'pending_approved_charges' => $pendingApprovedCharges,
+            'replacement_merchandise' => $replacementMerchandise,
+            'replacement_fee' => $fee,
+            'replacement_charge' => $replacementCharge,
+            'options' => [
+                'original_net' => $buildOption(
+                    true,
+                    null,
+                    $defaultTreatment,
+                    $credit,
+                    $credit,
+                    $remAfter,
+                    $remAfter,
+                    false,
+                    0,
+                    null,
+                ),
+                'retained_basket' => null,
+            ],
+        ];
+    }
+
+    /**
+     * Single source of truth for evaluating an accepted-return case against live cumulative D4 state.
+     *
+     * @param  array<string,mixed>  $case
+     * @return array{
+     *     voluntary: bool,
+     *     is_complete_return: bool,
+     *     original_net_credit: int,
+     *     original_net_remaining: int,
+     *     original_line_credits: array<int,int>,
+     *     original_line_details: array<int,list<array<string,mixed>>>,
+     *     retained_credit: int,
+     *     retained_line_credits: array<int,int>,
+     *     retained_allowed: bool,
+     *     retained_blocked_reason: ?string,
+     *     eval: array{
+     *         gross_retained: int,
+     *         discount_retained: int,
+     *         raw_retained_merchandise: int,
+     *         retained_merchandise: int,
+     *         would_increase_liability: bool,
+     *         liability_increase_suppressed: int,
+     *         line_nets: array<int,int>,
+     *         line_unit_nets: array<int,list<int>>,
+     *         line_unit_details: array<int,list<array<string,mixed>>>,
+     *         sealed_winning_campaigns: list<array{campaign:int,version:int,type:string}>,
+     *         retained_winning_campaigns: list<array{campaign:int,version:int,type:string,repetitions:int,discount:int}>
+     *     },
+     *     adjustments: array{original_net:array<string,mixed>,retained_basket:array<string,mixed>}
+     * }
+     */
+    private function evaluateAcceptedCase(array $case, RetainedPricing $retained): array
+    {
+        $originalLineCredits = [];
+        $originalLineDetails = [];
+        $originalNetCredit = 0;
+        $claimedByLine = [];
+
+        foreach ($case['items'] as $lineId => $item) {
+            $lineNet = 0;
+            $ranges = $item['ranges'] ?? [];
+            foreach ($ranges as [$offset, $length]) {
+                for ($ord = $offset; $ord < $offset + $length; $ord++) {
+                    $lineNet += $this->activeUnitNets[$lineId][$ord] ?? abort(409, 'Check unit history');
+                }
+            }
+            $originalLineCredits[$lineId] = $lineNet;
+            $originalLineDetails[$lineId] = RetainedPricing::summarizeRanges($this->activeUnitDetails[$lineId], $ranges);
+            $originalNetCredit += $lineNet;
+            $claimedByLine[$lineId] = (int) $item['quantity'];
+        }
+
+        $remainingQty = [];
+        $retainedQtyList = [];
+        foreach ($this->activeUnitNets as $lineId => $units) {
+            $rem = count($units) - ($claimedByLine[$lineId] ?? 0);
+            abort_unless($rem >= 0, 409, 'Check unit history');
+            $remainingQty[$lineId] = $rem;
+            $retainedQtyList[] = ['line' => $lineId, 'quantity' => $rem];
+        }
+        usort($retainedQtyList, static fn (array $a, array $b): int => $a['line'] <=> $b['line']);
+
+        $isCompleteReturn = array_sum($remainingQty) === 0;
+        $originalNetRemaining = $this->merchandiseRemaining - $originalNetCredit;
+        abort_unless($originalNetRemaining >= 0, 409, 'Check amount');
+        if ($isCompleteReturn) {
+            abort_unless($originalNetRemaining === 0, 409, 'Check pricing totals');
+        }
+
+        $eval = $retained->evaluate($remainingQty, $this->merchandiseRemaining);
+        $retainedCredit = $this->merchandiseRemaining - $eval['retained_merchandise'];
+        abort_unless($retainedCredit >= 0, 409, 'Check amount');
+
+        $voluntary = in_array($case['reason'], ['mind', 'fit'], true);
+        $retainedAllowed = $voluntary || ($retainedCredit >= $originalNetCredit);
+        $retainedBlockedReason = $retainedAllowed ? null : 'Wrong or defective item return cannot reduce credit below original net';
+        $retainedLineCredits = RetainedPricing::allocateWholeTaka($retainedCredit, $originalLineCredits);
+
+        $baseAdjustment = [
+            'version' => RetainedPricing::ADJUSTMENT_VERSION,
+            'scope' => 'case_approval',
+            'case_no' => (int) $case['number'],
+            'reason' => (string) $case['reason'],
+            'voluntary' => $voluntary,
+            'is_complete_return' => $isCompleteReturn,
+            'original_merchandise' => $retained->originalMerchandise(),
+            'accepted_merchandise' => $this->merchandiseTotal,
+            'merchandise_liability_before' => $this->merchandiseRemaining,
+            'original_net_credit' => $originalNetCredit,
+            'raw_retained_merchandise' => $eval['raw_retained_merchandise'],
+            'retained_quantities' => $retainedQtyList,
+            'sealed_winning_campaigns' => $eval['sealed_winning_campaigns'],
+        ];
+
+        $adjustments = [
+            'original_net' => $baseAdjustment + [
+                'treatment' => 'original_net',
+                'credit' => $originalNetCredit,
+                'merchandise_liability_after' => $originalNetRemaining,
+                'would_increase_liability' => false,
+                'liability_increase_suppressed' => 0,
+                'retained_winning_campaigns' => [],
+            ],
+            'retained_basket' => $baseAdjustment + [
+                'treatment' => 'retained_basket',
+                'credit' => $retainedCredit,
+                'merchandise_liability_after' => $eval['retained_merchandise'],
+                'would_increase_liability' => $eval['would_increase_liability'],
+                'liability_increase_suppressed' => $eval['liability_increase_suppressed'],
+                'retained_winning_campaigns' => $eval['retained_winning_campaigns'],
+            ],
+        ];
+
+        return [
+            'voluntary' => $voluntary,
+            'is_complete_return' => $isCompleteReturn,
+            'original_net_credit' => $originalNetCredit,
+            'original_net_remaining' => $originalNetRemaining,
+            'original_line_credits' => $originalLineCredits,
+            'original_line_details' => $originalLineDetails,
+            'retained_credit' => $retainedCredit,
+            'retained_line_credits' => $retainedLineCredits,
+            'retained_allowed' => $retainedAllowed,
+            'retained_blocked_reason' => $retainedBlockedReason,
+            'eval' => $eval,
+            'adjustments' => $adjustments,
+        ];
+    }
+
     /** @param array<string,mixed> $details
      * @return array<int,int> */
     public function apply(array $details, int $entry, string $now, Funds $funds): array
     {
         $this->restock = [];
+        $this->lastAdjustment = null;
         $step = $details['step'];
         $p = $details['payload'];
         $number = $details['case_no'];
@@ -266,9 +640,99 @@ final class CaseBook
             abort_unless($agreed && is_int($fee) && $fee >= 0 && $fee <= Funds::MAX && $fee % 100 === 0
                 && (! $free || $fee === 0), 422, 'Agree case charges');
             abort_if($c['late'] && ($p['exception'] ?? null) !== true, 422, 'Review rights');
-            if ($c['source'] === 'accepted' && $this->delivery->units) {
-                abort_unless(($p['treatment'] ?? null) === 'original_net', 422, 'Review original promotional credit');
-                $c['treatment'] = 'original_net';
+            $isD4 = ($p['adjustment_version'] ?? null) === RetainedPricing::ADJUSTMENT_VERSION;
+            if ($isD4) {
+                $retained = $this->delivery->retainedPricing();
+                abort_unless($retained !== null && $c['source'] === 'accepted', 409, 'Check pricing seal');
+                $treatment = $p['treatment'] ?? null;
+                abort_unless(in_array($treatment, ['original_net', 'retained_basket'], true), 422, 'Review promotional return treatment');
+                $calc = $this->evaluateAcceptedCase($c, $retained);
+                if ($treatment === 'retained_basket') {
+                    abort_unless($calc['retained_allowed'], 422, $calc['retained_blocked_reason'] ?? 'Review rights');
+                    $this->preApproveSnapshots[$number] = [
+                        'merchandise_remaining' => $this->merchandiseRemaining,
+                        'active_unit_nets' => $this->activeUnitNets,
+                        'active_unit_details' => $this->activeUnitDetails,
+                    ];
+                    foreach ($c['items'] as $lineId => &$item) {
+                        $item['credit'] = $calc['retained_line_credits'][$lineId];
+                        $item['original_net_credit'] = $calc['original_line_credits'][$lineId];
+                        $item['unit_details'] = $calc['original_line_details'][$lineId];
+                        foreach ($item['ranges'] ?? [] as [$offset, $length]) {
+                            for ($ord = $offset; $ord < $offset + $length; $ord++) {
+                                unset($this->activeUnitNets[$lineId][$ord], $this->activeUnitDetails[$lineId][$ord]);
+                            }
+                        }
+                    }
+                    unset($item);
+                    foreach ($this->activeUnitNets as $lineId => $units) {
+                        $remainingOrds = array_keys($units);
+                        sort($remainingOrds, SORT_NUMERIC);
+                        $newUnitNets = $calc['eval']['line_unit_nets'][$lineId];
+                        $newUnitDetails = $calc['eval']['line_unit_details'][$lineId];
+                        abort_unless(count($remainingOrds) === count($newUnitNets), 409, 'Check unit history');
+                        $reanchoredNets = [];
+                        $reanchoredDetails = [];
+                        foreach ($remainingOrds as $pos => $ord) {
+                            $reanchoredNets[$ord] = $newUnitNets[$pos];
+                            $reanchoredDetails[$ord] = $newUnitDetails[$pos];
+                        }
+                        $this->activeUnitNets[$lineId] = $reanchoredNets;
+                        $this->activeUnitDetails[$lineId] = $reanchoredDetails;
+                    }
+                    $c['credit'] = $calc['retained_credit'];
+                    $c['original_net_credit'] = $calc['original_net_credit'];
+                    $this->merchandiseRemaining = $calc['eval']['retained_merchandise'];
+                } else {
+                    $savedNets = [];
+                    $savedDetails = [];
+                    foreach ($c['items'] as $lineId => &$item) {
+                        $item['credit'] = $calc['original_line_credits'][$lineId];
+                        $item['original_net_credit'] = $calc['original_line_credits'][$lineId];
+                        $item['unit_details'] = $calc['original_line_details'][$lineId];
+                        foreach ($item['ranges'] ?? [] as [$offset, $length]) {
+                            for ($ord = $offset; $ord < $offset + $length; $ord++) {
+                                $savedNets[$lineId][$ord] = $this->activeUnitNets[$lineId][$ord] ?? abort(409, 'Check unit history');
+                                $savedDetails[$lineId][$ord] = $this->activeUnitDetails[$lineId][$ord] ?? abort(409, 'Check unit history');
+                                unset($this->activeUnitNets[$lineId][$ord], $this->activeUnitDetails[$lineId][$ord]);
+                            }
+                        }
+                    }
+                    unset($item);
+                    $this->approvedOriginalUnits[$number] = ['nets' => $savedNets, 'details' => $savedDetails];
+                    $c['credit'] = $calc['original_net_credit'];
+                    $c['original_net_credit'] = $calc['original_net_credit'];
+                    $this->merchandiseRemaining = $calc['original_net_remaining'];
+                }
+                abort_unless($this->sumActiveUnitNets() === $this->merchandiseRemaining, 409, 'Check pricing totals');
+                $c['treatment'] = $treatment;
+                $c['promotion_adjustment'] = $calc['adjustments'][$treatment];
+                $this->lastAdjustment = $c['promotion_adjustment'];
+                $this->approvedSequence[] = ['case_no' => $number, 'treatment' => $treatment];
+            } else {
+                if ($c['source'] === 'accepted' && $this->delivery->units) {
+                    abort_unless(($p['treatment'] ?? null) === 'original_net', 422, 'Review original promotional credit');
+                    $c['treatment'] = 'original_net';
+                }
+                if ($c['source'] === 'accepted') {
+                    if ($this->delivery->advancedPricing) {
+                        $savedNets = [];
+                        $savedDetails = [];
+                        foreach ($c['items'] as $lineId => $item) {
+                            foreach ($item['ranges'] ?? [] as [$offset, $length]) {
+                                for ($ord = $offset; $ord < $offset + $length; $ord++) {
+                                    $savedNets[$lineId][$ord] = $this->activeUnitNets[$lineId][$ord] ?? abort(409, 'Check unit history');
+                                    $savedDetails[$lineId][$ord] = $this->activeUnitDetails[$lineId][$ord] ?? abort(409, 'Check unit history');
+                                    unset($this->activeUnitNets[$lineId][$ord], $this->activeUnitDetails[$lineId][$ord]);
+                                }
+                            }
+                        }
+                        $this->approvedOriginalUnits[$number] = ['nets' => $savedNets, 'details' => $savedDetails];
+                    }
+                    $this->merchandiseRemaining -= (int) $c['credit'];
+                    abort_unless($this->merchandiseRemaining >= 0, 409, 'Check amount');
+                    $this->approvedSequence[] = ['case_no' => $number, 'treatment' => 'original_net'];
+                }
             }
             $c['exception'] = $c['late'];
             $c['fee'] = $fee;
@@ -278,6 +742,48 @@ final class CaseBook
         } elseif ($step === 'cancel' && in_array($stage, ['requested', 'approved'], true)) {
             foreach ($c['items'] as $item) {
                 abort_if($item['received'] || $item['lost'], 409, 'Check case stage');
+            }
+            if ($stage === 'approved' && $c['source'] === 'accepted') {
+                $seqIdx = null;
+                foreach ($this->approvedSequence as $i => $seqRow) {
+                    if ($seqRow['case_no'] === $number) {
+                        $seqIdx = $i;
+                        break;
+                    }
+                }
+                abort_unless($seqIdx !== null, 409, 'Check unit history');
+                $thisTreatment = $this->approvedSequence[$seqIdx]['treatment'];
+                $later = array_slice($this->approvedSequence, $seqIdx + 1);
+                if ($later !== []) {
+                    $blocked = $thisTreatment === 'retained_basket'
+                        || in_array('retained_basket', array_column($later, 'treatment'), true);
+                    abort_if($blocked, 409, 'Later approved case depends on this case');
+                }
+                if ($thisTreatment === 'retained_basket') {
+                    $snap = $this->preApproveSnapshots[$number] ?? abort(409, 'Check unit history');
+                    $this->merchandiseRemaining = $snap['merchandise_remaining'];
+                    $this->activeUnitNets = $snap['active_unit_nets'];
+                    $this->activeUnitDetails = $snap['active_unit_details'];
+                    unset($this->preApproveSnapshots[$number]);
+                } else {
+                    if ($this->delivery->advancedPricing) {
+                        $saved = $this->approvedOriginalUnits[$number] ?? abort(409, 'Check unit history');
+                        foreach ($saved['nets'] as $lineId => $unitNets) {
+                            foreach ($unitNets as $ord => $net) {
+                                $this->activeUnitNets[$lineId][$ord] = $net;
+                                $this->activeUnitDetails[$lineId][$ord] = $saved['details'][$lineId][$ord];
+                            }
+                            ksort($this->activeUnitNets[$lineId], SORT_NUMERIC);
+                            ksort($this->activeUnitDetails[$lineId], SORT_NUMERIC);
+                        }
+                        unset($this->approvedOriginalUnits[$number]);
+                    }
+                    $this->merchandiseRemaining += (int) $c['credit'];
+                }
+                array_splice($this->approvedSequence, $seqIdx, 1);
+                if ($this->delivery->advancedPricing) {
+                    abort_unless($this->sumActiveUnitNets() === $this->merchandiseRemaining, 409, 'Check pricing totals');
+                }
             }
             $c['stage'] = 'cancelled';
         } elseif (in_array($step, ['receive', 'inspect'], true) && $stage === 'approved') {
@@ -572,7 +1078,35 @@ final class CaseBook
     public function display(bool $guest): array
     {
         $rows = [];
+        $retained = $this->delivery->retainedPricing();
         foreach ($this->cases as $no => $case) {
+            if (! $guest && $case['stage'] === 'requested' && $case['source'] === 'accepted' && $retained !== null) {
+                $calc = $this->evaluateAcceptedCase($case, $retained);
+                $case['credit'] = $calc['original_net_credit'];
+                foreach ($case['items'] as $lineId => $item) {
+                    $case['items'][$lineId]['credit'] = $calc['original_line_credits'][$lineId];
+                    $case['items'][$lineId]['unit_details'] = $calc['original_line_details'][$lineId];
+                }
+                $case['promotion_options'] = [
+                    'default_treatment' => 'original_net',
+                    'voluntary' => $calc['voluntary'],
+                    'is_complete_return' => $calc['is_complete_return'],
+                    'original_net' => [
+                        'allowed' => true,
+                        'credit' => $calc['original_net_credit'],
+                        'remaining_merchandise_liability' => $calc['original_net_remaining'],
+                    ],
+                    'retained_basket' => [
+                        'allowed' => $calc['retained_allowed'],
+                        'blocked_reason' => $calc['retained_blocked_reason'],
+                        'credit' => $calc['retained_credit'],
+                        'remaining_merchandise_liability' => $calc['eval']['retained_merchandise'],
+                        'raw_retained_merchandise' => $calc['eval']['raw_retained_merchandise'],
+                        'would_increase_liability' => $calc['eval']['would_increase_liability'],
+                        'liability_increase_suppressed' => $calc['eval']['liability_increase_suppressed'],
+                    ],
+                ];
+            }
             $case['tracking'] = $case['tracking'] ? Crypt::decryptString($case['tracking']) : null;
             $case['refund'] = $this->refundLimit($no);
             $case['deadline'] = $case['refund'] ? $this->refunds[$no]['deadline'] : null;

@@ -177,18 +177,28 @@ final class AdvancedIntegrationTest extends OrderTestCase
         $send(['action' => 'dispatch', 'tracking' => 'ORIG-V3', 'handed_over' => true, 'exact_agreed' => true]);
         self::assertSame(307999, DB::table('parcels')->where('order_id', $orderId)->value('cod'));
 
-        // Partial acceptance: 3 accepted (ordinals 1..3 = 120,000 + 120,000 + 24,000 = 264,000),
-        // 2 returning (ordinals 4..5 = 24,000 + 120,000 = 144,000), agreed delivery fee = 8,000.
-        // Revised obligation = 264,000 + 8,000 = 272,000 (NOT averaged 3 * 81,600 + 8,000 = 252,800!).
+        // Partial acceptance under D4 safeguarded retained-basket recalculation:
+        // 3 accepted out of 5 identical BDT 1,200 units under BOGO 80% max 2 => 1 rep (120,000 + 24,000) + 1 unused (120,000) = 264,000.
+        // Revised obligation = 264,000 + 8,000 = 272,000 (NOT averaged 3 * 81,600 + 8,000 = 252,800).
+        // Server preview fingerprint is mandatory for promotional partial acceptance.
         $today = now('Asia/Dhaka')->toDateString();
-        $send([
+        $outcomeCmd = [
             'action' => 'outcome',
             'verified' => true,
             'agreed' => true,
             'day' => $today,
             'fee' => 8000,
             'lines' => [['line' => $lineId, 'accepted' => 3, 'returning' => 2, 'missing' => 0]],
-        ]);
+        ];
+        $this->denied(409, fn () => $send($outcomeCmd));
+        $outcomePreview = $flow->preview($this->manual, $this->command($ref, 'outcome', array_diff_key($outcomeCmd, ['action' => true]) + ['finance' => $finance]));
+        self::assertTrue($outcomePreview['fingerprint_required']);
+        self::assertSame(264000, $outcomePreview['merchandise']);
+        self::assertSame(272000, $outcomePreview['total']);
+        self::assertSame('retained_basket', $outcomePreview['promotion_adjustment']['mode']);
+        self::assertFalse($outcomePreview['promotion_adjustment']['would_increase_liability']);
+
+        $send($outcomeCmd + ['fingerprint' => $outcomePreview['fingerprint']]);
         $summaryAfterOutcome = Ledger::read($this->order($ref))->summary();
         self::assertSame(272000, $summaryAfterOutcome['total']);
         self::assertNotSame(3 * intdiv(408000, 5) + 8000, $summaryAfterOutcome['total']);
@@ -197,10 +207,10 @@ final class AdvancedIntegrationTest extends OrderTestCase
         $send(['action' => 'collection', 'verified' => true, 'amount' => 171999]);
         self::assertSame(['total' => 272000, 'paid' => 272000, 'returned' => 0, 'net' => 272000, 'due' => 0, 'refund' => 0], Ledger::read($this->order($ref))->summary());
 
-        // Non-contiguous return ranges on accepted ordinals [0, 1, 2]:
-        // Case 1 claims [0, 1] (ordinal 1 = 120,000), Case 2 claims [1, 1] (ordinal 2 = 120,000),
+        // Non-contiguous return ranges on D4 accepted ordinals [0=>120k (qual), 1=>24k (reward), 2=>120k (unused)]:
+        // Case 1 claims [0, 1] (120,000), Case 2 claims [1, 1] (24,000),
         // decline Case 1 -> frees hole [0, 1] without moving Case 2!
-        // Case 3 requests 2 accepted units -> claims NON-CONTIGUOUS [[0, 1], [2, 1]] (120,000 + 24,000 = 144,000)!
+        // Case 3 requests 2 accepted units -> claims NON-CONTIGUOUS [[0, 1], [2, 1]] (120,000 + 120,000 = 240,000 original_net).
         $when = now('Asia/Dhaka')->format('Y-m-d\TH:i');
         $caseStep = fn (?int $no, string $step, array $payload = []): array => $send([
             'action' => 'case',
@@ -209,6 +219,12 @@ final class AdvancedIntegrationTest extends OrderTestCase
             'verified' => true,
             'payload' => $payload,
         ]);
+        $previewApprove = function (int $no, array $payload = []) use ($flow, $ref, &$finance): array {
+            return $flow->preview(
+                $this->manual,
+                $this->command($ref, 'case', ['step' => 'approve', 'case_no' => $no, 'payload' => $payload, 'finance' => $finance])
+            );
+        };
 
         $c1 = $caseStep(null, 'request', ['source' => 'accepted', 'reason' => 'fit', 'received_at' => $when, 'requested_at' => $when, 'items' => [['line' => $lineId, 'quantity' => 1]]])['entry'];
         $c2 = $caseStep(null, 'request', ['source' => 'accepted', 'reason' => 'fit', 'received_at' => $when, 'requested_at' => $when, 'items' => [['line' => $lineId, 'quantity' => 1]]])['entry'];
@@ -216,26 +232,39 @@ final class AdvancedIntegrationTest extends OrderTestCase
         $c3 = $caseStep(null, 'request', ['source' => 'accepted', 'reason' => 'fit', 'received_at' => $when, 'requested_at' => $when, 'items' => [['line' => $lineId, 'quantity' => 2]]])['entry'];
 
         $studioCases = array_column(Ledger::read($this->order($ref))->studio()['cases'], null, 'number');
-        self::assertSame(120000, $studioCases[$c2]['credit']);
+        self::assertSame(24000, $studioCases[$c2]['credit']);
         self::assertSame([[1, 1]], $studioCases[$c2]['items'][0]['ranges']);
-        self::assertSame(144000, $studioCases[$c3]['credit']);
+        self::assertSame(240000, $studioCases[$c3]['credit']);
         self::assertSame([[0, 1], [2, 1]], $studioCases[$c3]['items'][0]['ranges']);
         self::assertSame([
             ['from' => 1, 'qty' => 1, 'unit_net' => 120000, 'unit_discount' => 0, 'role' => 'qualifier', 'campaign' => $bxgy['campaign'], 'version' => $bxgy['version']],
-            ['from' => 3, 'qty' => 1, 'unit_net' => 24000, 'unit_discount' => 96000, 'role' => 'reward', 'campaign' => $bxgy['campaign'], 'version' => $bxgy['version']],
+            ['from' => 3, 'qty' => 1, 'unit_net' => 120000, 'unit_discount' => 0, 'role' => 'unused', 'campaign' => null, 'version' => null],
         ], $studioCases[$c3]['items'][0]['unit_details']);
 
-        // Private guest status must never expose internal unit_details or segments.
+        // Private guest status must never expose internal unit_details, promotion_adjustment, or segments.
         $guestStatus = GuestAccess::status($session);
         $guestJson = json_encode($guestStatus, JSON_THROW_ON_ERROR);
         self::assertStringNotContainsString('unit_details', $guestJson);
+        self::assertStringNotContainsString('promotion_adjustment', $guestJson);
+        self::assertStringNotContainsString('promotion_options', $guestJson);
         self::assertStringNotContainsString('segments', $guestJson);
         self::assertStringNotContainsString('exact_discount_bps', $guestJson);
 
-        // Lawful owner choice check: approving promotional return without treatment='original_net' must fail (422).
+        // Lawful owner choice & server consent check: missing treatment fails (422), missing fingerprint fails (409).
         $exchangePayload = ['sku' => $replacementSku, 'quantity' => 1, 'price' => 150000, 'fee' => 8000, 'agreed' => true];
         $this->denied(422, fn () => $caseStep($c3, 'approve', $exchangePayload));
-        $caseStep($c3, 'approve', $exchangePayload + ['treatment' => 'original_net']);
+        $this->denied(409, fn () => $caseStep($c3, 'approve', $exchangePayload + ['treatment' => 'retained_basket']));
+
+        // Preview Case 3 (returning 2 of 3 accepted units voluntarily):
+        // retained_basket leaves 1 unit (R(1) = 120,000) => credit = 264,000 - 120,000 = 144,000!
+        $c3Preview = $previewApprove($c3, ['sku' => $replacementSku, 'quantity' => 1, 'price' => 150000, 'fee' => 8000]);
+        self::assertSame(240000, $c3Preview['options']['original_net']['credit']);
+        self::assertSame(144000, $c3Preview['options']['retained_basket']['credit']);
+        self::assertSame(120000, $c3Preview['options']['retained_basket']['remaining_merchandise_liability']);
+        $caseStep($c3, 'approve', $exchangePayload + [
+            'treatment' => 'retained_basket',
+            'fingerprint' => $c3Preview['options']['retained_basket']['fingerprint'],
+        ]);
 
         // Inspect 2 returned units as sellable -> restock & finalize Case 3.
         // Original liability: 272,000 - 144,000 = 128,000; Replacement: 158,000; Total = 286,000.
@@ -253,8 +282,18 @@ final class AdvancedIntegrationTest extends OrderTestCase
         $caseStep($c3, 'collection', ['amount' => 14000]);
         $caseStep($c3, 'resolve');
 
-        // Approve & inspect Case 2 (ordinal 2 = 120,000 refund only) -> refundable balance = 120,000.
-        $caseStep($c2, 'approve', ['fee' => 0, 'agreed' => true, 'treatment' => 'original_net']);
+        // Approve & inspect Case 2 (remaining 1 unit, re-anchored to 120,000 -> complete return extinguishes remaining liability!).
+        $c2Preview = $previewApprove($c2, ['fee' => 0]);
+        self::assertTrue($c2Preview['is_complete_return']);
+        self::assertSame(120000, $c2Preview['options']['original_net']['credit']);
+        self::assertSame(0, $c2Preview['options']['original_net']['remaining_merchandise_liability']);
+        self::assertSame(120000, $c2Preview['options']['retained_basket']['credit']);
+        $caseStep($c2, 'approve', [
+            'fee' => 0,
+            'agreed' => true,
+            'treatment' => 'original_net',
+            'fingerprint' => $c2Preview['options']['original_net']['fingerprint'],
+        ]);
         $caseStep($c2, 'inspect', ['approved' => true, 'received' => true, 'items' => [['line' => $lineId, 'sellable' => 1, 'damaged' => 0, 'lost' => 0]]]);
         self::assertSame(120000, Ledger::read($this->order($ref))->summary()['refund']);
 

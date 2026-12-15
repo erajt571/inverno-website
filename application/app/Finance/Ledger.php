@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Finance;
 
 use App\Orders\Channel;
+use App\Pricing\RetainedPricing;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -286,8 +287,16 @@ final class Ledger
                 $allocation['restock'] = $this->book->restock;
             }
         }
+        $promotionAdjustment = null;
         if ($kind === 'outcome') {
             $allocation['accepted'] = $delivery->status()['lines'];
+            $promotionAdjustment = $delivery->lastAdjustment();
+        } elseif ($kind === 'case' && $this->book) {
+            $promotionAdjustment = $this->book->lastAdjustment();
+        }
+        if ($promotionAdjustment !== null) {
+            $allocation['version'] = 4;
+            $allocation['promotion_adjustment'] = $promotionAdjustment;
         }
         $event = $this->event($input, $allocation, (bool) $input['exact_agreed']);
         $report = $delivery->report($event, $details, (int) $this->due(), $this->expected());
@@ -379,6 +388,154 @@ final class Ledger
                 ->whereColumn('newer.order_id', 'f.order_id')->whereColumn('newer.entry', '>', 'f.entry'));
     }
 
+    /**
+     * Authoritative server-side preview for recording or correcting a delivery outcome.
+     * Binds the returned consent fingerprint to order version, revision, finance version, and exact calculation.
+     *
+     * @param  array<string,mixed>  $input
+     * @return array<string,mixed>
+     */
+    public static function previewOutcome(Channel $channel, #[SensitiveParameter] array $input): array
+    {
+        abort_unless(DB::transactionLevel() >= 1, 403);
+        $channel->ownerEpoch();
+        $channel->authorize();
+        $order = DB::table('orders')->where('reference', $input['reference'])->lockForUpdate()->first();
+        abort_unless($order && $order->version === $input['version'] && $order->revision === $input['revision'], 409, 'Stale order');
+        abort_unless($order->payment_state === 'none', 409, 'Payment review required');
+        $ledger = self::read($order, true);
+        $ledger->current($input['finance'] ?? null);
+        abort_unless($ledger->delivery !== null, 409, 'Invalid order state');
+        abort_if($ledger->book?->committed(), 409, 'Case depends on outcome');
+        $details = array_intersect_key($input, array_flip(['day', 'fee', 'lines', 'agreed', 'previous', 'reason']));
+        $now = (string) DB::scalar('SELECT UTC_TIMESTAMP(6)');
+
+        return $ledger->buildOutcomePreview($order, $details, $now);
+    }
+
+    /**
+     * Authoritative server-side preview for approving a requested after-sales case.
+     * Returns both original-net and safeguarded retained-basket options (when applicable),
+     * each with its own consent fingerprint bound to order, finance, and case versions.
+     *
+     * @param  array<string,mixed>  $input
+     * @return array<string,mixed>
+     */
+    public static function previewCaseApproval(Channel $channel, #[SensitiveParameter] array $input): array
+    {
+        abort_unless(DB::transactionLevel() >= 1, 403);
+        $channel->ownerEpoch();
+        $channel->authorize();
+        abort_unless(($input['step'] ?? null) === 'approve', 422);
+        $stock = CaseStock::lock($input);
+        $order = DB::table('orders')->where('reference', $input['reference'])->lockForUpdate()->first();
+        abort_unless($order && $order->version === $input['version'] && $order->revision === $input['revision'], 409, 'Stale order');
+        abort_unless($order->payment_state === 'none', 409, 'Payment review required');
+        $ledger = self::read($order, true);
+        $ledger->current($input['finance'] ?? null);
+        abort_unless($ledger->delivery !== null && $ledger->book !== null, 409, 'Invalid order state');
+        $details = $stock->prepare($input, preview: true);
+
+        return $ledger->buildCaseApprovalPreview($order, $details, preview: true);
+    }
+
+    /**
+     * @param  array<string,mixed>  $details
+     * @return array<string,mixed>
+     */
+    private function buildOutcomePreview(object $order, array $details, string $now): array
+    {
+        $delivery = $this->delivery ?? abort(409, 'Invalid order state');
+        $calc = $delivery->previewOutcome($details, $now);
+        $total = (int) $calc['total'];
+        $paidNet = $this->funds->net();
+        $delta = $total - (int) $this->total;
+        $fingerprint = self::consentFingerprint([
+            'scope' => 'outcome',
+            'reference' => (string) $order->reference,
+            'version' => (int) $order->version,
+            'revision' => (int) $order->revision,
+            'finance' => $this->version,
+            'previous' => $details['previous'] ?? null,
+            'reason' => $details['reason'] ?? null,
+            'day' => $calc['day'],
+            'fee' => $calc['fee'],
+            'state' => $calc['state'],
+            'lines' => $calc['lines'],
+            'total' => $total,
+            'promotion_adjustment' => $calc['promotion_adjustment'],
+        ]);
+
+        return [
+            'reference' => (string) $order->reference,
+            'version' => (int) $order->version,
+            'revision' => (int) $order->revision,
+            'finance' => $this->version,
+            'previous_total' => (int) $this->total,
+            'delta' => $delta,
+            'paid_net' => $paidNet,
+            'due' => max(0, $total - $paidNet),
+            'refund' => max(0, $paidNet - $total),
+            'fingerprint' => $fingerprint,
+        ] + $calc;
+    }
+
+    /**
+     * @param  array<string,mixed>  $details
+     * @return array<string,mixed>
+     */
+    private function buildCaseApprovalPreview(object $order, array $details, bool $preview): array
+    {
+        $book = $this->book ?? abort(409, 'Invalid order state');
+        $caseNo = (int) $details['case_no'];
+        $payload = $details['payload'];
+        $calc = $book->previewApproval($caseNo, $payload, (int) $this->total, $this->funds->net(), $preview);
+        $line = $payload['line'] ?? null;
+        foreach (['original_net', 'retained_basket'] as $optKey) {
+            $opt = $calc['options'][$optKey] ?? null;
+            if (! is_array($opt)) {
+                continue;
+            }
+            if ($opt['allowed'] === true) {
+                $calc['options'][$optKey]['fingerprint'] = self::consentFingerprint([
+                    'scope' => 'case_approve',
+                    'reference' => (string) $order->reference,
+                    'version' => (int) $order->version,
+                    'revision' => (int) $order->revision,
+                    'finance' => $this->version,
+                    'case_no' => $caseNo,
+                    'source' => $calc['source'],
+                    'reason' => $calc['reason'],
+                    'treatment' => $opt['treatment'],
+                    'fee' => $calc['replacement_fee'],
+                    'replacement_sku' => is_array($line) ? $line['sku_id'] : null,
+                    'replacement_quantity' => is_array($line) ? $line['quantity'] : null,
+                    'replacement_unit_price' => is_array($line) ? $line['unit_price'] : null,
+                    'replacement_line_total' => is_array($line) ? $line['line_total'] : null,
+                    'credit' => $opt['credit'],
+                    'remaining_merchandise_liability' => $opt['remaining_merchandise_liability'],
+                    'would_increase_liability' => $opt['would_increase_liability'],
+                    'liability_increase_suppressed' => $opt['liability_increase_suppressed'],
+                ]);
+            } else {
+                $calc['options'][$optKey]['fingerprint'] = null;
+            }
+        }
+
+        return [
+            'reference' => (string) $order->reference,
+            'version' => (int) $order->version,
+            'revision' => (int) $order->revision,
+            'finance' => $this->version,
+        ] + $calc;
+    }
+
+    /** @param array<string,mixed> $payload */
+    private static function consentFingerprint(array $payload): string
+    {
+        return hash_hmac('sha256', json_encode($payload, JSON_THROW_ON_ERROR), Crypt::getKey());
+    }
+
     /** @param array<string,mixed> $input
      * @return array<string,mixed> */
     public static function record(Channel $channel, #[SensitiveParameter] array $input, string $op): array
@@ -413,6 +570,42 @@ final class Ledger
         $prior = null;
         if ($ledger->delivery) {
             $details = $stock?->prepare($input) ?? array_intersect_key($input, array_flip(['day', 'fee', 'lines', 'agreed', 'previous', 'reason', 'withdraw', 'case_no']));
+            if ($kind === 'outcome') {
+                $submittedFp = $input['fingerprint'] ?? null;
+                abort_if($submittedFp !== null && (! is_string($submittedFp) || ! preg_match('/\A[a-f0-9]{64}\z/', $submittedFp)), 422);
+                if ($ledger->delivery->hasAdvancedMerchandisePromo() || $submittedFp !== null) {
+                    abort_if($ledger->book?->committed(), 409, 'Case depends on outcome');
+                    $preview = $ledger->buildOutcomePreview($order, $details, (string) $data['created_at']);
+                    if ($preview['fingerprint_required'] || $submittedFp !== null) {
+                        abort_unless(is_string($submittedFp) && hash_equals((string) $preview['fingerprint'], $submittedFp), 409, 'Review changed terms');
+                    }
+                    if ($ledger->delivery->hasAdvancedMerchandisePromo()) {
+                        $details['adjustment_version'] = RetainedPricing::ADJUSTMENT_VERSION;
+                    }
+                }
+            } elseif ($kind === 'case' && ($details['step'] ?? null) === 'approve') {
+                $submittedFp = $details['payload']['fingerprint'] ?? null;
+                unset($details['payload']['fingerprint']);
+                $caseNo = (int) $details['case_no'];
+                $caseRow = $ledger->book?->cases[$caseNo] ?? null;
+                if ($ledger->book !== null && $caseRow !== null && $caseRow['stage'] === 'requested'
+                    && (($ledger->delivery->hasAdvancedMerchandisePromo() && $caseRow['source'] === 'accepted') || $submittedFp !== null)) {
+                    $preview = $ledger->buildCaseApprovalPreview($order, $details, preview: false);
+                    if ($preview['fingerprint_required']) {
+                        $treatment = $details['payload']['treatment'] ?? null;
+                        abort_unless(is_string($treatment) && isset($preview['options'][$treatment]), 422, 'Review promotional return treatment');
+                        $option = $preview['options'][$treatment];
+                        abort_unless($option['allowed'] === true, 422, $option['blocked_reason'] ?? 'Review rights');
+                        abort_unless(is_string($submittedFp) && is_string($option['fingerprint'])
+                            && hash_equals($option['fingerprint'], $submittedFp), 409, 'Review changed terms');
+                        $details['payload']['adjustment_version'] = RetainedPricing::ADJUSTMENT_VERSION;
+                    } elseif ($submittedFp !== null) {
+                        $option = $preview['options']['original_net'] ?? null;
+                        abort_unless(is_array($option) && is_string($option['fingerprint'])
+                            && hash_equals($option['fingerprint'], $submittedFp), 409, 'Review changed terms');
+                    }
+                }
+            }
             $review = $input['settlement'] ?? null;
             $collection = $kind === 'collection' || ($kind === 'case' && $details['step'] === 'collection');
             $journal = null;

@@ -7,6 +7,7 @@ namespace App\Finance;
 use App\Pricing\Advanced\AdvancedPrice;
 use App\Pricing\Agreement;
 use App\Pricing\NetPrice;
+use App\Pricing\RetainedPricing;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 
@@ -23,6 +24,19 @@ final class Delivery
     public private(set) array $units = [];
 
     public private(set) bool $advancedPricing = false;
+
+    private ?RetainedPricing $retainedPricing = null;
+
+    private int $acceptedMerchandise = 0;
+
+    /** @var array<int,array<int,int>> */
+    private array $acceptedUnitNets = [];
+
+    /** @var array<int,array<int,array<string,mixed>>> */
+    private array $acceptedUnitDetails = [];
+
+    /** @var array<string,mixed>|null */
+    private ?array $lastAdjustment = null;
 
     /** @var array<int,int> Outstanding original gross per collection increment, before refunds. */
     private array $credits = [];
@@ -75,7 +89,7 @@ final class Delivery
         abort_unless(in_array($revision->pricing_version, ['bdt-whole-v1', NetPrice::VERSION, AdvancedPrice::VERSION], true), 409, 'Payment review required');
         $this->originalFee = $this->delivery = $revision->fee_max;
         $this->shipped = DB::table('order_lines')->where('revision_id', $revision->id)->orderBy('id')
-            ->get(['id', 'quantity', 'line_total', 'sku_id', 'edition_id'])->keyBy('id')->all();
+            ->get(['id', 'quantity', 'unit_price', 'line_total', 'sku_id', 'edition_id'])->keyBy('id')->all();
         if ($revision->pricing_version === NetPrice::VERSION && isset(Agreement::display($revision)[0]['campaign'])) {
             $runs = [];
             foreach (Agreement::display($revision)[0]['units'] as $unit) {
@@ -96,6 +110,7 @@ final class Delivery
                     $this->units[$line->id] = $runs[$line->sku_id][$line->edition_id] ?? abort(409, 'Check unit history');
                 }
             }
+            $this->retainedPricing = RetainedPricing::fromRevision($revision, $this->shipped);
         }
         $this->earliest = self::date($this->parcel->handed_over_at);
     }
@@ -105,8 +120,105 @@ final class Delivery
         return CarbonImmutable::parse($utc, 'UTC')->setTimezone('Asia/Dhaka')->toDateString();
     }
 
+    public function retainedPricing(): ?RetainedPricing
+    {
+        return $this->retainedPricing;
+    }
+
+    public function hasAdvancedMerchandisePromo(): bool
+    {
+        return $this->retainedPricing !== null;
+    }
+
+    public function acceptedMerchandise(): int
+    {
+        return $this->acceptedMerchandise;
+    }
+
+    /** @return array<int,array<int,int>> */
+    public function acceptedUnitNets(): array
+    {
+        return $this->acceptedUnitNets;
+    }
+
+    /** @return array<int,array<int,array<string,mixed>>> */
+    public function acceptedUnitDetails(): array
+    {
+        return $this->acceptedUnitDetails;
+    }
+
+    /** @return array<string,mixed>|null */
+    public function lastAdjustment(): ?array
+    {
+        return $this->lastAdjustment;
+    }
+
+    /**
+     * Authoritative non-mutating server preview for a delivery outcome.
+     * Uses the exact same D4 retained-basket calculation as outcome().
+     *
+     * @param  array<string,mixed>  $details
+     * @return array<string,mixed>
+     */
+    public function previewOutcome(array $details, string $created): array
+    {
+        $calc = $this->evaluateOutcome($details, $created, $this->retainedPricing !== null, false);
+
+        return [
+            'day' => $calc['day'],
+            'fee' => $calc['fee'],
+            'state' => $calc['state'],
+            'lines' => array_values($calc['lines']),
+            'returning_units' => $calc['returning'],
+            'missing_units' => $calc['missing'],
+            'merchandise' => $calc['merchandise'],
+            'total' => $calc['total'],
+            'requires_consent' => $calc['requires_consent'],
+            'fingerprint_required' => $this->retainedPricing !== null && $calc['state'] === 'partial',
+            'advanced_promotional' => $this->retainedPricing !== null,
+            'promotion_adjustment' => $calc['adjustment'],
+        ];
+    }
+
     /** @param array<string,mixed> $details */
     public function outcome(array $details, int $entry, string $created): int
+    {
+        $useD4 = $this->retainedPricing !== null
+            && ($details['adjustment_version'] ?? null) === RetainedPricing::ADJUSTMENT_VERSION;
+        $calc = $this->evaluateOutcome($details, $created, $useD4, true);
+        $this->lines = $calc['lines'];
+        $this->returning = $calc['returning'];
+        $this->missing = $calc['missing'];
+        $this->state = $calc['state'];
+        $this->delivery = $calc['fee'];
+        $this->day = $calc['day'];
+        $this->outcome = $entry;
+        $this->acceptedMerchandise = $calc['merchandise'];
+        $this->acceptedUnitNets = $calc['unit_nets'];
+        $this->acceptedUnitDetails = $calc['unit_details'];
+        $this->lastAdjustment = $calc['adjustment'];
+
+        return $calc['total'];
+    }
+
+    /**
+     * @param  array<string,mixed>  $details
+     * @return array{
+     *     day: string,
+     *     fee: int,
+     *     state: string,
+     *     lines: array<int,array<string,int>>,
+     *     returning: int,
+     *     missing: int,
+     *     merchandise: int,
+     *     total: int,
+     *     requires_consent: bool,
+     *     unit_nets: array<int,array<int,int>>,
+     *     unit_details: array<int,array<int,array<string,mixed>>>,
+     *     adjustment: array<string,mixed>|null
+     * }
+     */
+    private function evaluateOutcome(array $details, string $created, bool $useD4, bool $requireAgreed): array
     {
         $this->link($details, $this->outcome);
         $day = $details['day'] ?? null;
@@ -117,9 +229,9 @@ final class Delivery
             422, 'Check outcome date');
         abort_unless(is_int($fee) && $fee >= 0 && $fee <= Funds::MAX && $fee % 100 === 0
             && is_array($lines) && array_is_list($lines) && count($lines) === count($this->shipped), 422, 'Check delivery details');
-        $accepted = $this->returning = $this->missing = 0;
-        $this->lines = [];
-        $total = $fee;
+        $accepted = $returning = $missing = 0;
+        $parsedLines = [];
+        $acceptedQtys = [];
         $keys = array_keys($this->shipped);
         foreach ($lines as $i => $line) {
             $id = $line['line'] ?? null;
@@ -133,27 +245,96 @@ final class Delivery
                 $left -= $qty;
             }
             abort_unless($left === 0, 422, 'Check shipped quantities');
-            // Accepted ordinals first, then returning, then missing.
-            $net = isset($this->units[$id])
-                ? ($this->advancedPricing
-                    ? AdvancedPrice::sliceLine($this->units[$id], 0, $line['accepted'])
-                    : NetPrice::slice($this->units[$id], 0, $line['accepted']))
-                : intdiv($original->line_total, $original->quantity) * $line['accepted'];
-            abort_unless($net <= Funds::MAX - $total, 422, 'Check amount');
-            $total += $net;
-            $this->lines[$id] = $line + ['net' => $net];
+            $parsedLines[$id] = $line;
+            $acceptedQtys[$id] = $line['accepted'];
             $accepted += $line['accepted'];
-            $this->returning += $line['returning'];
-            $this->missing += $line['missing'];
+            $returning += $line['returning'];
+            $missing += $line['missing'];
         }
-        $this->state = $accepted === 0 ? 'failed' : ($this->returning + $this->missing ? 'partial' : 'delivered');
-        abort_unless(($details['agreed'] ?? false) === true ||
-            ($this->state === 'delivered' && $fee === $this->originalFee && $this->outcome === null), 422, 'Agree outcome first');
-        $this->delivery = $fee;
-        $this->day = $day;
-        $this->outcome = $entry;
+        $state = $accepted === 0 ? 'failed' : ($returning + $missing ? 'partial' : 'delivered');
+        $requiresConsent = ! ($state === 'delivered' && $fee === $this->originalFee && $this->outcome === null);
+        if ($requireAgreed) {
+            abort_unless(($details['agreed'] ?? false) === true || ! $requiresConsent, 422, 'Agree outcome first');
+        }
 
-        return $total;
+        $outLines = [];
+        $unitNets = [];
+        $unitDetails = [];
+        $adjustment = null;
+        $merchandise = 0;
+
+        if ($useD4 && $this->retainedPricing !== null) {
+            if ($state === 'delivered') {
+                $origMaps = $this->retainedPricing->originalUnitMaps();
+                $merchandise = $this->retainedPricing->originalMerchandise();
+                foreach ($parsedLines as $id => $line) {
+                    $lineNets = $origMaps['nets'][$id];
+                    $net = array_sum($lineNets);
+                    $unitNets[$id] = $lineNets;
+                    $unitDetails[$id] = $origMaps['details'][$id];
+                    $outLines[$id] = $line + ['net' => $net];
+                }
+            } else {
+                $eval = $this->retainedPricing->evaluate($acceptedQtys, $this->retainedPricing->originalMerchandise());
+                $merchandise = $eval['retained_merchandise'];
+                foreach ($parsedLines as $id => $line) {
+                    $unitNets[$id] = $eval['line_unit_nets'][$id];
+                    $unitDetails[$id] = $eval['line_unit_details'][$id];
+                    $outLines[$id] = $line + ['net' => $eval['line_nets'][$id]];
+                }
+                $adjustment = [
+                    'version' => RetainedPricing::ADJUSTMENT_VERSION,
+                    'scope' => 'delivery_outcome',
+                    'mode' => $state === 'failed' ? 'full_failure' : 'retained_basket',
+                    'original_merchandise' => $this->retainedPricing->originalMerchandise(),
+                    'gross_retained' => $eval['gross_retained'],
+                    'discount_retained' => $eval['discount_retained'],
+                    'raw_retained_merchandise' => $eval['raw_retained_merchandise'],
+                    'retained_merchandise' => $eval['retained_merchandise'],
+                    'would_increase_liability' => $eval['would_increase_liability'],
+                    'liability_increase_suppressed' => $eval['liability_increase_suppressed'],
+                    'sealed_winning_campaigns' => $eval['sealed_winning_campaigns'],
+                    'retained_winning_campaigns' => $eval['retained_winning_campaigns'],
+                ];
+            }
+            abort_unless($merchandise <= Funds::MAX - $fee, 422, 'Check amount');
+            $total = $fee + $merchandise;
+        } else {
+            $total = $fee;
+            foreach ($parsedLines as $id => $line) {
+                $original = $this->shipped[$id];
+                // Historical replay / non-D4: accepted ordinals first, then returning, then missing.
+                $net = isset($this->units[$id])
+                    ? ($this->advancedPricing
+                        ? AdvancedPrice::sliceLine($this->units[$id], 0, $line['accepted'])
+                        : NetPrice::slice($this->units[$id], 0, $line['accepted']))
+                    : intdiv($original->line_total, $original->quantity) * $line['accepted'];
+                abort_unless($net <= Funds::MAX - $total, 422, 'Check amount');
+                $total += $net;
+                $merchandise += $net;
+                $outLines[$id] = $line + ['net' => $net];
+                if ($this->advancedPricing && isset($this->units[$id])) {
+                    [$expNets, $expDetails] = RetainedPricing::expandLineSegments($this->units[$id]);
+                    $unitNets[$id] = array_slice($expNets, 0, $line['accepted']);
+                    $unitDetails[$id] = array_slice($expDetails, 0, $line['accepted']);
+                }
+            }
+        }
+
+        return [
+            'day' => $day,
+            'fee' => $fee,
+            'state' => $state,
+            'lines' => $outLines,
+            'returning' => $returning,
+            'missing' => $missing,
+            'merchandise' => $merchandise,
+            'total' => $total,
+            'requires_consent' => $requiresConsent,
+            'unit_nets' => $unitNets,
+            'unit_details' => $unitDetails,
+            'adjustment' => $adjustment,
+        ];
     }
 
     /** @param array<string,mixed> $details */
@@ -232,7 +413,9 @@ final class Delivery
     {
         return $this->status() + ['earliest' => $this->earliest, 'today' => now('Asia/Dhaka')->toDateString(),
             'shipped' => array_keys($this->shipped), 'expected' => $expected, 'gross' => $this->gross,
-            'outcome' => $this->outcome, 'collection' => $this->collection];
+            'outcome' => $this->outcome, 'collection' => $this->collection,
+            'advanced_promotional' => $this->retainedPricing !== null,
+            'promotion_adjustment' => $this->lastAdjustment];
     }
 
     /** @param array<string,mixed> $event

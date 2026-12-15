@@ -4,6 +4,7 @@ namespace App\Http;
 
 use App\Catalogue\EditionLibrary;
 use App\Catalogue\Shop;
+use App\Pricing\Offers;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -99,6 +100,11 @@ final class Storefront
         $title = $collections[$collection] ?? match ($request->route()->getName()) {
             'shop.home' => 'Line of sight','shop.sale' => 'Sale','shop.collections' => 'Collections',default => 'Shop all'
         };
+        $offerIndex = $items !== [] ? Offers::publicOffersIndex($items) : [];
+        foreach ($items as &$listedItem) {
+            $listedItem['offers'] = $offerIndex[(int) ($listedItem['id'] ?? 0)] ?? [];
+        }
+        unset($listedItem);
 
         return $this->page($title, $request->getPathInfo(), compact('home', 'items', 'options', 'filters', 'slots', 'collections') + ['heading' => $title]);
     }
@@ -150,6 +156,8 @@ final class Storefront
             $chart[$part]['sizes'][$size] = true;
             $chart[$part]['rows'][$label][$size] = $row['value'] ?? '—';
         }
+
+        $item['offers'] = $preview ? [] : (Offers::publicOffersIndex([$item])[(int) ($item['id'] ?? 0)] ?? []);
 
         return $this->page($item['name'], $item['url'], compact('item', 'preview', 'colour', 'colours', 'first', 'chart'));
     }

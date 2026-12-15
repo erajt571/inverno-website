@@ -21,6 +21,14 @@
 <div class="info">
 <span class="eyebrow">{{ $item['category']??'' }}</span>
 <h2>{{ $item['name'] }}</h2><p class="note">{{ $item['display'] }}</p>
+@if(!empty($item['offers']))
+<details class="offerDisclosure">
+<summary>{{ count($item['offers']) === 1 ? 'Offer · '.$item['offers'][0]['label'] : count($item['offers']).' eligible offers' }}</summary>
+@foreach($item['offers'] as $pubOffer)
+<p class="note"><strong>{{ $pubOffer['label'] }}</strong><br>{{ $pubOffer['terms'] }}</p>
+@endforeach
+</details>
+@endif
 @if($colours)
 <p class="micro">Colour</p>
 <div class="choices">@foreach($colours as $shade)

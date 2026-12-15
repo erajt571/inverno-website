@@ -12,8 +12,11 @@ use App\Pricing\Advanced\AdvancedEvaluator;
 use App\Pricing\Advanced\AdvancedPrice;
 use App\Pricing\Advanced\BasketLine;
 use App\Pricing\Advanced\Compatibility;
+use App\Pricing\Advanced\OverridePrice;
+use App\Pricing\Advanced\PreservedOverridePrice;
 use App\Pricing\Advanced\PricingException;
 use App\Pricing\Advanced\RuleDefinition;
+use App\Pricing\Advanced\Scope;
 use App\Pricing\Advanced\Workload;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -325,6 +328,260 @@ SQL);
         }
 
         return array_reverse($rows);
+    }
+
+    /**
+     * Customer-safe active public (non-coupon) automatic offers eligible for storefront display,
+     * indexed by product ID. Excludes drafts, paused, ended, scheduled, exhausted, private coupon,
+     * and gated advanced rules when advanced promotions are disabled.
+     *
+     * @param  iterable<array<string,mixed>>  $pieces
+     * @return array<int, list<array{label:string,conditional:bool,terms:string,kind:string}>>
+     */
+    public static function publicOffersIndex(iterable $pieces): array
+    {
+        $defs = self::activePublicRules();
+        if ($defs === []) {
+            return [];
+        }
+        $out = [];
+        foreach ($pieces as $piece) {
+            $productId = (int) ($piece['id'] ?? 0);
+            if ($productId <= 0) {
+                continue;
+            }
+            $collection = isset($piece['collection']) && is_string($piece['collection']) && trim($piece['collection']) !== ''
+                ? trim($piece['collection'])
+                : null;
+            $skus = [];
+            foreach ($piece['variants'] ?? [] as $v) {
+                if (isset($v['id']) && is_int($v['id']) && ($v['status'] ?? '') === 'Available') {
+                    $skus[] = $v['id'];
+                }
+            }
+            if ($skus === []) {
+                continue;
+            }
+            $matched = [];
+            foreach ($defs as $def) {
+                $qualMatches = false;
+                $rewMatches = false;
+                foreach ($skus as $skuId) {
+                    if (self::scopeMatchesPiece($def->qualifier, $productId, $skuId, $collection)) {
+                        $qualMatches = true;
+                    }
+                    if (self::scopeMatchesPiece($def->reward, $productId, $skuId, $collection)) {
+                        $rewMatches = true;
+                    }
+                }
+                if (! $qualMatches && ! $rewMatches) {
+                    continue;
+                }
+                $matched[] = self::describePublicOffer($def);
+            }
+            if ($matched !== []) {
+                $out[$productId] = $matched;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Calm, factual, non-manipulative qualifying guidance for active public non-coupon offers
+     * that partially match the customer's current basket without having qualified yet.
+     * Never exposes coupon rules, capacity numbers, or internal campaign identifiers.
+     *
+     * @param  list<array<string,mixed>>  $lines
+     * @return list<string>
+     */
+    public static function basketGuidance(array $lines, NetPrice|AdvancedPrice|OverridePrice|PreservedOverridePrice $price): array
+    {
+        if ($lines === []) {
+            return [];
+        }
+        $defs = self::activePublicRules();
+        if ($defs === []) {
+            return [];
+        }
+        $won = Agreement::priceCampaigns($price);
+        $scoped = Agreement::scope($lines);
+        $bLines = BasketLine::normalizeAll($scoped)['lines'];
+        $hints = [];
+
+        foreach ($defs as $def) {
+            if (in_array($def->campaign, $won, true)) {
+                continue;
+            }
+            $qualQty = 0;
+            $qualSpend = 0;
+            $rewQty = 0;
+            $unionQty = 0;
+            foreach ($bLines as $bLine) {
+                $q = $def->qualifier->matches($bLine);
+                $r = $def->reward->matches($bLine);
+                if ($q) {
+                    $qualQty += $bLine->quantity;
+                    $qualSpend += $bLine->lineTotal;
+                }
+                if ($r) {
+                    $rewQty += $bLine->quantity;
+                }
+                if ($q || $r) {
+                    $unionQty += $bLine->quantity;
+                }
+            }
+            if ($qualQty === 0 && $rewQty === 0) {
+                continue;
+            }
+            $summary = self::describePublicOffer($def)['label'];
+            if ($def->type === 'bxgy') {
+                $need = ($def->buyQuantity + $def->getQuantity) - $unionQty;
+                if ($need > 0 && $unionQty > 0) {
+                    $hints[] = 'Add '.$need.' more eligible '.($need === 1 ? 'piece' : 'pieces').' to qualify for '.$summary.'.';
+                } elseif ($qualQty >= $def->buyQuantity && $rewQty < $def->getQuantity) {
+                    $needRew = $def->getQuantity - $rewQty;
+                    $hints[] = 'Add '.$needRew.' eligible reward '.($needRew === 1 ? 'piece' : 'pieces').' to qualify for '.$summary.'.';
+                } elseif ($def->spend > 0 && $qualSpend < $def->spend) {
+                    $hints[] = 'Add '.self::formatTaka($def->spend - $qualSpend).' more in eligible pieces to qualify for '.$summary.'.';
+                }
+            } elseif ($def->type === 'mix_match') {
+                $need = $def->bundleQuantity - $qualQty;
+                if ($need > 0) {
+                    $hints[] = 'Add '.$need.' more eligible '.($need === 1 ? 'piece' : 'pieces').' to qualify for '.$summary.'.';
+                } elseif ($def->spend > 0 && $qualSpend < $def->spend) {
+                    $hints[] = 'Add '.self::formatTaka($def->spend - $qualSpend).' more in eligible pieces to qualify for '.$summary.'.';
+                }
+            } else {
+                if ($def->quantity > 0 && $qualQty < $def->quantity) {
+                    $need = $def->quantity - $qualQty;
+                    $hints[] = 'Add '.$need.' more eligible '.($need === 1 ? 'piece' : 'pieces').' to qualify for '.$summary.'.';
+                } elseif ($def->spend > 0 && $qualSpend < $def->spend) {
+                    $hints[] = 'Add '.self::formatTaka($def->spend - $qualSpend).' more in eligible pieces to qualify for '.$summary.'.';
+                }
+            }
+            if (count($hints) >= 2) {
+                break;
+            }
+        }
+
+        return array_values(array_unique($hints));
+    }
+
+    /** @return list<RuleDefinition> */
+    private static function activePublicRules(): array
+    {
+        if (! Schema::hasTable('offer_versions')) {
+            return [];
+        }
+        $rows = array_filter(self::heads(), static fn ($v): bool => $v->state === 'published');
+        if ($rows === []) {
+            return [];
+        }
+        $used = self::used();
+        $now = now('UTC')->toDateTimeString();
+        $advanced = self::advancedEnabled();
+        $defs = [];
+        foreach ($rows as $id => $row) {
+            $cid = (int) $id;
+            if ($row->capacity !== null && ($used[$cid] ?? 0) >= $row->capacity) {
+                continue;
+            }
+            try {
+                $def = RuleDefinition::fromArray(self::rule($row));
+            } catch (PricingException) {
+                continue;
+            }
+            if ($def->coupon !== null || ! $def->isActiveAt($now)) {
+                continue;
+            }
+            if (! $advanced && ! in_array($def->type, RuleDefinition::SIMPLE_TYPES, true)) {
+                continue;
+            }
+            $defs[] = $def;
+        }
+
+        return $defs;
+    }
+
+    private static function scopeMatchesPiece(Scope $scope, int $productId, int $skuId, ?string $collection): bool
+    {
+        if (in_array($productId, $scope->excludeProducts, true)
+            || in_array($skuId, $scope->excludeSkus, true)
+            || ($collection !== null && in_array($collection, $scope->excludeCollections, true))) {
+            return false;
+        }
+        if ($scope->products === [] && $scope->skus === [] && $scope->collections === []) {
+            return true;
+        }
+
+        return in_array($productId, $scope->products, true)
+            || in_array($skuId, $scope->skus, true)
+            || ($collection !== null && in_array($collection, $scope->collections, true));
+    }
+
+    /** @return array{label:string,conditional:bool,terms:string,kind:string} */
+    private static function describePublicOffer(RuleDefinition $def): array
+    {
+        $pct = static function (int $bps): string {
+            $whole = intdiv($bps, 100);
+            $rem = $bps % 100;
+
+            return $whole.($rem > 0 ? '.'.rtrim(str_pad((string) $rem, 2, '0', STR_PAD_LEFT), '0') : '').'%';
+        };
+        $spendSuffix = $def->spend > 0 ? ' Minimum eligible spend '.self::formatTaka($def->spend).'.' : '';
+        $qtySuffix = $def->quantity > 1 ? ' Minimum '.$def->quantity.' eligible pieces.' : '';
+
+        if ($def->type === 'bxgy') {
+            $benefit = $def->rewardType === 'percent' ? $pct($def->value).' off' : self::formatTaka($def->value).' off';
+            $label = 'Buy '.$def->buyQuantity.', get '.$def->getQuantity.' at '.$benefit;
+            $terms = 'Applies automatically in your bag when qualifying and reward pieces are added together.'
+                .($def->maxRepetitions > 1 ? ' Up to '.$def->maxRepetitions.' times per order.' : ' Once per order.')
+                .$spendSuffix.' Final savings are calculated at checkout.';
+
+            return ['label' => $label, 'conditional' => true, 'terms' => $terms, 'kind' => 'merchandise'];
+        }
+        if ($def->type === 'mix_match') {
+            $benefit = $def->rewardType === 'percent' ? $pct($def->value).' off' : self::formatTaka($def->value).' off';
+            $label = 'Mix & match · any '.$def->bundleQuantity.' for '.$benefit;
+            $terms = 'Applies automatically in your bag per group of '.$def->bundleQuantity.' eligible pieces.'
+                .($def->maxRepetitions > 1 ? ' Up to '.$def->maxRepetitions.' groups per order.' : ' One group per order.')
+                .$spendSuffix.' Final savings are calculated at checkout.';
+
+            return ['label' => $label, 'conditional' => true, 'terms' => $terms, 'kind' => 'merchandise'];
+        }
+        if ($def->type === 'delivery') {
+            $label = 'Up to '.self::formatTaka($def->value).' off delivery';
+            $terms = 'Delivery saving applies automatically at checkout on eligible orders.'.$qtySuffix.$spendSuffix;
+
+            return ['label' => $label, 'conditional' => true, 'terms' => $terms, 'kind' => 'delivery'];
+        }
+        if ($def->type === 'percent') {
+            $conditional = $def->spend > 0 || $def->quantity > 1;
+            $label = $pct($def->value).' off';
+            $terms = ($conditional
+                ? 'Applies automatically in your bag once basket conditions are met.'
+                : 'Applies automatically in your bag.')
+                .$qtySuffix.$spendSuffix.' Savings round up to the nearest taka at checkout.';
+
+            return ['label' => $label, 'conditional' => $conditional, 'terms' => $terms, 'kind' => 'merchandise'];
+        }
+        $conditional = $def->spend > 0 || $def->quantity > 1;
+        $label = self::formatTaka($def->value).' off';
+        $terms = ($conditional
+            ? 'Applies automatically in your bag once basket conditions are met.'
+            : 'Applies automatically in your bag.')
+            .$qtySuffix.$spendSuffix.' Final price is calculated at checkout.';
+
+        return ['label' => $label, 'conditional' => $conditional, 'terms' => $terms, 'kind' => 'merchandise'];
+    }
+
+    private static function formatTaka(int $poisha): string
+    {
+        $taka = intdiv($poisha, 100);
+        $rem = $poisha % 100;
+
+        return '৳'.number_format($taka).($rem > 0 ? '.'.str_pad((string) $rem, 2, '0', STR_PAD_LEFT) : '');
     }
 
     /** @param array<string,mixed> $input */

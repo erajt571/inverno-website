@@ -200,3 +200,17 @@
   align-items: center;
   width: fit-content;
 }
+.folio .originalTerms {
+  margin: 18px 0;
+  border-block: 1px solid #b5a99e;
+  padding-block: 4px;
+}
+.folio .originalTerms summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  font-size: 13px;
+  letter-spacing: 0.03em;
+  color: #5e5049;
+  cursor: pointer;
+}

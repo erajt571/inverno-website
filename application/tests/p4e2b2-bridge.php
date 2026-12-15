@@ -5,6 +5,8 @@ declare(strict_types=1);
 // Isolated CLI-only test bridge for P4E2B2 synthetic browser verification.
 // Strictly refuses to run outside APP_ENV=testing + inverno_testing + sql.
 use App\Catalogue\Catalogue;
+use App\Catalogue\Photograph;
+use App\Catalogue\Piece;
 use App\Finance\Ledger;
 use App\Integrity\Operation;
 use App\Models\User;
@@ -18,6 +20,7 @@ use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\Console\Output\BufferedOutput;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Tests\StockFixture;
 
 if (PHP_SAPI !== 'cli' || getenv('APP_ENV') !== 'testing') {
@@ -69,6 +72,8 @@ if (isset($input['fixture'])) {
             $data = [
                 'name' => $name,
                 'collection' => $collection,
+                'category' => 'Knitwear',
+                'description' => 'Synthetic Studio piece.',
                 'verified' => true,
                 'kind' => 'single',
                 'variants' => [['size' => $size, 'colour' => $colour]],
@@ -101,6 +106,147 @@ if (isset($input['fixture'])) {
             'ok' => true,
             'skus' => ['a' => $skuA, 'b' => $skuB, 'c' => $skuC, 'sold_out' => $skuSoldOut],
         ], JSON_THROW_ON_ERROR);
+        exit;
+    }
+
+    if ($cmd === 'seed_storefront') {
+        DB::table('users')->insertOrIgnore(['id' => 1]);
+        $service = new Catalogue;
+        $samples = [
+            ['ref' => 73, 'name' => 'Sora Knit Top', 'kind' => 'single', 'category' => 'Knitwear', 'price' => '1200', 'colour' => 'Ivory', 'variants' => [['size' => 'S', 'colour' => 'Ivory'], ['size' => 'M', 'colour' => 'Ivory']], 'stocks' => [20, 0], 'rgb' => 0xD8CFC2, 'collection' => 'Line of sight'],
+            ['ref' => 323, 'name' => 'Linen Wrap Scarf', 'kind' => 'single', 'category' => 'Accessories', 'price' => '600', 'colour' => 'Olive', 'variants' => [['size' => 'Free', 'colour' => 'Olive']], 'stocks' => [20], 'rgb' => 0x555E4A, 'collection' => 'Accessories'],
+            ['ref' => 125, 'name' => 'Archive Crochet Vest', 'kind' => 'single', 'category' => 'Knitwear', 'price' => '1500', 'colour' => 'Wine', 'variants' => [['size' => 'M', 'colour' => 'Wine']], 'stocks' => [0], 'rgb' => 0x51252C, 'collection' => 'Line of sight'],
+        ];
+        $seeded = [];
+        foreach ($samples as $sample) {
+            $img = imagecreatetruecolor(640, 720);
+            $rgb = $sample['rgb'];
+            $fill = imagecolorallocate($img, ($rgb >> 16) & 0xFF, ($rgb >> 8) & 0xFF, $rgb & 0xFF);
+            if ($fill !== false) {
+                imagefilledrectangle($img, 0, 0, 639, 719, $fill);
+            }
+            ob_start();
+            imagejpeg($img, null, 85);
+            $bytes = (string) ob_get_clean();
+            $photo = Photograph::prepare($bytes, 'image/jpeg');
+            $asset = $photo->staged(static fn (): string => DB::transaction(static fn (): string => $photo->persist('edition-ii:'.$sample['ref'].' · synthetic P4E2B2')));
+            $chart = [];
+            foreach ($sample['variants'] as $vIdx => $variant) {
+                $chart[] = ['part' => null, 'size' => $variant['size'], 'label' => 'Chest', 'value' => (string) (34 + $vIdx * 2)];
+            }
+            $payload = [
+                'name' => $sample['name'],
+                'price' => $sample['price'],
+                'gallery' => [['asset' => $asset, 'colour' => $sample['colour'], 'alt' => $sample['name'].' study']],
+                'variants' => $sample['variants'],
+                'chart' => $chart,
+                'category' => $sample['category'],
+                'kind' => $sample['kind'],
+                'collection' => $sample['collection'],
+                'description' => 'Synthetic Edition II presentation verification piece.',
+                'basis' => 'garment',
+                'verified' => true,
+            ];
+            $id = (int) (new Operation)->run(
+                'fixture',
+                'p4e2b2.seed',
+                random_bytes(32),
+                json_encode($payload, JSON_THROW_ON_ERROR),
+                static fn (string $op): string => (string) $service->save(Piece::validate($payload), $op),
+            );
+            $skuIds = [];
+            foreach (DB::table('skus')->where('product_id', $id)->orderBy('id')->get() as $idx => $skuRow) {
+                StockFixture::initialize($id, (int) $skuRow->id, $sample['stocks'][$idx] ?? 0);
+                $skuIds[] = (int) $skuRow->id;
+            }
+            (new Operation)->run(
+                'fixture',
+                'p4e2b2.publish',
+                random_bytes(32),
+                (string) $id,
+                static fn (string $op): string => (string) $service->change(['id' => $id, 'action' => 'publish', 'revision' => 1], $op)['id'],
+            );
+            $slug = (string) DB::table('products')->where('id', $id)->value('slug');
+            $seeded[] = ['id' => $id, 'slug' => $slug, 'url' => '/products/'.$slug, 'skus' => $skuIds];
+        }
+        echo json_encode(['ok' => true, 'pieces' => $seeded], JSON_THROW_ON_ERROR);
+        exit;
+    }
+
+    if ($cmd === 'confirm_and_dispatch_latest') {
+        $order = DB::table('orders')->orderByDesc('id')->first();
+        if (! $order) {
+            exit(2);
+        }
+        $owner = Channel::instagram(User::query()->findOrFail(1), (int) DB::table('users')->where('id', 1)->value('epoch'));
+        $flow = new Lifecycle;
+        $getFin = static fn (object $o): int => (int) Ledger::read($o)->studio()['version'];
+        if ($order->status === 'pending') {
+            $flow->perform($owner, random_bytes(32), [
+                'action' => 'confirm',
+                'reference' => $order->reference,
+                'version' => (int) $order->version,
+                'revision' => (int) $order->revision,
+                'finance' => $getFin($order),
+            ]);
+            $order = DB::table('orders')->where('id', $order->id)->sole();
+        }
+        if ($order->status === 'confirmed') {
+            $flow->perform($owner, random_bytes(32), [
+                'action' => 'pack',
+                'reference' => $order->reference,
+                'version' => (int) $order->version,
+                'revision' => (int) $order->revision,
+                'finance' => $getFin($order),
+                'checked' => true,
+            ]);
+            $order = DB::table('orders')->where('id', $order->id)->sole();
+        }
+        if ($order->status === 'packed') {
+            $flow->perform($owner, random_bytes(32), [
+                'action' => 'dispatch',
+                'reference' => $order->reference,
+                'version' => (int) $order->version,
+                'revision' => (int) $order->revision,
+                'finance' => $getFin($order),
+                'tracking' => 'SYN-REDX-CUST-'.$order->id,
+                'handed_over' => true,
+            ]);
+            $order = DB::table('orders')->where('id', $order->id)->sole();
+        }
+        $studio = Ledger::read($order)->studio();
+        $delivery = $studio['delivery'];
+        $revId = DB::table('order_revisions')->where('order_id', $order->id)->where('revision', $order->revision)->value('id');
+        $lines = [];
+        foreach (DB::table('order_lines')->where('revision_id', $revId)->orderBy('id')->get() as $l) {
+            $acc = max(1, (int) $l->quantity - 1);
+            $lines[] = ['line' => (int) $l->id, 'accepted' => $acc, 'returning' => (int) $l->quantity - $acc, 'missing' => 0];
+        }
+        $today = now('Asia/Dhaka')->toDateString();
+        $prev = $flow->preview($owner, [
+            'action' => 'outcome',
+            'reference' => $order->reference,
+            'version' => (int) $order->version,
+            'revision' => (int) $order->revision,
+            'finance' => $studio['version'],
+            'day' => $today,
+            'fee' => (int) $delivery['fee'],
+            'lines' => $lines,
+        ]);
+        $flow->perform($owner, random_bytes(32), [
+            'action' => 'outcome',
+            'reference' => $order->reference,
+            'version' => (int) $order->version,
+            'revision' => (int) $order->revision,
+            'finance' => $studio['version'],
+            'verified' => true,
+            'day' => $today,
+            'fee' => (int) $delivery['fee'],
+            'lines' => $lines,
+            'agreed' => true,
+            'fingerprint' => $prev['fingerprint'],
+        ]);
+        echo json_encode(['ok' => true, 'order_id' => (int) $order->id], JSON_THROW_ON_ERROR);
         exit;
     }
 
@@ -297,8 +443,12 @@ foreach ($response->headers->getCookies() as $cookie) {
 if ($setCookies !== []) {
     $headers['Set-Cookie'] = implode("\n", $setCookies);
 }
-ob_start();
-$response->sendContent();
-$body = (string) ob_get_clean();
+if ($response instanceof BinaryFileResponse) {
+    $body = (string) file_get_contents($response->getFile()->getPathname());
+} else {
+    ob_start();
+    $response->sendContent();
+    $body = (string) ob_get_clean();
+}
 echo json_encode(['status' => $response->getStatusCode(), 'body' => base64_encode($body), 'headers' => $headers], JSON_THROW_ON_ERROR);
 $kernel->terminate($request, $response);

@@ -38,6 +38,9 @@
 <div class="coverCrop">@include('picture',['photo'=>$cover,'sizes'=>'(max-width:720px) 46vw, 22vw'])</div>
 <div class="cap"><b>{{ $piece['name'] }}</b><span>↗</span></div>
 <p>{{ $piece['display'] }} {{ $piece['available']?'':($piece['unknown']?' · Unconfirmed':' · Sold out') }}</p>
+@if(!empty($piece['offers']) && $piece['available'])
+<p class="offerNote">{{ $piece['offers'][0]['label'].($piece['offers'][0]['conditional'] ? ' · in bag' : '') }}</p>
+@endif
 </a>
 @empty
 <p>{{ request()->routeIs('shop.sale')?'No sale pieces at present.':'No matching pieces.' }}</p>

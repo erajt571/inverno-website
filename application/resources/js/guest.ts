@@ -2,7 +2,7 @@ import './edition.css'
 import './shop.css'
 import './shopping.css'
 import './guest.css'
-import { bag, saveBag, node, line, money, range, savings, type Scenario } from './bag'
+import { bag, saveBag, node, line, money, range, savings, showGuidance, type Scenario } from './bag'
 
 const find = <T extends HTMLElement = HTMLElement>(id: string) =>
   document.getElementById(id) as T
@@ -35,6 +35,7 @@ window.addEventListener('pageshow', (e) => {
 
 type Quote = {
   price: Scenario[]
+  guidance?: string[]
   lines: {
     name: string
     colour: string | null
@@ -109,6 +110,7 @@ function checkout(form: HTMLFormElement) {
         ? 'Coupon applied where it saves you the most.'
         : 'Coupon not applied. Your best available price is shown.', 'note'))
     savings(summary, quote.price)
+    showGuidance(summary, quote.guidance)
     line(summary, 'Delivery', range(t.fee_min, t.fee_max))
     line(
       summary,

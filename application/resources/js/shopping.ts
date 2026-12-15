@@ -2,6 +2,7 @@ import {
   bag,
   maxUnits,
   savings,
+  showGuidance,
   type Scenario,
   saveBag,
   store,
@@ -342,13 +343,22 @@ export async function panel(
             signal: AbortSignal.timeout(15000),
           }).then(async (response) => {
             if (!response.ok) throw new Error()
-            const { price, terms }: {price: Scenario[]; terms: Record<string, number>} = await response.json()
+            const {
+              price,
+              terms,
+              guidance,
+            }: {
+              price: Scenario[]
+              terms: Record<string, number>
+              guidance?: string[]
+            } = await response.json()
             estimate.replaceChildren()
             if (terms.subtotal !== subtotal) {
               estimate.textContent = 'Prices changed. Reopen the bag before ordering.'
               return
             }
             savings(estimate, price)
+            showGuidance(estimate, guidance)
             line(estimate, 'Estimated delivery', range(terms.fee_min, terms.fee_max))
             line(estimate, 'Estimated total', range(terms.total_min, terms.total_max))
           }).catch(() => { estimate.textContent = 'Check availability and final prices at checkout.' })

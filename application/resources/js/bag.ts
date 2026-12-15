@@ -30,12 +30,20 @@ export type ScenarioLine = {
   discount: number
   net: number
 }
+export type CustomerOffer = {
+  label: string
+  scope: string
+  discount: number
+  repetitions: number
+  coupon: boolean
+}
 export type Scenario = {
   campaign: number | null
   campaigns?: number[]
   version: number | null
   selected?: SelectedOffer[]
   lines?: ScenarioLine[]
+  offers?: CustomerOffer[]
   coupon: boolean
   discount: number
   delivery: number
@@ -46,19 +54,38 @@ export type Scenario = {
   units: { sku: number; edition: number; qty: number; price: number; extra: number }[]
 }
 export function savings(parent: HTMLElement, price: Scenario[]) {
-  if (!price.some((p) => p.campaign)) return
+  if (!price.some((p) => p.campaign || p.discount > 0 || p.delivery > 0)) return
   const values = price.map((p) => p.discount + p.delivery)
-  line(parent, 'You save', range(Math.min(...values), Math.max(...values)))
   const diff =
     price.length === 2 &&
     JSON.stringify(price[0].campaigns ?? [price[0].campaign]) !==
       JSON.stringify(price[1].campaigns ?? [price[1].campaign])
-  if (diff)
+  if (!diff && price[0].offers?.length) {
+    for (const offer of price[0].offers) {
+      const title =
+        offer.label + (offer.repetitions > 1 ? ' · ' + offer.repetitions + '×' : '')
+      line(parent, title, '−' + money(offer.discount), 'offerRow')
+    }
+  }
+  line(parent, 'You save', range(Math.min(...values), Math.max(...values)))
+  if (diff) {
     parent.append(node('small', 'The best offer depends on your delivery area.'))
-  else if (price[0].delivery)
-    parent.append(node('small', 'Delivery savings are included below.'))
-  else line(parent, 'After discount', money(price[0].net))
-  parent.append(node('p', 'Limited offers are secured at confirmation, subject to availability.', 'note'))
+  } else {
+    if (price[0].discount > 0) line(parent, 'After discount', money(price[0].net))
+    if (price[0].delivery > 0)
+      parent.append(
+        node('small', 'Delivery savings of ' + money(price[0].delivery) + ' are included below.'),
+      )
+  }
+  parent.append(
+    node('p', 'Limited offers are secured at confirmation, subject to availability.', 'note'),
+  )
+}
+export function showGuidance(parent: HTMLElement, guidance?: string[]) {
+  if (!guidance?.length) return
+  for (const text of guidance) {
+    parent.append(node('p', text, 'note offerHint'))
+  }
 }
 export type Collection = { csrf?: string; pieces: Piece[]; fees: number[]; open: boolean }
 // Existing basket validation bound, independent of inventory.

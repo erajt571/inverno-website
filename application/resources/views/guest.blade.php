@@ -48,7 +48,8 @@
 <input type="hidden" name="quantity" value="{{ $items[0]['quantity'] }}">
 <input type="hidden" name="fingerprint" value="{{ $quote->fingerprint }}">
 @foreach($quote->lines as $line) @include('order-line') @endforeach
-@include('savings',['offers'=>$quote->price->jsonSerialize(),'pending'=>true])
+@include('savings',['offers'=>$priceList ?? $quote->price->jsonSerialize(),'pending'=>true])
+@foreach($guidance ?? [] as $hint)<p class="note offerHint">{{ $hint }}</p>@endforeach
 <div class="sumRow"><span>Delivery</span><span>{{ $range($quote->terms['fee_min'],$quote->terms['fee_max']) }}</span></div>
 <div class="sumRow total"><span>{{ $quote->terms['delivery_agreed']?'Total':'Estimated total' }}</span><span>{{ $range($quote->terms['total_min'],$quote->terms['total_max']) }}</span></div>
 <p class="note">{{ $quote->terms['terms'] }}</p>
@@ -121,6 +122,17 @@
 </section>
 @endforeach
 <div class="sumRow total"><span>Current total</span><span>{{ $money($delivery['total']) }}</span></div>
+@php($hasOriginalPromo = $price && array_filter($price, static fn($v) => !empty($v['campaign']) || ($v['discount'] ?? 0) > 0 || ($v['delivery'] ?? 0) > 0))
+@if($hasOriginalPromo)
+<details class="originalTerms">
+<summary>Original agreed terms</summary>
+@foreach($lines as $line) @include('order-line') @endforeach
+@include('savings',['offers'=>$price,'pending'=>false])
+@php($origFees = array_column($price,'fee'))
+<div class="sumRow"><span>Original delivery</span><span>{{ $range(min($origFees),max($origFees)) }}</span></div>
+<div class="sumRow"><span>Original agreed total</span><span>{{ $range($min,$max) }}</span></div>
+</details>
+@endif
 @else
 @foreach($lines as $line) @include('order-line') @endforeach
 @include('savings',['offers'=>$price,'pending'=>$state==='pending'])

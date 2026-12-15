@@ -503,21 +503,42 @@ final readonly class AdvancedPrice implements JsonSerializable
     /**
      * Customer-safe bounded scenario summaries.
      * Deliberately strips internal segments, exact_discount_bps / exact_benefit_bps (which may exceed JS Number.MAX_SAFE_INTEGER),
-     * compatibility graphs, applicable lists, and private coupon HMAC digests.
+     * compatibility graphs, applicable lists, override reasons/attestations, and private coupon HMAC digests.
      *
      * @param  array<string, mixed>  $data
+     * @param  array<string, string>  $names
      * @return list<array<string, mixed>>
      */
-    public static function customerScenarios(array $data): array
+    public static function customerScenarios(array $data, array $names = []): array
     {
         $out = [];
         foreach ($data['scenarios'] ?? [] as $scenario) {
             $hasCoupon = false;
+            $offers = [];
             foreach ($scenario['selected'] ?? [] as $sel) {
-                if (($sel['coupon'] ?? false) === true) {
+                $isCoupon = ($sel['coupon'] ?? false) === true;
+                if ($isCoupon) {
                     $hasCoupon = true;
-                    break;
                 }
+                $label = $isCoupon
+                    ? 'Coupon offer'
+                    : ($names[$sel['campaign'].':'.$sel['version']] ?? (($sel['scope'] ?? '') === 'delivery' ? 'Delivery offer' : 'Offer'));
+                $offers[] = [
+                    'label' => $label,
+                    'scope' => (string) ($sel['scope'] ?? 'merchandise'),
+                    'discount' => (int) ($sel['discount'] ?? 0),
+                    'repetitions' => (int) ($sel['repetitions'] ?? 1),
+                    'coupon' => $isCoupon,
+                ];
+            }
+            if ($offers === [] && (int) ($scenario['discount'] ?? 0) > 0) {
+                $offers[] = [
+                    'label' => 'Agreed savings',
+                    'scope' => 'merchandise',
+                    'discount' => (int) $scenario['discount'],
+                    'repetitions' => 1,
+                    'coupon' => false,
+                ];
             }
             $campaigns = $scenario['campaigns'] ?? [];
             $out[] = [
@@ -530,6 +551,7 @@ final readonly class AdvancedPrice implements JsonSerializable
                 'discount' => $scenario['discount'],
                 'net' => $scenario['net'],
                 'total' => $scenario['total'],
+                'offers' => $offers,
             ];
         }
 

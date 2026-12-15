@@ -48,7 +48,9 @@ final class Agreement
     {
         $data = self::data($r);
         if (in_array($r->pricing_version ?? null, [PreservedOverridePrice::VERSION, OverridePrice::VERSION, AdvancedPrice::VERSION], true)) {
-            return $studio ? AdvancedPrice::studioScenarios($data, self::offerNames($data)) : AdvancedPrice::customerScenarios($data);
+            $names = self::offerNames($data);
+
+            return $studio ? AdvancedPrice::studioScenarios($data, $names) : AdvancedPrice::customerScenarios($data, $names);
         }
 
         return $data['scenarios'] ?? [];
@@ -58,7 +60,9 @@ final class Agreement
     public static function displayPrice(NetPrice|AdvancedPrice|OverridePrice|PreservedOverridePrice $price, bool $studio = false): NetPrice|array
     {
         if ($price instanceof PreservedOverridePrice || $price instanceof OverridePrice || $price instanceof AdvancedPrice) {
-            return $studio ? AdvancedPrice::studioScenarios($price->data, self::offerNames($price->data)) : AdvancedPrice::customerScenarios($price->data);
+            $names = self::offerNames($price->data);
+
+            return $studio ? AdvancedPrice::studioScenarios($price->data, $names) : AdvancedPrice::customerScenarios($price->data, $names);
         }
 
         return $price;

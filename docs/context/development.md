@@ -388,3 +388,10 @@ Planning snapshot: 2c96f0b25a643d93e9e30ba66252ef48c6d979bf
 - Unpushed Studio settlement view, navigation, error guidance and browser scenario remain in this checkout. Local typecheck and build passed. Loopback fixture prepared, mobile workflow still pending, then final review guide, exact-head CI and synchronization. No merge, activation, deployment or P4D authorization. Accepted replacement subsequent return remains a P4 exit item.
 
 Planning snapshot: dce641dce7bfa23568d356806186e1791efef723
+
+## 2026-12-15 — P4C Studio checkpoint, hosted browser failure under investigation
+
+- Draft PR #10 at 5177e69315c05ddb1ac84ae6ebeda0faacb40cdf. Studio, mobile scenario, guide and explicit allocation safeguard pushed. Local focused additional regression 1 / 11 passed. Loopback Chromium 390/320 passed deposit, loss then 429 and identical retry, estimated charges, verified fee, gross correction reopening, unmatched deposit, prior evidence and partial rematch leaving BDT 1,047.98.
+- Run 49431520412 job 152157601057 checked merge ec9ff14 of that head and base 9cac7cd. Secrets, locked build, static and SQL passed 157 tests / 5,476 assertions. Overall run failed when hosted Chrome used a fresh test key and Home returned 500 after login. Reproduced a decrypt exception on the REDX count with a different isolated fixture key. Fix pending to keep references out of counting while preserving duplicate and confidentiality safeguards. Do not treat this head as green. P4C only.
+
+Planning snapshot: cd50313e0530ea464d01c64c0159e55141360652

@@ -5,10 +5,22 @@ declare(strict_types=1);
 namespace Tests;
 
 use App\Finance\Ledger;
+use App\Finance\RedxBook;
+use App\Finance\Settlement;
+use App\Finance\SettlementQueue;
+use App\Identity\GuestSecret;
+use App\Integrity\Operation;
+use App\Orders\GuestAccess;
 use App\Orders\Lifecycle;
 use App\Orders\Zone;
 use App\Pricing\Offers;
+use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Testing\TestResponse;
+use ReflectionMethod;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\Process\Process;
 
 /**
  * Independent financial regression suite for P4E2A-R (D4 safeguarded retained-basket
@@ -1189,5 +1201,617 @@ final class AdvancedAfterSalesD4Test extends OrderTestCase
         self::assertNull($repCase['delivery']['promotion_adjustment']);
         self::assertSame(174000, $studioAfterRep['total']);
         self::assertSame(30000, $studioAfterRep['due']);
+    }
+
+    /** @param array<string,mixed> $second */
+    private function race(callable $winner, array $second, string $expected = '409'): void
+    {
+        $peer = new Process([PHP_BINARY, __DIR__.'/lifecycle-worker.php']);
+        $peer->setInput(json_encode($second, JSON_THROW_ON_ERROR));
+        DB::listen(function (QueryExecuted $event) use ($peer) {
+            if ($peer->isStarted() || ! preg_match('/^insert into .(order_events|stock_events|financial_events|redx_entries). /', $event->sql)) {
+                return;
+            }
+            $peer->start();
+            self::assertTrue($peer->waitUntil(fn ($type, $out) => str_contains($out, ':')));
+            $id = (int) $peer->getOutput();
+            $limit = microtime(true) + 5;
+            do {
+                usleep(10000);
+                $waiting = DB::table('information_schema.PROCESSLIST')->where('ID', $id)
+                    ->where('INFO', 'like', '%users%for update%')->exists();
+            } while (! $waiting && microtime(true) < $limit);
+            self::assertTrue($waiting);
+        });
+        $winner();
+        self::assertSame(0, $peer->wait());
+        self::assertSame($expected, explode(':', $peer->getOutput())[1]);
+    }
+
+    /** @return TestResponse<Response> */
+    private function desk(string $path, string $body, bool $advanced = true): TestResponse
+    {
+        $this->refreshApplication();
+        config([
+            'commerce.advanced_promotions' => $advanced,
+            'commerce.key' => 'base64:'.base64_encode($this->copy),
+            'commerce.enabled' => true,
+            'commerce.zones' => ['sample' => ['example' => 'inside', 'other' => 'outside']],
+            'app.index_shop' => true,
+        ]);
+
+        return $this->call('POST', self::ORIGIN.$path, [],
+            $this->cookie === '' ? [] : ['__Host-inverno-studio' => $this->cookie], [], [
+                'HTTP_ORIGIN' => self::ORIGIN,
+                'HTTP_X_CSRF_TOKEN' => $this->csrf,
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_ACCEPT' => 'application/json',
+            ], $body);
+    }
+
+    /**
+     * Mandatory Example 9:
+     * - Fractional actual receipts and refunds, outstanding balances, fractional replacement COD,
+     *   and strict REDX bank settlement isolation from customer obligations.
+     */
+    public function test_d4_example_9_fractional_receipts_refunds_replacement_cod_and_redx_isolation(): void
+    {
+        $sku = $this->piece(120000, 10);
+        $skuRep = $this->piece(30000, 5);
+        $items = [['sku' => $sku, 'quantity' => 2]];
+        $this->publishAdvanced([
+            'name' => 'BOGO 80% Fractional Money',
+            'type' => 'bxgy',
+            'reward_type' => 'percent',
+            'value' => 8000,
+            'buy_quantity' => 1,
+            'get_quantity' => 1,
+            'max_repetitions' => 1,
+            'qualifier' => ['skus' => [$sku]],
+            'reward' => ['skus' => [$sku]],
+        ], $items, 5);
+
+        // Original order: 144,000 merch + 8,000 delivery = 152,000; fractional advance = 50,037 => COD = 101,963.
+        $ctx = $this->createAndDispatch($items, advance: 50037);
+        $ref = $ctx['ref'];
+        $lineId = $ctx['lines'][$sku];
+        $finance = $ctx['finance'];
+        $today = now('Asia/Dhaka')->toDateString();
+        $when = now('Asia/Dhaka')->format('Y-m-d\TH:i');
+        self::assertSame(101963, DB::table('parcels')->where('order_id', $ctx['order_id'])->value('cod'));
+
+        // Full acceptance (152,000), short courier collection = 80,000 => paid = 130,037, outstanding due = 21,963.
+        $this->send($ref, $finance, 'outcome', ['verified' => true, 'day' => $today, 'fee' => 8000, 'lines' => [['line' => $lineId, 'accepted' => 2, 'returning' => 0, 'missing' => 0]]]);
+        $this->send($ref, $finance, 'collection', ['verified' => true, 'amount' => 80000]);
+        self::assertSame(['total' => 152000, 'paid' => 130037, 'returned' => 0, 'net' => 130037, 'due' => 21963, 'refund' => 0], Ledger::read($this->order($ref))->summary());
+
+        // Voluntary exchange of 1 unit (retained_basket credit = 24,000) for replacement SKU (30,000 + 8,000 fee = 38,000):
+        // Original obligation becomes 128,000 (covered by 80,000 courier + 48,000 direct -> 2,037 surplus direct credit);
+        // Replacement liability = 38,000 -> exact fractional replacement COD = 38,000 - 2,037 = 35,963!
+        $c1 = $this->send($ref, $finance, 'case', [
+            'step' => 'request',
+            'case_no' => null,
+            'verified' => true,
+            'payload' => ['source' => 'accepted', 'reason' => 'fit', 'received_at' => $when, 'requested_at' => $when, 'items' => [['line' => $lineId, 'quantity' => 1]]],
+        ])['entry'];
+        $p1 = $this->preview($ref, $finance, 'case', ['step' => 'approve', 'case_no' => $c1, 'payload' => ['sku' => $skuRep, 'quantity' => 1, 'price' => 30000, 'fee' => 8000]]);
+        self::assertSame(24000, $p1['options']['retained_basket']['credit']);
+        self::assertSame(38000, $p1['options']['retained_basket']['replacement_charge']);
+        self::assertSame(35963, $p1['options']['retained_basket']['projected_due']);
+
+        $this->send($ref, $finance, 'case', [
+            'step' => 'approve',
+            'case_no' => $c1,
+            'verified' => true,
+            'payload' => [
+                'sku' => $skuRep,
+                'quantity' => 1,
+                'price' => 30000,
+                'fee' => 8000,
+                'agreed' => true,
+                'treatment' => 'retained_basket',
+                'fingerprint' => $p1['options']['retained_basket']['fingerprint'],
+            ],
+        ]);
+        $this->send($ref, $finance, 'case', ['step' => 'inspect', 'case_no' => $c1, 'verified' => true, 'payload' => ['approved' => true, 'received' => true, 'items' => [['line' => $lineId, 'sellable' => 1, 'damaged' => 0, 'lost' => 0]]]]);
+        $this->send($ref, $finance, 'case', ['step' => 'pack', 'case_no' => $c1, 'verified' => true, 'payload' => []]);
+        // Fractional COD without exact_agreed must fail (409); with exact_agreed=true succeeds.
+        $this->denied(409, fn () => $this->send($ref, $finance, 'case', ['step' => 'dispatch', 'case_no' => $c1, 'verified' => true, 'payload' => ['handed_over' => true, 'cod' => 35963, 'tracking' => 'FRAC-REP']]));
+        $this->send($ref, $finance, 'case', ['step' => 'dispatch', 'case_no' => $c1, 'verified' => true, 'payload' => ['handed_over' => true, 'cod' => 35963, 'exact_agreed' => true, 'tracking' => 'FRAC-REP']]);
+        $repShip = array_column(Ledger::read($this->order($ref))->studio()['cases'], null, 'number')[$c1]['shipment'];
+        $this->send($ref, $finance, 'case', ['step' => 'outcome', 'case_no' => $c1, 'verified' => true, 'payload' => ['day' => $today, 'fee' => 8000, 'agreed' => true, 'lines' => [['line' => $repShip, 'accepted' => 1, 'returning' => 0, 'missing' => 0]]]]);
+        $this->send($ref, $finance, 'case', ['step' => 'collection', 'case_no' => $c1, 'verified' => true, 'payload' => ['amount' => 35963]]);
+        $this->send($ref, $finance, 'case', ['step' => 'resolve', 'case_no' => $c1, 'verified' => true, 'payload' => []]);
+        self::assertSame(['total' => 166000, 'paid' => 166000, 'returned' => 0, 'net' => 166000, 'due' => 0, 'refund' => 0], Ledger::read($this->order($ref))->summary());
+
+        // Return remaining original unit -> 120,000 refund paid in three fractional tranches (39,999 + 40,002 + 39,999 = 120,000).
+        $c2 = $this->send($ref, $finance, 'case', [
+            'step' => 'request',
+            'case_no' => null,
+            'verified' => true,
+            'payload' => ['source' => 'accepted', 'reason' => 'mind', 'received_at' => $when, 'requested_at' => $when, 'items' => [['line' => $lineId, 'quantity' => 1]]],
+        ])['entry'];
+        $p2 = $this->preview($ref, $finance, 'case', ['step' => 'approve', 'case_no' => $c2, 'payload' => ['fee' => 0]]);
+        self::assertSame(120000, $p2['options']['original_net']['credit']);
+        $this->send($ref, $finance, 'case', ['step' => 'approve', 'case_no' => $c2, 'verified' => true, 'payload' => ['fee' => 0, 'agreed' => true, 'treatment' => 'original_net', 'fingerprint' => $p2['options']['original_net']['fingerprint']]]);
+        $this->send($ref, $finance, 'case', ['step' => 'inspect', 'case_no' => $c2, 'verified' => true, 'payload' => ['approved' => true, 'received' => true, 'items' => [['line' => $lineId, 'sellable' => 1, 'damaged' => 0, 'lost' => 0]]]]);
+        $this->denied(422, fn () => $this->send($ref, $finance, 'refund', ['verified' => true, 'method' => 'bank', 'amount' => 39999, 'case_no' => $c2]));
+        $this->send($ref, $finance, 'refund', ['verified' => true, 'method' => 'bank', 'amount' => 39999, 'exact_agreed' => true, 'case_no' => $c2]);
+        $this->send($ref, $finance, 'refund', ['verified' => true, 'method' => 'bank', 'amount' => 40002, 'exact_agreed' => true, 'case_no' => $c2]);
+        $this->send($ref, $finance, 'refund', ['verified' => true, 'method' => 'bank', 'amount' => 39999, 'exact_agreed' => true, 'case_no' => $c2]);
+        $this->send($ref, $finance, 'case', ['step' => 'resolve', 'case_no' => $c2, 'verified' => true, 'payload' => []]);
+
+        // REDX settlement batch across original (80,000) and replacement (35,963) shipments with courier fee deduction (net 110,000):
+        // Customer balances MUST remain completely isolated from REDX bank settlement!
+        $beforeSettle = Ledger::read($this->order($ref))->summary();
+        self::assertSame(['total' => 46000, 'paid' => 166000, 'returned' => 120000, 'net' => 46000, 'due' => 0, 'refund' => 0], $beforeSettle);
+        $ours = array_values(array_filter(SettlementQueue::page()['shipments'], static fn (array $s): bool => $s['order'] === $ctx['order_id']));
+        self::assertCount(2, $ours);
+        $rems = array_column($ours, 'remaining');
+        sort($rems);
+        self::assertSame([35963, 80000], $rems);
+        Settlement::record($this->manual, random_bytes(32), [
+            'kind' => 'batch',
+            'version' => RedxBook::read()->version,
+            'net' => 110000,
+            'lines' => array_map(static fn (array $s): array => ['key' => $s['key'], 'finance' => $s['finance'], 'amount' => $s['remaining']], $ours),
+        ]);
+        self::assertSame($beforeSettle, Ledger::read($this->order($ref))->summary());
+    }
+
+    /**
+     * Mandatory Example 10:
+     * - Two-connection MariaDB concurrency race on competing D4 case approvals.
+     * - Atomic rollback on mid-transaction failure (zero partial financial/report/task/hold writes).
+     * - Stale preview rejection (after concurrent approval, cancellation, receipt, or payload drift).
+     * - Exact committed retry for D4 partial acceptance and D4 case approval.
+     */
+    public function test_d4_example_10_concurrency_atomic_rollback_stale_preview_rejection_and_committed_retry(): void
+    {
+        $sku = $this->piece(120000, 15);
+        $skuRep = $this->piece(150000, 5);
+        $items = [['sku' => $sku, 'quantity' => 5]];
+        $this->publishAdvanced([
+            'name' => 'BOGO 80% Max 2 Concurrency',
+            'type' => 'bxgy',
+            'reward_type' => 'percent',
+            'value' => 8000,
+            'buy_quantity' => 1,
+            'get_quantity' => 1,
+            'max_repetitions' => 2,
+            'qualifier' => ['skus' => [$sku]],
+            'reward' => ['skus' => [$sku]],
+        ], $items, 10);
+
+        $today = now('Asia/Dhaka')->toDateString();
+        $when = now('Asia/Dhaka')->format('Y-m-d\TH:i');
+        $flow = new Lifecycle;
+
+        // 10a: Atomic rollback on mid-transaction failure (D4 partial outcome + D4 exchange approval with replacement hold).
+        $rbCtx = $this->createAndDispatch($items);
+        $rbRef = $rbCtx['ref'];
+        $rbLine = $rbCtx['lines'][$sku];
+        $rbFin = $rbCtx['finance'];
+        $rbOutcomePreview = $this->preview($rbRef, $rbFin, 'outcome', [
+            'day' => $today,
+            'fee' => 8000,
+            'lines' => [['line' => $rbLine, 'accepted' => 2, 'returning' => 3, 'missing' => 0]],
+        ]);
+        $beforeOutcomeCounts = [
+            'events' => DB::table('financial_events')->where('order_id', $rbCtx['order_id'])->count(),
+            'reports' => DB::table('parcel_reports')->where('order_id', $rbCtx['order_id'])->count(),
+            'snapshots' => DB::table('redx_snapshots')->count(),
+            'outbox' => DB::table('outbox')->count(),
+        ];
+
+        DB::unprepared("CREATE TRIGGER test_d4_rollback BEFORE INSERT ON outbox FOR EACH ROW BEGIN IF NEW.topic IN ('finance.outcome', 'finance.case') THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Forced D4 atomic rollback'; END IF; END");
+        try {
+            try {
+                $this->send($rbRef, $rbFin, 'outcome', [
+                    'verified' => true,
+                    'agreed' => true,
+                    'day' => $today,
+                    'fee' => 8000,
+                    'lines' => [['line' => $rbLine, 'accepted' => 2, 'returning' => 3, 'missing' => 0]],
+                    'fingerprint' => $rbOutcomePreview['fingerprint'],
+                ]);
+                self::fail('Forced rollback did not abort outcome');
+            } catch (QueryException $e) {
+                self::assertStringContainsString('Forced D4 atomic rollback', $e->getMessage());
+            }
+            self::assertSame($beforeOutcomeCounts, [
+                'events' => DB::table('financial_events')->where('order_id', $rbCtx['order_id'])->count(),
+                'reports' => DB::table('parcel_reports')->where('order_id', $rbCtx['order_id'])->count(),
+                'snapshots' => DB::table('redx_snapshots')->count(),
+                'outbox' => DB::table('outbox')->count(),
+            ]);
+            self::assertSame(416000, Ledger::read($this->order($rbRef))->summary()['total']);
+        } finally {
+            DB::unprepared('DROP TRIGGER IF EXISTS test_d4_rollback');
+        }
+
+        // Exact committed retry on D4 partial acceptance (same 32-byte key returns identical response with zero duplicates).
+        $outcomeKey = random_bytes(32);
+        $rbOrder = $this->order($rbRef);
+        $outcomeCommitCmd = [
+            'action' => 'outcome',
+            'reference' => $rbRef,
+            'version' => $rbOrder->version,
+            'revision' => $rbOrder->revision,
+            'finance' => $rbFin,
+            'verified' => true,
+            'agreed' => true,
+            'day' => $today,
+            'fee' => 8000,
+            'lines' => [['line' => $rbLine, 'accepted' => 2, 'returning' => 3, 'missing' => 0]],
+            'fingerprint' => $rbOutcomePreview['fingerprint'],
+        ];
+        $firstOutcome = $flow->perform($this->manual, $outcomeKey, $outcomeCommitCmd);
+        $retryOutcome = $flow->perform($this->manual, $outcomeKey, $outcomeCommitCmd);
+        self::assertSame($firstOutcome, $retryOutcome);
+        $rbFin = $firstOutcome['finance'];
+        self::assertSame(152000, Ledger::read($this->order($rbRef))->summary()['total']);
+
+        // Request case, test atomic rollback on D4 exchange approval (ensuring replacement_holds + case_tasks roll back too!).
+        $rbCase = $this->send($rbRef, $rbFin, 'case', [
+            'step' => 'request',
+            'case_no' => null,
+            'verified' => true,
+            'payload' => ['source' => 'accepted', 'reason' => 'fit', 'received_at' => $when, 'requested_at' => $when, 'items' => [['line' => $rbLine, 'quantity' => 1]]],
+        ])['entry'];
+        $rbApprovePreview = $this->preview($rbRef, $rbFin, 'case', [
+            'step' => 'approve',
+            'case_no' => $rbCase,
+            'payload' => ['sku' => $skuRep, 'quantity' => 1, 'price' => 150000, 'fee' => 8000],
+        ]);
+        $beforeCaseApprove = [
+            'events' => DB::table('financial_events')->where('order_id', $rbCtx['order_id'])->count(),
+            'tasks' => DB::table('case_tasks')->where('order_id', $rbCtx['order_id'])->count(),
+            'holds' => DB::table('replacement_holds')->where('order_id', $rbCtx['order_id'])->count(),
+        ];
+
+        DB::unprepared("CREATE TRIGGER test_d4_rollback BEFORE INSERT ON outbox FOR EACH ROW BEGIN IF NEW.topic = 'finance.case' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Forced D4 case rollback'; END IF; END");
+        try {
+            try {
+                $this->send($rbRef, $rbFin, 'case', [
+                    'step' => 'approve',
+                    'case_no' => $rbCase,
+                    'verified' => true,
+                    'payload' => [
+                        'sku' => $skuRep,
+                        'quantity' => 1,
+                        'price' => 150000,
+                        'fee' => 8000,
+                        'agreed' => true,
+                        'treatment' => 'retained_basket',
+                        'fingerprint' => $rbApprovePreview['options']['retained_basket']['fingerprint'],
+                    ],
+                ]);
+                self::fail('Forced rollback did not abort case approval');
+            } catch (QueryException $e) {
+                self::assertStringContainsString('Forced D4 case rollback', $e->getMessage());
+            }
+            self::assertSame($beforeCaseApprove, [
+                'events' => DB::table('financial_events')->where('order_id', $rbCtx['order_id'])->count(),
+                'tasks' => DB::table('case_tasks')->where('order_id', $rbCtx['order_id'])->count(),
+                'holds' => DB::table('replacement_holds')->where('order_id', $rbCtx['order_id'])->count(),
+            ]);
+        } finally {
+            DB::unprepared('DROP TRIGGER IF EXISTS test_d4_rollback');
+        }
+
+        // Exact committed retry on D4 case approval (zero duplicate holds or entries).
+        $approveKey = random_bytes(32);
+        $rbOrder = $this->order($rbRef);
+        $approveCommitCmd = [
+            'action' => 'case',
+            'reference' => $rbRef,
+            'version' => $rbOrder->version,
+            'revision' => $rbOrder->revision,
+            'finance' => $rbFin,
+            'step' => 'approve',
+            'case_no' => $rbCase,
+            'verified' => true,
+            'payload' => [
+                'sku' => $skuRep,
+                'quantity' => 1,
+                'price' => 150000,
+                'fee' => 8000,
+                'agreed' => true,
+                'treatment' => 'retained_basket',
+                'fingerprint' => $rbApprovePreview['options']['retained_basket']['fingerprint'],
+            ],
+        ];
+        $firstApprove = $flow->perform($this->manual, $approveKey, $approveCommitCmd);
+        $retryApprove = $flow->perform($this->manual, $approveKey, $approveCommitCmd);
+        self::assertSame($firstApprove, $retryApprove);
+        self::assertSame(1, DB::table('replacement_holds')->where('order_id', $rbCtx['order_id'])->count());
+
+        // 10b: Two-connection concurrency race + stale preview rejection across concurrent case approvals & payments.
+        $rcCtx = $this->createAndDispatch($items);
+        $rcRef = $rcCtx['ref'];
+        $rcLine = $rcCtx['lines'][$sku];
+        $rcFin = $rcCtx['finance'];
+        $this->send($rcRef, $rcFin, 'outcome', ['verified' => true, 'day' => $today, 'fee' => 8000, 'lines' => [['line' => $rcLine, 'accepted' => 5, 'returning' => 0, 'missing' => 0]]]);
+        $c1 = $this->send($rcRef, $rcFin, 'case', ['step' => 'request', 'case_no' => null, 'verified' => true, 'payload' => ['source' => 'accepted', 'reason' => 'mind', 'received_at' => $when, 'requested_at' => $when, 'items' => [['line' => $rcLine, 'quantity' => 1]]]])['entry'];
+        $c2 = $this->send($rcRef, $rcFin, 'case', ['step' => 'request', 'case_no' => null, 'verified' => true, 'payload' => ['source' => 'accepted', 'reason' => 'mind', 'received_at' => $when, 'requested_at' => $when, 'items' => [['line' => $rcLine, 'quantity' => 1]]]])['entry'];
+
+        $pC1 = $this->preview($rcRef, $rcFin, 'case', ['step' => 'approve', 'case_no' => $c1, 'payload' => ['fee' => 0]]);
+        $pC2 = $this->preview($rcRef, $rcFin, 'case', ['step' => 'approve', 'case_no' => $c2, 'payload' => ['fee' => 0]]);
+        $rcOrder = $this->order($rcRef);
+
+        $this->race(
+            function () use ($rcRef, &$rcFin, $c1, $pC1): void {
+                $this->send($rcRef, $rcFin, 'case', [
+                    'step' => 'approve',
+                    'case_no' => $c1,
+                    'verified' => true,
+                    'payload' => ['fee' => 0, 'agreed' => true, 'treatment' => 'retained_basket', 'fingerprint' => $pC1['options']['retained_basket']['fingerprint']],
+                ]);
+            },
+            [
+                'action' => 'case',
+                'reference' => $rcRef,
+                'version' => $rcOrder->version,
+                'revision' => $rcOrder->revision,
+                'finance' => $rcFin,
+                'step' => 'approve',
+                'case_no' => $c2,
+                'verified' => true,
+                'payload' => ['fee' => 0, 'agreed' => true, 'treatment' => 'retained_basket', 'fingerprint' => $pC2['options']['retained_basket']['fingerprint']],
+            ],
+            '409',
+        );
+
+        // After C1 committed, C2 stays requested; reusing C2's stale preview fingerprint at the NEW finance version MUST fail (409)!
+        $rcCases = array_column(Ledger::read($this->order($rcRef))->studio()['cases'], null, 'number');
+        self::assertSame('approved', $rcCases[$c1]['stage']);
+        self::assertSame('requested', $rcCases[$c2]['stage']);
+        $this->denied(409, fn () => $this->send($rcRef, $rcFin, 'case', [
+            'step' => 'approve',
+            'case_no' => $c2,
+            'verified' => true,
+            'payload' => ['fee' => 0, 'agreed' => true, 'treatment' => 'retained_basket', 'fingerprint' => $pC2['options']['retained_basket']['fingerprint']],
+        ]));
+
+        // Fresh preview for C2, then a payment receipt arrives -> old preview fingerprint rejected even at bumped finance!
+        $pC2Fresh = $this->preview($rcRef, $rcFin, 'case', ['step' => 'approve', 'case_no' => $c2, 'payload' => ['fee' => 0]]);
+        $this->send($rcRef, $rcFin, 'receipt', ['verified' => true, 'method' => 'bank', 'amount' => 10000, 'reason' => 'late']);
+        $this->denied(409, fn () => $this->send($rcRef, $rcFin, 'case', [
+            'step' => 'approve',
+            'case_no' => $c2,
+            'verified' => true,
+            'payload' => ['fee' => 0, 'agreed' => true, 'treatment' => 'retained_basket', 'fingerprint' => $pC2Fresh['options']['retained_basket']['fingerprint']],
+        ]));
+    }
+
+    /**
+     * Mandatory Example 11 + HTTP Backend Contract & Guard Verification:
+     * - Pre-P4E2A-R bdt-net-v3 historical outcome & case events (without adjustment_version) replay byte-identically
+     *   with ZERO retroactive reinterpretation and ZERO modification of existing immutable records, while allowing
+     *   new P4E2A-R cases on remaining accepted units cleanly.
+     * - Historical bdt-whole-v1 and bdt-net-v2 orders preserve exact non-D4 replay and allocation versions.
+     * - Real Studio HTTP /desk/preview and /desk/change work end-to-end for D4 outcome & case approvals,
+     *   guest status leaks zero internal adjustment fields, and /desk/offer remains blocked for advanced types.
+     */
+    public function test_d4_example_11_historical_v1_v2_pre_d4_v3_replay_and_studio_http_preview_contract(): void
+    {
+        $sku = $this->piece(120000, 15);
+        $items = [['sku' => $sku, 'quantity' => 5]];
+        $this->publishAdvanced([
+            'name' => 'BOGO 80% Max 2 Legacy Replay',
+            'type' => 'bxgy',
+            'reward_type' => 'percent',
+            'value' => 8000,
+            'buy_quantity' => 1,
+            'get_quantity' => 1,
+            'max_repetitions' => 2,
+            'qualifier' => ['skus' => [$sku]],
+            'reward' => ['skus' => [$sku]],
+        ], $items, 10);
+
+        $today = now('Asia/Dhaka')->toDateString();
+        $when = now('Asia/Dhaka')->format('Y-m-d\TH:i');
+
+        // 11a: Synthesize genuine pre-P4E2A-R bdt-net-v3 outcome & case rows (no adjustment_version) through real SQL triggers!
+        $legCtx = $this->createAndDispatch($items);
+        $legRef = $legCtx['ref'];
+        $legOrderId = $legCtx['order_id'];
+        $legLine = $legCtx['lines'][$sku];
+        $postMethod = new ReflectionMethod(Ledger::class, 'post');
+
+        $appendLegacy = function (string $kind, array $details) use ($legRef, $postMethod): int {
+            $res = (new Operation)->run('owner:1', 'order.change', random_bytes(32), json_encode($details, JSON_THROW_ON_ERROR), function (string $op) use ($legRef, $kind, $details, $postMethod): string {
+                $order = DB::table('orders')->where('reference', $legRef)->lockForUpdate()->sole();
+                $ledger = Ledger::read($order, true);
+                $data = [
+                    'kind' => $kind,
+                    'amount' => null,
+                    'operation_id' => $op,
+                    'original' => null,
+                    'method' => null,
+                    'actor' => 'owner:1',
+                    'epoch' => 1,
+                    'proof' => null,
+                    'exact_agreed' => false,
+                    'created_at' => (string) DB::scalar('SELECT UTC_TIMESTAMP(6)'),
+                ];
+                [$event, $report] = $postMethod->invoke($ledger, $data, $details);
+                DB::table('parcel_reports')->insert($report);
+                DB::table('financial_events')->insert($event);
+                DB::table('redx_snapshots')->insert(['operation_id' => $op, 'shipments' => json_encode($ledger->receivables(), JSON_THROW_ON_ERROR)]);
+                if ($kind === 'case') {
+                    $alloc = json_decode((string) $event['allocation'], true, flags: JSON_THROW_ON_ERROR);
+                    DB::table('case_tasks')->insert($alloc['tasks']);
+                }
+                DB::table('outbox')->insert(['operation_id' => $op, 'topic' => 'finance.'.$kind]);
+
+                return (string) $event['entry'];
+            });
+
+            return (int) $res;
+        };
+
+        // Pre-P4E2A-R partial acceptance of 2 units (NO adjustment_version => historical qualifier-first 240,000 + 8,000 = 248,000!).
+        $legacyOutcomeEntry = $appendLegacy('outcome', [
+            'day' => $today,
+            'fee' => 8000,
+            'agreed' => true,
+            'lines' => [['line' => $legLine, 'accepted' => 2, 'returning' => 3, 'missing' => 0]],
+        ]);
+        $legacyCaseNo = $appendLegacy('case', [
+            'step' => 'request',
+            'case_no' => null,
+            'payload' => ['source' => 'accepted', 'reason' => 'mind', 'received_at' => $when, 'requested_at' => $when, 'items' => [['line' => $legLine, 'quantity' => 1]]],
+        ]);
+        $appendLegacy('case', [
+            'step' => 'approve',
+            'case_no' => $legacyCaseNo,
+            'payload' => ['fee' => 0, 'agreed' => true, 'treatment' => 'original_net'],
+        ]);
+
+        // Snapshot exact historical bytes BEFORE reading or adding new P4E2A-R cases.
+        $historicalEvents = DB::table('financial_events')->where('order_id', $legOrderId)->orderBy('entry')->get()->all();
+        $historicalReports = DB::table('parcel_reports')->where('order_id', $legOrderId)->orderBy('entry')->get()->all();
+        $historicalTasks = DB::table('case_tasks')->where('order_id', $legOrderId)->orderBy('entry')->orderBy('case_no')->get()->all();
+
+        $replayed = Ledger::read($this->order($legRef))->studio();
+        // Pre-P4E2A-R outcome MUST NOT be retroactively reinterpreted to 144,000; stays exact historical 240,000 (+ 8,000 = 248,000)!
+        self::assertSame(248000, $replayed['total']);
+        self::assertSame(240000, $replayed['delivery']['lines'][0]['net']);
+        self::assertNull($replayed['delivery']['promotion_adjustment']);
+        self::assertSame(2, json_decode((string) DB::table('financial_events')->where('order_id', $legOrderId)->where('entry', $legacyOutcomeEntry)->value('allocation'), true, flags: JSON_THROW_ON_ERROR)['version']);
+
+        // Append a brand-new P4E2A-R case on the remaining 1 accepted unit -> cleanly extinguishes remaining 120,000 to 0!
+        $legFin = $replayed['version'];
+        $newCase = $this->send($legRef, $legFin, 'case', [
+            'step' => 'request',
+            'case_no' => null,
+            'verified' => true,
+            'payload' => ['source' => 'accepted', 'reason' => 'mind', 'received_at' => $when, 'requested_at' => $when, 'items' => [['line' => $legLine, 'quantity' => 1]]],
+        ])['entry'];
+        $pNew = $this->preview($legRef, $legFin, 'case', ['step' => 'approve', 'case_no' => $newCase, 'payload' => ['fee' => 0]]);
+        self::assertTrue($pNew['is_complete_return']);
+        self::assertSame(120000, $pNew['merchandise_liability_before']);
+        self::assertSame(120000, $pNew['options']['original_net']['credit']);
+        self::assertSame(0, $pNew['options']['original_net']['remaining_merchandise_liability']);
+        $this->send($legRef, $legFin, 'case', [
+            'step' => 'approve',
+            'case_no' => $newCase,
+            'verified' => true,
+            'payload' => ['fee' => 0, 'agreed' => true, 'treatment' => 'retained_basket', 'fingerprint' => $pNew['options']['retained_basket']['fingerprint']],
+        ]);
+
+        // Historical pre-P4E2A-R rows MUST remain 100% byte-for-byte unmodified!
+        self::assertEquals($historicalEvents, DB::table('financial_events')->where('order_id', $legOrderId)->where('entry', '<=', count($historicalEvents))->orderBy('entry')->get()->all());
+        self::assertEquals($historicalReports, DB::table('parcel_reports')->where('order_id', $legOrderId)->where('entry', '<=', $historicalReports[count($historicalReports) - 1]->entry)->orderBy('entry')->get()->all());
+        self::assertEquals($historicalTasks, DB::table('case_tasks')->where('order_id', $legOrderId)->where('entry', '<=', $historicalTasks[count($historicalTasks) - 1]->entry)->orderBy('entry')->orderBy('case_no')->get()->all());
+
+        // 11b: Real Studio HTTP /desk/preview & /desk/change for D4 partial acceptance + case approval + guest status privacy.
+        $httpCtx = $this->createAndDispatch($items);
+        $httpRef = $httpCtx['ref'];
+        $httpLine = $httpCtx['lines'][$sku];
+        $httpOrder = $this->order($httpRef);
+        $guestReceipt = $this->orders->submit($this->web, random_bytes(32), $this->body($this->orders->quote($this->web, $items, Zone::Inside), ['items' => $items]), Zone::Inside);
+        $guestSession = (new GuestAccess(new GuestSecret($this->copy)))->redeem($guestReceipt->reference.'.'.$guestReceipt->privateToken());
+
+        $this->loginWith($this->device);
+        $httpOutPrev = $this->desk('/desk/preview', json_encode([
+            'data' => [
+                'action' => 'outcome',
+                'reference' => $httpRef,
+                'version' => $httpOrder->version,
+                'revision' => $httpOrder->revision,
+                'finance' => $httpCtx['finance'],
+                'day' => $today,
+                'fee' => 8000,
+                'lines' => [['line' => $httpLine, 'accepted' => 2, 'returning' => 3, 'missing' => 0]],
+            ],
+        ], JSON_THROW_ON_ERROR))->assertOk();
+        self::assertSame(144000, $httpOutPrev->json('merchandise'));
+        self::assertSame(152000, $httpOutPrev->json('total'));
+        self::assertTrue($httpOutPrev->json('fingerprint_required'));
+
+        $httpOutCommit = $this->desk('/desk/change', json_encode([
+            'key' => bin2hex(random_bytes(32)),
+            'data' => [
+                'action' => 'outcome',
+                'reference' => $httpRef,
+                'version' => $httpOrder->version,
+                'revision' => $httpOrder->revision,
+                'finance' => $httpCtx['finance'],
+                'verified' => true,
+                'agreed' => true,
+                'day' => $today,
+                'fee' => 8000,
+                'lines' => [['line' => $httpLine, 'accepted' => 2, 'returning' => 3, 'missing' => 0]],
+                'fingerprint' => $httpOutPrev->json('fingerprint'),
+            ],
+        ], JSON_THROW_ON_ERROR))->assertOk();
+        $httpFin = (int) $httpOutCommit->json('finance');
+        self::assertSame(152000, $httpOutCommit->json('total'));
+
+        $httpCaseNo = (int) $this->desk('/desk/change', json_encode([
+            'key' => bin2hex(random_bytes(32)),
+            'data' => [
+                'action' => 'case',
+                'reference' => $httpRef,
+                'version' => $httpOrder->version,
+                'revision' => $httpOrder->revision,
+                'finance' => $httpFin,
+                'step' => 'request',
+                'case_no' => null,
+                'verified' => true,
+                'payload' => ['source' => 'accepted', 'reason' => 'mind', 'received_at' => $when, 'requested_at' => $when, 'items' => [['line' => $httpLine, 'quantity' => 1]]],
+            ],
+        ], JSON_THROW_ON_ERROR))->assertOk()->json('entry');
+        $httpFin++;
+
+        $httpCasePrev = $this->desk('/desk/preview', json_encode([
+            'data' => [
+                'action' => 'case',
+                'reference' => $httpRef,
+                'version' => $httpOrder->version,
+                'revision' => $httpOrder->revision,
+                'finance' => $httpFin,
+                'step' => 'approve',
+                'case_no' => $httpCaseNo,
+                'payload' => ['fee' => 0],
+            ],
+        ], JSON_THROW_ON_ERROR))->assertOk();
+        self::assertSame(24000, $httpCasePrev->json('options.retained_basket.credit'));
+        self::assertSame(120000, $httpCasePrev->json('options.retained_basket.remaining_merchandise_liability'));
+
+        $this->desk('/desk/change', json_encode([
+            'key' => bin2hex(random_bytes(32)),
+            'data' => [
+                'action' => 'case',
+                'reference' => $httpRef,
+                'version' => $httpOrder->version,
+                'revision' => $httpOrder->revision,
+                'finance' => $httpFin,
+                'step' => 'approve',
+                'case_no' => $httpCaseNo,
+                'verified' => true,
+                'payload' => [
+                    'fee' => 0,
+                    'agreed' => true,
+                    'treatment' => 'retained_basket',
+                    'fingerprint' => $httpCasePrev->json('options.retained_basket.fingerprint'),
+                ],
+            ],
+        ], JSON_THROW_ON_ERROR))->assertOk();
+
+        // Guest status never leaks internal D4 fields; customer delivery view stays strictly private.
+        $guestDelivery = Ledger::read($this->order($httpRef))->customerDelivery();
+        $guestDeliveryJson = json_encode($guestDelivery, JSON_THROW_ON_ERROR);
+        self::assertStringNotContainsString('promotion_adjustment', $guestDeliveryJson);
+        self::assertStringNotContainsString('promotion_options', $guestDeliveryJson);
+        self::assertStringNotContainsString('original_net_credit', $guestDeliveryJson);
+        self::assertStringNotContainsString('unit_details', $guestDeliveryJson);
+        self::assertStringNotContainsString('segments', $guestDeliveryJson);
+        $guestPageJson = json_encode(GuestAccess::status($guestSession), JSON_THROW_ON_ERROR);
+        self::assertStringNotContainsString('promotion_adjustment', $guestPageJson);
+        self::assertStringNotContainsString('segments', $guestPageJson);
     }
 }

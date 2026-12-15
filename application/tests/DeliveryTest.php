@@ -94,7 +94,15 @@ final class DeliveryTest extends OrderTestCase
 
     private function queued(): bool
     {
-        return (new StudioRead)->page(['screen' => 'deliveries'])['parcels']->contains('id', $this->order->id);
+        for ($page = 1; ; $page++) {
+            $view = (new StudioRead)->page(['screen' => 'deliveries', 'page' => $page]);
+            if ($view['parcels']->contains('id', $this->order->id)) {
+                return true;
+            }
+            if (! $view['more']) {
+                return false;
+            }
+        }
     }
 
     public function test_full_paid_unknown_zero_short_and_corrected_gross(): void

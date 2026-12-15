@@ -1,3 +1,46 @@
+/* Desktop and mobile rules live together under mutually exclusive media
+   queries so chunk ordering can never override either composition. */
+.company {
+  background: #e9e7de;
+}
+
+@media not all and (max-width: 720px) {
+  .company {
+    padding: clamp(32px, 5vw, 80px) var(--edge);
+  }
+  .company h2 {
+    font-size: clamp(56px, 7vw, 120px);
+    margin: 10px 0 24px;
+  }
+  .companyFrames {
+    display: grid;
+    grid-template-columns: 1.3fr 1fr 0.72fr;
+    gap: clamp(6px, 1.6vw, 22px);
+    align-items: end;
+  }
+  .companyFrames a {
+    min-width: 0;
+  }
+  .companyFrames img {
+    height: clamp(280px, 39vw, 590px);
+    object-position: 50% 29%;
+  }
+  .companyFrames a:first-child img {
+    object-position: 50% 12%;
+  }
+  .companyFrames a:nth-child(2) img {
+    height: clamp(255px, 32vw, 480px);
+  }
+  .companyFrames a:last-child img {
+    height: clamp(180px, 21vw, 320px);
+  }
+  .companyFrames span {
+    display: block;
+    padding: 13px 0 0;
+    font-size: 13px;
+  }
+}
+
 /* The three frames stay in the document flow. Their edges move inside the
    photographic windows, independently of the captions and article below. */
 @media (max-width: 720px) {

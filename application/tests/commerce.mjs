@@ -233,6 +233,29 @@ async function layout() {
   await fits(p)
   assert.equal(await p.locator('#film').getAttribute('src'), null)
   assert.equal(await p.locator('#company .companyFrames a').count(), 3)
+  const mobileCompany = await p.evaluate(() => {
+    const frames = document.querySelector('#company .companyFrames')
+    const anchors = [...document.querySelectorAll('#company .companyFrames a')]
+    return {
+      display: getComputedStyle(frames).display,
+      boxes: anchors.map((a) => {
+        const pic = a.querySelector('picture').getBoundingClientRect()
+        return {
+          w: Math.round(pic.width),
+          top: Math.round(pic.top + scrollY),
+          bottom: Math.round(pic.bottom + scrollY),
+          spanDisplay: getComputedStyle(a.querySelector('span')).display,
+        }
+      }),
+    }
+  })
+  assert.equal(mobileCompany.display, 'block')
+  for (const box of mobileCompany.boxes) {
+    assert.ok(box.w >= 390 * 0.82)
+    assert.equal(box.spanDisplay, 'flex')
+  }
+  assert.ok(mobileCompany.boxes[0].bottom <= mobileCompany.boxes[1].top + 1)
+  assert.ok(mobileCompany.boxes[1].bottom <= mobileCompany.boxes[2].top + 1)
   console.log({
     transferred,
     js,

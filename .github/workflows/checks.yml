@@ -25,9 +25,13 @@ jobs:
         env:
           BROWSER_CHANNEL: chrome
         run: |
-          docker compose run --rm -d --name inverno-p1-dev check sleep 180
+          docker compose run --rm -d --name inverno-p1-dev check sleep 360
           docker cp inverno-p1-dev:/app/node_modules/playwright-core application/node_modules/
           docker cp inverno-p1-dev:/usr/local/bin/node "$RUNNER_TEMP/node"
           "$RUNNER_TEMP/node" application/tests/browser.mjs
+      - name: Verify storefront regression guard in Chrome
+        env:
+          BROWSER_CHANNEL: chrome
+        run: "$RUNNER_TEMP/node" application/tests/storefrontGuard.mjs
       - if: always()
         run: docker compose down -v

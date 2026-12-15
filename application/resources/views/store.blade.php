@@ -29,7 +29,7 @@
 </head>
 <body id="top">
 <a class="skip" href="#main">Skip to content</a>
-<header class="header"><div class="navleft"><a class="navb" href="#explore" id="menu">Menu</a><a class="navb direct" href="/shop">Shop all</a>
+<header class="header"><div class="navleft"><a class="navb" href="#explore" id="menu" aria-controls="explore">Menu</a><a class="navb direct" href="/shop">Shop all</a>
 @if(!$preview)<a class="find" aria-label="Search" href="/shop#search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></a>@endif</div>
 <a href="/" class="brand">@isset($assets['logo'])<img src="/edition/{{ $assets['logo'] }}" alt="Inverno Apparels">@else INVERNO @endisset</a>
 @if($preview)<span class="navb right">Preview</span>@else

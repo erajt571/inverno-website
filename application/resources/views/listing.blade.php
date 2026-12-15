@@ -5,6 +5,7 @@
 <nav class="tabs">@foreach($collections as $slug=>$name)<a class="link" href="/collections/{{ $slug }}">{{ $name }}</a>@endforeach</nav>
 @endif
 <form action="{{ $home?'/shop':request()->getPathInfo() }}" class="browse">
+<button type="submit" class="defaultSubmit" tabindex="-1" aria-hidden="true"@if(in_array($filters['kind']??'',['set','single'],true)) name="kind" value="{{ $filters['kind'] }}"@endif></button>
 <div class="tabs" id="filters">
 @foreach([''=>'Shop all','set'=>'Sets','single'=>'Singles'] as $key=>$value)
 <button name="kind" value="{{ $key }}" aria-pressed="{{ ($filters['kind']??'')===$key?'true':'false' }}">{{ $value }}</button>

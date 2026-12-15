@@ -879,38 +879,6 @@ input,
 select {
   font-family: Arial, Symbols, Taka, sans-serif;
 }
-.company {
-  padding: clamp(32px, 5vw, 80px) var(--edge);
-  background: #e9e7de;
-}
-.company h2 {
-  font-size: clamp(56px, 7vw, 120px);
-  margin: 10px 0 24px;
-}
-.companyFrames {
-  display: grid;
-  grid-template-columns: 1.3fr 1fr 0.72fr;
-  gap: clamp(6px, 1.6vw, 22px);
-  align-items: end;
-}
-.companyFrames a {
-  min-width: 0;
-}
-.companyFrames img {
-  height: clamp(280px, 39vw, 590px);
-  object-position: 50% 29%;
-}
-.companyFrames a:nth-child(2) img {
-  height: clamp(255px, 32vw, 480px);
-}
-.companyFrames a:last-child img {
-  height: clamp(180px, 21vw, 320px);
-}
-.companyFrames span {
-  display: block;
-  padding: 13px 0 0;
-  font-size: 13px;
-}
 .material .second {
   object-fit: contain;
   background: #a49a89;
@@ -1564,9 +1532,6 @@ select {
   .pair .a img {
     transform-origin: 50% 55%;
   }
-}
-.companyFrames a:first-child img {
-  object-position: 50% 12%;
 }
 .street[data-piece='5'] figure img {
   object-position: 50% 16%;

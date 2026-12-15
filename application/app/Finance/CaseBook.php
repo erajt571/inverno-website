@@ -266,7 +266,7 @@ final class CaseBook
                 continue;
             }
             $parent = $this->cases[$parentNo];
-            if (! in_array($parent['stage'], ['shipped', 'resolved'], true) || ! is_array($parent['line'])) {
+            if (! in_array($parent['stage'], ['shipped', 'resolved', 'financial'], true) || ! is_array($parent['line'])) {
                 continue;
             }
             $status = $parcel->status();
@@ -1216,7 +1216,7 @@ final class CaseBook
             $parts = $parcel->collect($p, $entry, $amount, $funds, $now);
         } elseif (in_array($step, ['receive_back', 'inspect_back'], true) && $stage === 'shipped') {
             $this->disposition($c['back'], $p, $step === 'inspect_back', false);
-        } elseif ($step === 'resolve' && in_array($stage, ['review', 'shipped'], true)) {
+        } elseif ($step === 'resolve' && in_array($stage, ['review', 'shipped', 'financial'], true)) {
             $parcel = $this->shipments[$number] ?? null;
             abort_unless($this->ancestorCollectionsVerified($number) && ! $c['due'] && ! ($this->refunds[$number]['amount'] ?? 0)
                 && (! $parcel || ($parcel->outcome && $parcel->gross !== null && self::complete($c['back']))), 409, 'Outstanding case work');
@@ -1328,7 +1328,7 @@ final class CaseBook
     // Own courier receipts first. Only the remainder can cover another parcel.
     // An in-flight COD cannot be charged twice when another case is opened.
     /** @return array<int,array<int,int>> */
-    public function allocate(Funds $funds, bool $review = false): array
+    public function allocate(Funds $funds, bool $review = false, bool $correction = false): array
     {
         $needs = $this->liabilities();
         $splits = [];
@@ -1366,6 +1366,9 @@ final class CaseBook
                 if ($review && $c['due']) {
                     $this->reopen($number);
                 }
+                if ($correction && $c['due']) {
+                    $this->financialFollowUp($number);
+                }
                 abort_if($c['stage'] === 'resolved' && $c['due'], 409, 'Outstanding case work');
                 unset($c);
             }
@@ -1385,6 +1388,32 @@ final class CaseBook
         return $splits;
     }
 
+    private function financialFollowUp(int $number): void
+    {
+        if ($this->cases[$number]['stage'] === 'resolved') {
+            abort_unless($this->ancestorCollectionsVerified($number), 409, 'Verify ancestor collections first');
+            $this->cases[$number]['stage'] = 'financial';
+        }
+    }
+
+    /** @return array<int,int> */
+    public function frozen(): array
+    {
+        $due = [];
+        foreach ($this->shipments as $number => $shipment) {
+            if ($shipment->gross === null && ! $shipment->outcome) {
+                $due[$number] = $this->cases[$number]['due'];
+            }
+        }
+
+        return $due;
+    }
+
+    public function refundDeadline(int $number): ?string
+    {
+        return $this->refundLimit($number) ? $this->refunds[$number]['deadline'] : null;
+    }
+
     public function refundLimit(int $number): int
     {
         return $this->refunds[$number]['amount'] ?? 0;
@@ -1398,7 +1427,7 @@ final class CaseBook
     }
 
     /** @param array<string,mixed> $details */
-    public function reconcile(int $due, int $entry, string $kind, array $details, ?int $original, string $now): void
+    public function reconcile(int $due, int $entry, string $kind, array $details, ?int $original, string $now, ?string $revived = null): void
     {
         $change = $due - array_sum(array_column($this->refunds, 'amount'));
         $no = $details['case_no'] ?? 0;
@@ -1411,14 +1440,24 @@ final class CaseBook
                 $no = $this->refundLinks[$original] ?? 0;
             }
             $deadline = $no ? CarbonImmutable::parse($now, 'UTC')->addHours(48)->format('Y-m-d H:i:s.u') : $now;
+            if ($no && $revived !== null) {
+                $this->financialFollowUp($no);
+            }
             if ($no && $this->cases[$no]['stage'] === 'resolved') {
                 abort(409, 'Outstanding case work');
             }
             if ($this->refundLimit($no) || ($kind === 'reverse' && isset($this->refunds[$no]))) {
                 $deadline = $this->refunds[$no]['deadline'];
             }
+            if ($revived !== null) {
+                abort_if($this->refundLimit($no) && $deadline !== $revived, 409, 'Separate refund deadlines need review');
+                $deadline = $revived;
+            }
             $this->refunds[$no] = ['amount' => $this->refundLimit($no) + $change, 'deadline' => $deadline];
         } elseif ($change < 0) {
+            if (($details['correction_version'] ?? null) === 6) {
+                abort_if(count(array_filter(array_column($this->refunds, 'amount'))) > 1, 409, 'Check which refund uses this receipt');
+            }
             // Repricing or a verified receipt correction may extinguish surplus.
             // Consume the affected case first, preserving other, older deadlines.
             foreach (array_unique([$no, ...array_reverse(array_keys($this->refunds))]) as $key) {

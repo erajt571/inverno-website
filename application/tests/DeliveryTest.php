@@ -66,7 +66,12 @@ final class DeliveryTest extends OrderTestCase
      * @return array<string,mixed> */
     private function write(array $input): array
     {
-        $result = $this->send($this->command($input + ['verified' => true]));
+        $command = $this->command($input + ['verified' => true]);
+        if (isset($command['actual'])) {
+            $command['proof'] = 'Fixture check';
+            $command['fingerprint'] = (new Lifecycle)->preview($this->manual, $command)['fingerprint'];
+        }
+        $result = $this->send($command);
         self::assertSame(++$this->version, $result['finance']);
 
         return $result;
@@ -183,7 +188,7 @@ final class DeliveryTest extends OrderTestCase
         $this->denied(409, fn () => $this->write($refund));
         $reverse = ['action' => 'reverse', 'reason' => 'correction', 'original' => 2];
         $this->denied(409, fn () => $this->write($reverse + ['amount' => 88001]));
-        $reversed = $this->write($reverse + ['amount' => 201]);
+        $reversed = $this->write($reverse + ['amount' => 201, 'actual' => 99800]);
         self::assertSame(201, $reversed['due']);
         $this->write(['action' => 'receipt', 'method' => 'bank', 'amount' => 201, 'reason' => 'late']);
         $this->collect(0);
@@ -203,7 +208,7 @@ final class DeliveryTest extends OrderTestCase
         self::assertSame(2001, $over['refund']);
         $refund = $this->write(['action' => 'refund', 'verified' => true, 'method' => 'bank', 'amount' => 2001, 'exact_agreed' => true]);
         $this->denied(409, fn () => $this->collect(0, $over['entry']));
-        $this->write(['action' => 'reverse', 'reason' => 'correction', 'original' => $refund['entry'], 'amount' => 2001]);
+        $this->write(['action' => 'reverse', 'reason' => 'correction', 'original' => $refund['entry'], 'amount' => 2001, 'actual' => 0]);
         $this->collect(128000, $over['entry']);
         self::assertSame(0, $this->balance()['refund']);
         self::assertSame(128000, $this->balance()['net']);

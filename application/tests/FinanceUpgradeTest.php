@@ -37,6 +37,8 @@ final class FinanceUpgradeTest extends OrderTestCase
         $other = $this->orders->submit($this->web, random_bytes(32), $this->body($this->orders->quote($this->web, $this->items)));
         $flow->perform($this->manual, random_bytes(32), ['reference' => $other->reference, 'revision' => 1, 'version' => 1, 'action' => 'cancel']);
 
+        $corrections = require database_path('migrations/2026_12_16_000023_payment_corrections.php');
+        $corrections->down();
         $replacement = require database_path('migrations/2026_12_16_000022_replacement_returns.php');
         $replacement->down();
         $preserved = require database_path('migrations/2026_12_16_000021_preserved_override_provenance.php');
@@ -547,6 +549,22 @@ final class FinanceUpgradeTest extends OrderTestCase
             }
             DB::statement('DROP TRIGGER case_origin_guard');
             $replacement->up();
+
+            $history022 = $rows();
+            $corrections->up();
+            $corrections->up();
+            self::assertSame(serialize($history022), serialize($rows()));
+            self::assertSame($origSummaryBefore022, Ledger::read($origOrder)->summary());
+            DB::statement('DROP TRIGGER correction_guard');
+            DB::unprepared('CREATE TRIGGER correction_guard BEFORE INSERT ON financial_events FOR EACH ROW SET @dummy=1');
+            try {
+                $corrections->up();
+                self::fail('Accepted a modified correction guard');
+            } catch (RuntimeException $e) {
+                self::assertSame('Unexpected correction trigger.', $e->getMessage());
+            }
+            DB::statement('DROP TRIGGER correction_guard');
+            $corrections->up();
 
             Offers::setCompatibility($this->manual, random_bytes(32), []);
             Offers::changeAdvanced($this->manual, random_bytes(32), ['action' => 'end'] + $delivLive);

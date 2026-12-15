@@ -112,7 +112,7 @@
 <div class="sumRow"><span>Agreed delivery</span><span>{{ $money($delivery['fee']) }}</span></div>
 @foreach($delivery['cases'] as $case)
 <section>
-<p><strong>{{ !empty($case['for_replacement']) ? ($case['replacement'] ? 'Exchange of replacement' : 'Return of replacement') : ($case['replacement'] ? 'Exchange' : 'Return') }}</strong> · {{ $case['quantity'] }} {{ $case['quantity'] === 1 ? 'piece' : 'pieces' }} · {{ ['requested'=>'Requested','approved'=>'Approved','reserved'=>'Replacement reserved','packed'=>'Replacement packed','review'=>'Under review','resolved'=>'Resolved','cancelled'=>'Cancelled','declined'=>'Declined','shipped'=>'Replacement sent'][$case['stage']] }}</p>
+<p><strong>{{ !empty($case['for_replacement']) ? ($case['replacement'] ? 'Exchange of replacement' : 'Return of replacement') : ($case['replacement'] ? 'Exchange' : 'Return') }}</strong> · {{ $case['quantity'] }} {{ $case['quantity'] === 1 ? 'piece' : 'pieces' }} · {{ ['requested'=>'Requested','approved'=>'Approved','reserved'=>'Replacement reserved','packed'=>'Replacement packed','review'=>'Under review','financial'=>'Payment follow-up','resolved'=>'Resolved','cancelled'=>'Cancelled','declined'=>'Declined','shipped'=>'Replacement sent'][$case['stage']] }}</p>
 @if(!empty($case['for_replacement']) && !empty($case['item_name']))<p>Returned piece · {{ $case['item_name'] }}</p>@endif
 @if($case['received'])<p>{{ $case['received'] }} received back</p>@endif
 @if($case['credit'])<div class="sumRow"><span>Returned items</span><span>−{{ $money($case['credit']) }}</span></div>@endif

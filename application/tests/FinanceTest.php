@@ -64,6 +64,16 @@ final class FinanceTest extends OrderTestCase
     }
 
     /** @return array<string,mixed> */
+    private function correct(int $entry, int $amount, int $version, int $actual): array
+    {
+        $input = $this->reverse($entry, $amount, $version) + ['proof' => 'Bank fixture', 'actual' => $actual];
+        $preview = (new Lifecycle)->preview($this->manual, $input);
+        self::assertNull($preview['blocked']);
+
+        return $this->send($input + ['fingerprint' => $preview['fingerprint']]);
+    }
+
+    /** @return array<string,mixed> */
     private function pack(int $version): array
     {
         $this->send($this->command('confirm', $version));
@@ -114,11 +124,11 @@ final class FinanceTest extends OrderTestCase
         self::assertSame([2 => 500, 3 => 700], json_decode($this->event(4)->allocation, true)['receipts']);
         $this->denied(409, fn () => $this->send($this->reverse(2, 1, 3)));
         $this->denied(409, fn () => $this->send($this->reverse(1, 1, 3)));
-        $result = $this->send($this->reverse(4, 300, 3));
+        $result = $this->correct(4, 300, 3, 900);
         self::assertSame(1100, $result['refund']);
         $this->denied(409, fn () => $this->send($this->reverse(4, 901, 4)));
         $this->denied(409, fn () => $this->send($this->reverse(5, 1, 4)));
-        $this->send($this->reverse(2, 300, 4));
+        $this->correct(2, 300, 4, 200);
         $this->denied(409, fn () => $this->send($this->reverse(2, 1, 5)));
         $result = $this->send($this->cash(800, 5, 'refund'));
         self::assertSame([128000, 0, 0], [$result['net'], $result['due'], $result['refund']]);
@@ -147,7 +157,8 @@ final class FinanceTest extends OrderTestCase
         $this->send($this->cash(1, 2, 'refund') + ['exact_agreed' => true]);
         $queue = fn () => Ledger::queue()->where('f.order_id', $e->order_id);
         self::assertFalse($queue()->exists());
-        $this->send($this->reverse(5, 1, 3));
+        $this->correct(5, 1, 3, 0);
+        self::assertSame($e->created_at, $queue()->sole()->due_since);
         self::assertSame(1, $queue()->sole()->refund_due);
         $this->send($this->cash(1, 4, 'refund') + ['exact_agreed' => true]);
         self::assertFalse($queue()->exists());

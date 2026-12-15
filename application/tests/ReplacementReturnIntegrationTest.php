@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests;
 
+use App\Finance\CorrectionJournal;
 use App\Finance\Ledger;
 use App\Finance\RedxBook;
 use App\Finance\Settlement;
@@ -223,6 +224,130 @@ final class ReplacementReturnIntegrationTest extends OrderTestCase
         sort($results);
 
         return $results;
+    }
+
+    /** @return array<string,mixed> */
+    private function correction(int $original, int $amount, int $actual, ?string $blocked = null): array
+    {
+        $command = ['action' => 'reverse', 'reference' => $this->ref, 'revision' => 1, 'version' => 4,
+            'finance' => $this->version, 'verified' => true, 'proof' => 'PRIVATE-CHECK', 'original' => $original,
+            'amount' => $amount, 'actual' => $actual];
+        $preview = (new Lifecycle)->preview($this->manual, $command);
+        if ($blocked === null) {
+            self::assertNull($preview['blocked']);
+        } else {
+            self::assertStringContainsString($blocked, $preview['blocked']);
+            self::assertSame($preview['before'], $preview['after']);
+        }
+
+        return $command + ['fingerprint' => $preview['fingerprint']];
+    }
+
+    private function physicalHistory(): string
+    {
+        return serialize([
+            DB::table('parcels')->where('order_id', $this->orderId)->get(),
+            DB::table('case_origins')->where('order_id', $this->orderId)->get(),
+            DB::table('replacement_holds')->where('order_id', $this->orderId)->get(),
+            DB::table('stock_events')->whereIn('sku_id', [$this->sku, $this->repSku])->get(),
+            DB::table('parcel_reports')->where('order_id', $this->orderId)->whereIn('kind', ['case', 'outcome', 'collection'])->orderBy('entry')->get(),
+        ]);
+    }
+
+    public function test_correction_golden_a_verified_late_payment_poisha_bounds_and_sql_guards(): void
+    {
+        $this->seedDelivered(advance: 128000);
+        $physical = $this->physicalHistory();
+        $command = $this->correction(2, 10000, 118000);
+        $result = $this->send($command);
+        self::assertSame([128000, 118000, 10000, 0], [$result['total'], $result['net'], $result['due'], $result['refund']]);
+        $this->send(['action' => 'receipt', 'method' => 'bank', 'amount' => 10000, 'reason' => 'late']);
+        self::assertSame(0, $this->studio()['due']);
+        $this->send($this->correction(2, 117999, 1));
+        $this->denied(409, fn () => $this->correction(2, 2, 0));
+        $this->send($this->correction(2, 1, 0));
+        self::assertSame(118000, $this->studio()['due']);
+        self::assertSame($physical, $this->physicalHistory());
+        $journal = DB::table('payment_corrections')->where('order_id', $this->orderId);
+        self::assertSame(3, $journal->count());
+        self::assertStringNotContainsString('PRIVATE-CHECK', serialize($journal->get()));
+        foreach ([fn () => $journal->update(['amount' => 1]), fn () => $journal->delete(),
+            fn () => DB::table('financial_events')->where('order_id', $this->orderId)->where('kind', 'reverse')->update(['original' => 1])] as $attack) {
+            try {
+                $attack();
+                self::fail('History changed');
+            } catch (QueryException $e) {
+                self::assertSame('45000', $e->errorInfo[0]);
+            }
+        }
+        $migration = require database_path('migrations/2026_12_16_000023_payment_corrections.php');
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Preserve correction history.');
+        $migration->down();
+    }
+
+    public function test_correction_golden_b_revives_only_overdue_child_refund_without_physical_access(): void
+    {
+        $this->seedDelivered(gross: 116000);
+        $rep = $this->completeFirstExchange();
+        $child = $this->step(0, 'request', [
+            'source' => 'accepted', 'reason' => 'defect', 'origin' => $rep['origin'],
+            'items' => [['line' => $rep['line'], 'quantity' => 1]],
+            'received_at' => $this->stamp(), 'requested_at' => $this->stamp(),
+        ])['entry'];
+        $this->step($child, 'approve', ['fee' => 0, 'agreed' => true]);
+        $this->step($child, 'inspect', ['received' => true, 'approved' => true,
+            'items' => [['line' => $rep['line'], 'sellable' => 1, 'damaged' => 0, 'lost' => 0]]]);
+        $deadline = $this->studio()['since'];
+        $refund = $this->send(['action' => 'refund', 'case_no' => $child, 'method' => 'bank', 'amount' => 100000]);
+        $this->step($child, 'resolve');
+        $physical = $this->physicalHistory();
+        $parent = $this->studio()['cases'][0];
+        DB::statement('SET timestamp = UNIX_TIMESTAMP() + 259200');
+        try {
+            $result = $this->send($this->correction($refund['entry'], 10000, 90000));
+            self::assertSame([16000, 116000, 90000, 26000, 10000], [$result['total'], $result['paid'], $result['returned'], $result['net'], $result['refund']]);
+            $studio = $this->studio();
+            self::assertSame($parent, $studio['cases'][0]);
+            self::assertSame('financial', $studio['cases'][1]['stage']);
+            self::assertSame($deadline, $studio['cases'][1]['deadline']);
+            self::assertLessThan(DB::scalar('SELECT UTC_TIMESTAMP(6)'), $deadline);
+            self::assertSame($deadline, Ledger::queue()->where('order_id', $this->orderId)->sole()->due_since);
+            $allocation = json_decode(DB::table('financial_events')->where('order_id', $this->orderId)->where('kind', 'reverse')->sole()->allocation, true);
+            self::assertSame(6, $allocation['version']);
+            self::assertSame([4 => 10000], $allocation['receipts']);
+            self::assertSame([8000, 8000, 0], array_column($allocation['source_liabilities'], 'total'));
+            $this->denied(409, fn () => $this->step($child, 'resolve'));
+            $this->denied(409, fn () => $this->step($child, 'pack'));
+            $this->denied(409, fn () => $this->step($child, 'inspect', ['received' => true, 'approved' => true,
+                'items' => [['line' => $rep['line'], 'sellable' => 1, 'damaged' => 0, 'lost' => 0]]]));
+            $this->send(['action' => 'refund', 'case_no' => $child, 'amount' => 10000, 'method' => 'bank']);
+            self::assertSame('financial', $this->studio()['cases'][1]['stage']);
+            self::assertSame($physical, $this->physicalHistory());
+            $this->step($child, 'resolve');
+            self::assertSame('resolved', $this->studio()['cases'][1]['stage']);
+        } finally {
+            DB::statement('SET timestamp = DEFAULT');
+        }
+    }
+
+    public function test_correction_refuses_real_transfers_spent_slices_and_preserves_ordinary_deadline(): void
+    {
+        $this->seedDelivered(advance: 128000);
+        $this->completeFirstExchange();
+        $before = $this->studio();
+        $refund = $before['history'][0]['entry'];
+        $blocked = $this->correction($refund, 1, 12000, 'verified transfer');
+        $this->send($blocked);
+        $this->send($this->correction(2, 116001, 11999, 'funded a refund'));
+        self::assertSame(2, CorrectionJournal::pending()->where('order_id', $this->orderId)->count());
+        self::assertSame($before['version'], $this->studio()['version']);
+        self::assertSame($before['net'], $this->studio()['net']);
+        $deadline = DB::table('case_tasks')->where('order_id', $this->orderId)->whereNotNull('deadline')->value('deadline');
+        $this->send($this->correction($refund, 1, 11999));
+        self::assertSame(1, $this->studio()['refund']);
+        self::assertSame($deadline, $this->studio()['since']);
+        self::assertSame(1, CorrectionJournal::pending()->where('order_id', $this->orderId)->count());
     }
 
     public function test_end_to_end_mandatory_golden_return_subsequent_exchange_stock_and_guest_status(): void

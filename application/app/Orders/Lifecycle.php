@@ -32,7 +32,8 @@ final class Lifecycle
         'collection' => ['amount', 'verified', 'reason', 'previous', 'withdraw', 'settlement'],
         'refund' => ['amount', 'method', 'proof', 'verified', 'exact_agreed', 'case_no'],
         'case' => ['step', 'case_no', 'payload', 'verified', 'settlement'],
-        'reverse' => ['amount', 'original', 'verified', 'reason'],
+        'reverse' => ['amount', 'original', 'verified', 'actual', 'proof', 'fingerprint', 'reason'],
+        'clear_review' => ['amount', 'original', 'verified', 'actual', 'proof', 'review'],
         'correct_tracking' => ['tracking'],
     ];
 
@@ -91,7 +92,12 @@ final class Lifecycle
             && is_int($input['version'] ?? null) && is_int($input['revision'] ?? null)
             && array_diff(array_keys($input), ['action', 'reference', 'revision', 'version', 'finance'], self::ACTIONS[$action]) === [], 422);
 
-        if (in_array($action, ['receipt', 'refund', 'reverse', 'outcome', 'collection', 'case'], true)) {
+        if ($action === 'reverse' || $action === 'clear_review') {
+            abort_unless(($input['reason'] ?? 'correction') === 'correction', 422);
+
+            return Ledger::correction($channel, $input, $op);
+        }
+        if (in_array($action, ['receipt', 'refund', 'outcome', 'collection', 'case'], true)) {
             if ($op === null) {
                 if ($action === 'outcome') {
                     return Ledger::previewOutcome($channel, $input);

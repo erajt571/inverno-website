@@ -42,6 +42,11 @@ final class Funds
         $this->assigned[$entry] = ($this->assigned[$entry] ?? 0) + $amount;
     }
 
+    public function freeReceipt(int $entry): int
+    {
+        return $this->free[$entry] ?? 0;
+    }
+
     public function available(int $entry): int
     {
         return isset($this->free[$entry]) ? $this->free[$entry] + ($this->assigned[$entry] ?? 0) : array_sum($this->refunds[$entry] ?? []);

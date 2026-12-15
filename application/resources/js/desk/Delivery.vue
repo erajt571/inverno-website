@@ -53,6 +53,12 @@ const lines = computed(() =>
     returning: shipped[i].quantity - part.accepted - part.missing,
   })),
 )
+const runFor = (i: number) => replacement ? undefined :
+  order.price[0]?.units.find(u => u.sku === shipped[i].sku_id && u.edition === shipped[i].edition_id)
+function acceptedValue(i: number, count: number) {
+  const run = runFor(i)
+  return run ? count * run.price - Math.min(count, run.extra) * 100 : count * shipped[i].unit_price
+}
 const total = computed(() => {
   if (fee.value === null || fee.value % 100) return null
   let sum = fee.value,
@@ -65,7 +71,7 @@ const total = computed(() => {
       )
     )
       return null
-    sum += line.accepted * shipped[i].unit_price
+    sum += acceptedValue(i, line.accepted)
     accepted += line.accepted
     shippedCount += shipped[i].quantity
   }
@@ -204,7 +210,10 @@ function record(action: 'outcome' | 'collection') {
       <template v-if="mode !== 'delivered'">
         <div v-for="(l, i) in shipped" :key="d.shipped[i]" class="quantity">
           <strong>{{ l.name }} · {{ variant(l) }} × {{ l.quantity }}</strong>
-          <p>{{ money(l.unit_price) }} each</p>
+          <p v-if="runFor(i) && total !== null">Accepted value · {{ money(acceptedValue(i, lines[i].accepted)) }}
+            <small v-if="runFor(i)?.extra">First {{ runFor(i)?.extra }} include an extra ৳1 saving each.</small>
+          </p>
+          <p v-else>Original price · {{ money(l.unit_price) }} each</p>
           <label v-if="mode === 'partial'"
             >Accepted<input
               type="number"

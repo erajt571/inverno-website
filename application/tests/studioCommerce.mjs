@@ -11,7 +11,8 @@ const payments = process.argv.includes('payments')
 const deliveries = process.argv.includes('deliveries')
 const cases = process.argv.includes('cases')
 const settlements = process.argv.includes('settlements')
-const dir = settlements
+const promotions = process.argv.includes('promotions')
+const dir = promotions ? 'local-only/p4d/' : settlements
   ? 'local-only/p4c/'
   : cases
     ? 'local-only/p4b2/'
@@ -35,7 +36,7 @@ function cli(cmd, input) {
     [
       'exec',
       '-i',
-      corrections || payments || deliveries || cases || settlements
+      promotions || corrections || payments || deliveries || cases || settlements
         ? 'fweb'
         : 'inverno-e-visual',
       'sh',
@@ -124,7 +125,7 @@ async function shot(name, fullPage = false) {
     path: dir + name + '.png',
     mask: [
       p.locator(
-        '.private:visible, input:not([type=checkbox]):visible,textarea:visible',
+        '.private:visible, input:not([type=checkbox]):not([type=radio]):visible,textarea:visible',
       ),
     ],
     maskColor: '#dddcd3',
@@ -156,6 +157,92 @@ async function enrol() {
   await click('Create passkey')
   await click('Sign in with a passkey')
   await wait('Today in Studio')
+}
+async function promotionChecks() {
+  const width = async (page) => assert.ok(await page.evaluate(() =>
+    document.documentElement.scrollWidth <= innerWidth))
+  await click('Promotions ↗')
+  await wait('New offer')
+  if (!process.argv.includes('published')) {
+    await click('New offer')
+    await label('Offer name').fill('December sample')
+    await p.getByRole('textbox', {name:'Percentage off'}).fill('15')
+    await click('Minimums, dates & limits')
+    await label('Confirmed order limit').fill('1')
+    await shot('creator-390')
+    await click('Save draft & preview')
+    await wait('Try a basket')
+    await resize(320)
+    await label('Quantity').fill('9')
+    await click('Preview price')
+    await p.locator('#deskError').getByText(/Not enough stock/).waitFor()
+    await label('Quantity').fill('1')
+    await click('Preview price')
+    await p.getByText(/With this offer/).waitFor()
+    await shot('preview-320', true)
+    await p.getByLabel(/I checked the saving/).check()
+    lose = '/desk/offer'
+    await click('Publish offer')
+    await click('Retry safely')
+    await wait('Offer published in the test shop.')
+    assert.ok(lost)
+  }
+  await resize(320)
+  if (await p.getByText('Resume', { exact:true }).count()) await click('Resume')
+  await wait('Pause')
+  await guest.goto(shop + '/shop')
+  await guest.evaluate(async () => {
+    const bag = await (await fetch('/bag')).json()
+    const sku = bag.pieces.find(v => v.name === 'Pointelle cardigan').variants[0].sku
+    localStorage.setItem('inverno.bag',JSON.stringify([{sku,quantity:1}]))
+  })
+  await guest.locator('[data-panel="bag"]').click()
+  await guest.locator('.bagFoot').getByText('You save').waitFor()
+  await width(guest)
+  await guest.locator('.bagFoot a').click()
+  for (const [field, value] of Object.entries({
+    name: 'Fixture', phone: '01700000000', district: 'Sample', area: 'Garden', address: 'Test lane',
+  })) await guest.locator('[name="contact[' + field + ']"]').fill(value)
+  await guest.locator('#coupon').fill('MISSING')
+  await guest.getByText(/Coupon not applied/).waitFor()
+  await guest.locator('#quotation').getByText('৳930', {exact:true}).waitFor()
+  await width(guest)
+  await guest.setViewportSize({width:320,height:844})
+  await guest.locator('.agreement input').check()
+  await click('Pause')
+  await wait('Resume')
+  await guest.locator('#place').click()
+  await guest.getByText(/Your quotation changed/).waitFor()
+  assert.ok(!await guest.locator('.agreement input').isChecked())
+  await width(guest)
+  await click('Resume')
+  await wait('Pause')
+  await guest.locator('#coupon').fill('')
+  await guest.locator('#quotation').getByText('৳930', {exact:true}).waitFor()
+  await guest.locator('.agreement input').check()
+  lose = '/checkout'
+  lost = false
+  await guest.locator('#place').click()
+  await guest.locator('#retry').click()
+  await guest.locator('#privateLink').waitFor()
+  assert.ok(lost)
+  await guest.getByText('Offer savings').waitFor()
+  await width(guest)
+  await guest.goto(await guest.locator('#privateLink').inputValue())
+  await guest.waitForURL(shop+'/order/status')
+  await guest.getByText('Offer savings').waitFor()
+  await width(guest)
+  await manual(true)
+  await shot('instagram-320',true)
+  await resize(390)
+  await p.goto(studio+'/orders?state=pending')
+  await p.locator('.orderRow a').first().click()
+  await wait('Confirm order')
+  await p.getByLabel(/customer agreed/).check()
+  await click('Confirm & reserve')
+  await p.getByText(/has reached its limit/).waitFor()
+  await shot('limit-390')
+  console.log('Promotion preview, cap, lost response, bag, stale agreement, receipt and status passed')
 }
 async function website() {
   await guest.goto(shop + '/checkout')
@@ -997,7 +1084,8 @@ try {
   await setup(p)
   await setup(guest)
   await enrol()
-  if (settlements) await settlementChecks()
+  if (promotions) await promotionChecks()
+  else if (settlements) await settlementChecks()
   else if (cases) await caseChecks()
   else if (deliveries) await deliveryChecks()
   else if (payments) await paymentChecks()
@@ -1010,7 +1098,7 @@ try {
     await click('Cancel order')
     await wait('Cancelled before dispatch. No stock held.')
   }
-  if (!corrections && !payments && !deliveries && !cases && !settlements)
+  if (!promotions && !corrections && !payments && !deliveries && !cases && !settlements)
     await operations()
   assert.deepEqual(faults, [])
 } finally {

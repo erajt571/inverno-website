@@ -32,6 +32,8 @@ const quantity = ref(1)
 const fee = ref('0')
 const exception = ref(false)
 const agree = ref(false)
+const promo = c.source === 'accepted' && !!order.price[0]?.campaign
+const originalNet = ref(false)
 const selected = computed(() =>
   order.choices?.find((row) => row.sku === replacement.value),
 )
@@ -83,6 +85,7 @@ function approve() {
   act('approve', {
     fee: poisha(fee.value),
     agreed: agree.value,
+    ...(promo && originalNet.value ? { treatment: 'original_net' } : {}),
     ...(c.late ? { exception: exception.value } : {}),
     ...(s ? { sku: s.sku, price: s.price, quantity: quantity.value } : {}),
   })
@@ -200,6 +203,10 @@ function approve() {
             {{ money(Math.abs(total - c.credit)) }}</strong
           >
         </p>
+        <label v-if="promo">
+          <input type="checkbox" required v-model="originalNet" />
+          I checked the customer’s rights and approve the original discounted credit of {{ money(c.credit) }}. Keep the saving on other pieces.
+        </label>
         <label
           ><input type="checkbox" required v-model="agree" /> Customer agreed to
           the terms and charges.</label

@@ -8,6 +8,7 @@ export type Variant = {
   size: string | null
 }
 export type Line = Variant & {
+  edition_id: number
   sku_id: number
   quantity: number
   unit_price: number
@@ -30,7 +31,7 @@ export type Terms = {
   total_min: number
   total_max: number
 }
-export type Quote = { lines: Line[]; terms: Terms; fingerprint: string }
+export type Quote = { price: import('../bag').Scenario[]; lines: Line[]; terms: Terms; fingerprint: string }
 export type Contact = {
   name: string
   phone: string
@@ -148,6 +149,7 @@ export const stages: Record<string, string> = {
   resolved: 'Resolved',
 }
 export type Order = Header & {
+  price: Quote['price']
   choices?: Stock[]
   replacementBalances?: Record<number, Balance>
   balance: Amounts & {
@@ -186,6 +188,7 @@ export type Order = Header & {
   cod?: number
 }
 export type Stock = Variant & {
+  collection: string | null
   price: number
   sku: number
   product: number
@@ -306,6 +309,16 @@ export const problems: Record<string, string> = {
   'Correction exceeds balance':
     'This amount is already used or corrected. Review the payment history.',
   'Stale order': 'This order changed. Refresh and review the latest details.',
+  'Offer limit reached. Contact the customer and agree new terms.':
+    'This offer has reached its limit. Contact the customer, then use Edit order to review new terms.',
+  'Keep agreed offer': 'The agreed offer still has space. Keep the existing price.',
+  'Check coupon': 'Use up to 32 letters, numbers, dashes or underscores.',
+  'Choose a future end': 'The offer has ended. Choose a future end time.',
+  'End must follow start': 'Choose an end time after the start.',
+  'Check benefit and conditions': 'Check the saving, minimums and percentage.',
+  'Pause another offer first': 'Pause an offer before publishing another. Up to 32 can be published.',
+  'Review changes': 'The sample changed. Preview again before publishing.',
+  'Refresh offers': 'Another change was saved. Refresh promotions before continuing.',
   'Review changed terms':
     'Prices or delivery terms changed. Review the order again.',
   'Stock shortage or unverified mapping':

@@ -192,7 +192,7 @@ function copyDelivery() {
         </p>
         <Summary
           :lines="o.lines"
-          :terms="o.terms"
+          :terms="o.terms" :price="o.price"
           :cancelled="o.status === 'cancelled'"
           :refund="o.balance.refund"
         />

@@ -2,7 +2,7 @@ import './edition.css'
 import './shop.css'
 import './shopping.css'
 import './guest.css'
-import { bag, saveBag, node, line, money, range } from './bag'
+import { bag, saveBag, node, line, money, range, savings, type Scenario } from './bag'
 
 const find = <T extends HTMLElement = HTMLElement>(id: string) =>
   document.getElementById(id) as T
@@ -34,6 +34,7 @@ window.addEventListener('pageshow', (e) => {
 })
 
 type Quote = {
+  price: Scenario[]
   lines: {
     name: string
     colour: string | null
@@ -64,6 +65,7 @@ function checkout(form: HTMLFormElement) {
   }
   const field = (key: string) =>
     form.elements.namedItem('contact[' + key + ']') as HTMLInputElement
+  const coupon = find<HTMLInputElement>('coupon')
   const place = find<HTMLButtonElement>('place')
   const agree = form.elements.namedItem('agree') as HTMLInputElement
   const message = find('message'),
@@ -102,6 +104,11 @@ function checkout(form: HTMLFormElement) {
       summary.append(row)
     }
     line(summary, 'Subtotal', money(t.subtotal))
+    if (coupon.value.trim())
+      summary.append(node('p', quote.price.some((p) => p.coupon)
+        ? 'Coupon applied where it saves you the most.'
+        : 'Coupon not applied. Your best available price is shown.', 'note'))
+    savings(summary, quote.price)
     line(summary, 'Delivery', range(t.fee_min, t.fee_max))
     line(
       summary,
@@ -129,6 +136,10 @@ function checkout(form: HTMLFormElement) {
   }
   const same = () => JSON.stringify(items) === JSON.stringify(contents())
   async function refresh() {
+    if (!coupon.checkValidity()) {
+      summary.textContent = 'Use letters, numbers, a dash or underscore for the coupon.'
+      return
+    }
     const ticket = version
     summary.textContent = 'Checking your pieces…'
     if (!items.length || !same()) {
@@ -142,6 +153,7 @@ function checkout(form: HTMLFormElement) {
         '/checkout/quote',
         JSON.stringify({
           items,
+          coupon: coupon.value,
           district: field('district').value,
           area: field('area').value,
         }),
@@ -184,7 +196,7 @@ function checkout(form: HTMLFormElement) {
     timer = window.setTimeout(refresh, 450)
   }
   form.hidden = false
-  field('area').oninput = field('district').oninput = revise
+  coupon.oninput = field('area').oninput = field('district').oninput = revise
   window.addEventListener('storage', () => {
     if (!same()) revise()
   })
@@ -358,6 +370,7 @@ function checkout(form: HTMLFormElement) {
             items,
             contact,
             bagRevision,
+            coupon: coupon.value,
             fingerprint,
             agreed: true,
           }),

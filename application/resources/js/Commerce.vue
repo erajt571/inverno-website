@@ -2,6 +2,7 @@
 import { computed, ref, nextTick, onMounted } from 'vue'
 import './catalogue.css'
 import './desk/style.css'
+import Offers, {type Offer} from './desk/Offers.vue'
 import Nav from './desk/Nav.vue'
 import Orders from './desk/Orders.vue'
 import Detail from './desk/Detail.vue'
@@ -30,6 +31,7 @@ import {
 } from './desk/core'
 
 type Page = {
+  offers: Offer[]
   redx: RedxPage
   settlements: number
   cases: number
@@ -86,7 +88,7 @@ const active = computed(() =>
     ? 'stock'
     : ['payments', 'settlements'].includes(screen.value)
       ? 'payments'
-      : screen.value === 'home'
+      : ['home','offers'].includes(screen.value)
         ? 'home'
         : 'orders',
 )
@@ -189,7 +191,7 @@ function follow(e: MouseEvent) {
     e.button ||
     a.target ||
     a.origin !== location.origin ||
-    !/^\/(home|orders|order|edit|item|stock|payments|deliveries|cases|settlements)(\/|$)/.test(
+    !/^\/(home|orders|order|edit|item|stock|payments|deliveries|cases|settlements|offers)(\/|$)/.test(
       a.pathname,
     )
   )
@@ -351,6 +353,7 @@ onMounted(() => {
                   >{{ data.unknown }} options need a first count ↗</a
                 >
                 <a href="/website">Website · Manage products</a>
+                <a href="/offers" class="strip">Promotions ↗</a>
                 <a href="/payments" class="strip">Payments ↗</a>
               </section>
               <section>
@@ -444,6 +447,7 @@ onMounted(() => {
               >
             </div>
           </template>
+          <Offers v-if="screen === 'offers'" :offers="data.offers" :choices="data.choices" @go="go" />
           <Settlements
             v-if="screen === 'settlements'"
             :page="data.redx"

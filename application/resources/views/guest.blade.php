@@ -37,7 +37,8 @@
 @endif
 </label>
 @endforeach
-<p class="note wide">Pay on delivery. Coupons are currently unavailable.</p>
+<label class="wide">Coupon (optional)<input name="coupon" id="coupon" autocomplete="off" autocapitalize="characters" maxlength="32" pattern="[A-Za-z0-9_\-]{1,32}" /></label>
+<p class="note wide">Pay on delivery.</p>
 </div>
 <aside class="summary" id="review">
 <h2>Your <i>pieces.</i></h2>
@@ -47,6 +48,7 @@
 <input type="hidden" name="quantity" value="{{ $items[0]['quantity'] }}">
 <input type="hidden" name="fingerprint" value="{{ $quote->fingerprint }}">
 @foreach($quote->lines as $line) @include('order-line') @endforeach
+@include('savings',['offers'=>$quote->price->jsonSerialize(),'pending'=>true])
 <div class="sumRow"><span>Delivery</span><span>{{ $range($quote->terms['fee_min'],$quote->terms['fee_max']) }}</span></div>
 <div class="sumRow total"><span>{{ $quote->terms['delivery_agreed']?'Total':'Estimated total' }}</span><span>{{ $range($quote->terms['total_min'],$quote->terms['total_max']) }}</span></div>
 <p class="note">{{ $quote->terms['terms'] }}</p>
@@ -65,6 +67,7 @@
 <h1>Thank <i>you.</i></h1>
 <p>We’ve received your request. This receipt shows what you submitted. Open your private link for the current order and amount.</p>
 <p class="reference" data-bag="{{ $receipt->bagRevision }}">Reference &nbsp; {{ $receipt->reference }}</p>
+@include('savings',['offers'=>$receipt->price,'pending'=>true])
 <div class="sumRow total"><span>{{ $receipt->deliveryAgreed?'Original total':'Original estimate' }}</span><span>{{ $range($receipt->totalMin,$receipt->totalMax) }}</span></div>
 <p class="note">Save your private link now. This browser can recover the receipt for up to one day, or until you start another order.</p>
 @if(!$receipt->deliveryAgreed)<p class="note">Delivery was estimated at submission.</p>@endif
@@ -120,6 +123,11 @@
 <div class="sumRow total"><span>Current total</span><span>{{ $money($delivery['total']) }}</span></div>
 @else
 @foreach($lines as $line) @include('order-line') @endforeach
+@include('savings',['offers'=>$price,'pending'=>$state==='pending'])
+@if($price)
+@php($fees = array_column($price,'fee'))
+<div class="sumRow"><span>Delivery</span><span>{{ $range(min($fees),max($fees)) }}</span></div>
+@endif
 @if($state==='cancelled')<p><strong>{{ !empty($balance['refund']) ? 'No payment due from you.' : 'No payment due.' }}</strong> No stock is held.</p>@endif
 <div class="sumRow total"><span>{{ $state==='cancelled'?'Previous ':'' }}{{ $estimated?'Estimated total':'Total' }}</span><span>{{ $range($min,$max) }}</span></div>
 @endif

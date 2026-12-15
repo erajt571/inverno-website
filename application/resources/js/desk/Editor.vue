@@ -27,6 +27,8 @@ const contact = reactive<Contact>({
     note: '',
   }),
 })
+const coupon = ref('')
+const reprice = ref(false)
 const zone = ref(order?.terms.zone || 'unknown')
 const items = ref<{ sku: number; quantity: number }[]>([])
 for (const line of order?.lines || []) {
@@ -75,7 +77,7 @@ function add() {
   revise()
 }
 function body() {
-  return { items: items.value, contact }
+  return { items: items.value, contact, ...(coupon.value ? { coupon: coupon.value } : {}), ...(reprice.value ? {reprice: true} : {}) }
 }
 function edit() {
   return { ...command(order!, 'edit'), ...body(), zone: zone.value }
@@ -168,6 +170,13 @@ function submit(action: string) {
             <option value="outside">Outside Dhaka</option>
           </select></label
         >
+        <label>Coupon · optional
+          <input v-model="coupon" maxlength="32" autocomplete="off" pattern="[A-Za-z0-9_\-]{1,32}" />
+          <small v-if="order">Leave blank to keep the agreed coupon.</small>
+        </label>
+        <label v-if="order?.status === 'pending' && order.price[0]?.campaign && order.terms.delivery_agreed">
+          <input type="checkbox" v-model="reprice" /> Offer limit reached? Review today's price with the customer.
+        </label>
         <details :open="!!order?.contact.note">
           <summary>Order note · optional</summary>
           <textarea
@@ -240,7 +249,7 @@ function submit(action: string) {
           {{ order.contact.address }}, {{ order.contact.area }},
           {{ order.contact.district }}
         </p>
-        <Summary :lines="order.lines" :terms="order.terms" />
+        <Summary :lines="order.lines" :terms="order.terms" :price="order.price" />
       </section>
       <section v-if="quote" class="card">
         <small>Cash on delivery</small>
@@ -251,7 +260,9 @@ function submit(action: string) {
           {{ contact.name }} · {{ contact.phone }} · {{ contact.address }},
           {{ contact.area }}, {{ contact.district }}
         </p>
-        <Summary :lines="quote.lines" :terms="quote.terms" />
+        <Summary :lines="quote.lines" :terms="quote.terms" :price="quote.price" />
+        <p v-if="coupon && !quote.price.some(p => p.coupon)">Coupon not applied. Best available price shown.</p>
+        <p v-if="quote.price.some(p => p.campaign) && (!order || order.status === 'pending')">A pending order doesn’t reserve an offer.</p>
         <template v-if="order && order.balance.net">
           <p>Already paid after refunds · {{ money(order.balance.net) }}</p>
           <p v-if="!quote.terms.delivery_agreed" class="risk">

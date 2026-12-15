@@ -12,7 +12,30 @@ export type Piece = {
   price: number
   variants: Variant[]
 }
-export type Collection = { pieces: Piece[]; fees: number[]; open: boolean }
+export type Scenario = {
+  campaign: number | null
+  version: number | null
+  coupon: boolean
+  discount: number
+  delivery: number
+  gross_fee: number
+  net: number
+  fee: number
+  total: number
+  units: { sku: number; edition: number; qty: number; price: number; extra: number }[]
+}
+export function savings(parent: HTMLElement, price: Scenario[]) {
+  if (!price.some((p) => p.campaign)) return
+  const values = price.map((p) => p.discount + p.delivery)
+  line(parent, 'You save', range(Math.min(...values), Math.max(...values)))
+  if (price.length === 2 && price[0].campaign !== price[1].campaign)
+    parent.append(node('small', 'The best offer depends on your delivery area.'))
+  else if (price[0].delivery)
+    parent.append(node('small', 'Delivery savings are included below.'))
+  else line(parent, 'After discount', money(price[0].net))
+  parent.append(node('p', 'Limited offers are secured at confirmation, subject to availability.', 'note'))
+}
+export type Collection = { csrf?: string; pieces: Piece[]; fees: number[]; open: boolean }
 // Existing basket validation bound, independent of inventory.
 export const maxUnits = 9999
 const bagKey = 'inverno.bag'

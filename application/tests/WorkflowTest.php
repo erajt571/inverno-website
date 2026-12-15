@@ -166,6 +166,45 @@ final class WorkflowTest extends OrderTestCase
         $this->travelBack();
     }
 
+    public function test_unrelated_edit_keeps_agreed_units_and_removing_eligibility_releases_capacity(): void
+    {
+        $offer = OfferFixture::publish($this->manual, $this->sku, [], 1);
+        $incoming = $this->piece(80000, 2);
+        $ref = $this->pending();
+        $this->runCommand($this->command($ref, 'confirm'));
+        $other = ['sku' => $incoming, 'quantity' => 1];
+        $this->publish($this->product, 199900);
+        Offers::change($this->manual, random_bytes(32), ['action' => 'end'] + $offer);
+        $this->runCommand($this->edit($ref, ['items' => [$other, ...$this->items]]));
+        $revision = DB::table('order_revisions')->where('order_id', $this->order($ref)->id)->where('revision', 2)->sole();
+        self::assertSame(206900, $revision->total_max);
+        self::assertSame(1, Offers::listing()[0]['used']);
+        $this->runCommand($this->edit($ref, ['items' => [$other]]));
+        $this->assertBalance(3, 0);
+        self::assertSame(0, Offers::listing()[0]['used']);
+    }
+
+    public function test_pricing_guards_reject_corrupted_runs_and_terms_before_stock_commit(): void
+    {
+        OfferFixture::publish($this->manual, $this->sku, [], 1);
+        $body = $this->body($this->orders->quote($this->manual, $this->items, Zone::Inside));
+        $before = DB::table('orders')->count();
+        foreach (["order_revisions FOR EACH ROW SET NEW.pricing=JSON_SET(NEW.pricing,'$.scenarios[0].units[0].price',0)",
+            "financial_events FOR EACH ROW PRECEDES net_terms SET NEW.allocation='{}'"] as $fixture) {
+            DB::unprepared('CREATE TRIGGER corrupt_price BEFORE INSERT ON '.$fixture);
+            try {
+                $this->orders->createConfirmed($this->manual, random_bytes(32), $body, Zone::Inside);
+                self::fail('Damaged pricing accepted');
+            } catch (QueryException $error) {
+                self::assertSame('45000', $error->errorInfo[0]);
+            } finally {
+                DB::statement('DROP TRIGGER corrupt_price');
+            }
+            self::assertSame($before, DB::table('orders')->count());
+            $this->assertBalance(3, 0);
+        }
+    }
+
     public function test_zone_specific_best_offer_is_sealed_and_preserved_after_pause(): void
     {
         OfferFixture::publish($this->manual, $this->sku, ['value' => 9900]);

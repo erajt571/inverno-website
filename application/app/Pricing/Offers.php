@@ -136,9 +136,11 @@ final class Offers
         $time = max(now('UTC')->toDateTimeString(), $draft['start'] ?? '');
         abort_if($draft['end'] && $time >= $draft['end'], 422, 'Choose a future end');
         $sample = NetPrice::best($lines, $fees, [$draft], $time, $draft['coupon']);
-        $best = NetPrice::best($lines, $fees, [$draft, ...$others], $time, $draft['coupon']);
+        $used = self::used()[$row->campaign] ?? 0;
+        $full = $row->capacity !== null && $used >= $row->capacity;
+        $best = NetPrice::best($lines, $fees, $full ? $others : [$draft, ...$others], $time, $draft['coupon']);
         $summary = ['lines' => $quote->lines, 'sample' => $sample->data['scenarios'], 'best' => $best->data['scenarios'],
-            'matches' => count($best->data['applicable']), 'used' => self::used()[$row->campaign] ?? 0];
+            'matches' => count($best->data['applicable']), 'used' => $used];
         $bytes = json_encode([$draft, $zone, $summary, $best->data['applicable']], JSON_THROW_ON_ERROR);
 
         return $summary + ['fingerprint' => hash_hmac('sha256', "offer\0".$bytes, Crypt::getKey())];

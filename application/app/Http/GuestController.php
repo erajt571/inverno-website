@@ -28,7 +28,7 @@ final class GuestController
             'assets' => app(Storefront::class)->assets()], $status);
     }
 
-    public function bag(Shop $shop): JsonResponse
+    public function bag(Shop $shop, Request $request): JsonResponse
     {
         $pieces = [];
         foreach ($shop->pieces() as $piece) {
@@ -48,7 +48,7 @@ final class GuestController
         }
         $policy = DB::table('order_policy')->where('id', 1)->first(['inside', 'outside']);
 
-        return response()->json(['pieces' => $pieces, 'open' => Checkout::open(),
+        return response()->json(['pieces' => $pieces, 'csrf' => $request->attributes->get('csrf'), 'open' => Checkout::open(),
             'fees' => [$policy->inside ?? 8000, $policy->outside ?? 12000]]);
     }
 
@@ -105,13 +105,18 @@ final class GuestController
 
     /** @param array<mixed> $items
      * @param array<mixed> $contact */
-    private function review(Request $request, array $items, array $contact = [], string $notice = ''): Response
+    private function review(Request $request, array $items, array $contact = [], string $notice = '', #[\SensitiveParameter] string $coupon = ''): Response
     {
         abort_unless(Checkout::open(), 503);
         try {
-            $quote = (new PendingOrders(Checkout::key() ?? abort(503)))->quote($request->attributes->get('channel'), $items, Checkout::zone($contact));
+            $quote = (new PendingOrders(Checkout::key() ?? abort(503)))->quote($request->attributes->get('channel'), $items, Checkout::zone($contact), $coupon);
         } catch (HttpException $e) {
             return $this->page($request, 'unavailable', status: $e->getStatusCode());
+        }
+
+        if ($coupon !== '') {
+            $notice .= in_array(true, array_column($quote->price->jsonSerialize(), 'coupon'), true)
+                ? ' Coupon applied where it saves the most.' : ' Coupon not applied.';
         }
 
         return $this->page($request, 'checkout', compact('quote', 'items', 'contact', 'notice'));
@@ -137,7 +142,7 @@ final class GuestController
         }
         $items = $request->json('items');
         abort_unless($request->isJson() && is_array($items), 422);
-        $quote = (new PendingOrders(Checkout::key() ?? abort(503)))->quote($request->attributes->get('channel'), $items, Checkout::zone($request->json()->all()), $request->json('coupon', ''));
+        $quote = (new PendingOrders(Checkout::key() ?? abort(503)))->quote($request->attributes->get('channel'), $items, Checkout::zone($request->json()->all()), $request->json('coupon') ?? '');
 
         return response()->json($quote);
     }
@@ -154,7 +159,7 @@ final class GuestController
             $contact = $input['contact'] ?? [];
             $items = [['sku' => $request->integer('sku'), 'quantity' => $request->integer('quantity')]];
             $bytes = json_encode(['contact' => $contact, 'items' => $items, 'fingerprint' => $input['fingerprint'] ?? '',
-                'agreed' => ($input['agree'] ?? '') === 'yes'], JSON_THROW_ON_ERROR);
+                'agreed' => ($input['agree'] ?? '') === 'yes'] + (isset($input['coupon']) ? ['coupon' => $input['coupon']] : []), JSON_THROW_ON_ERROR);
         }
         abort_unless(is_array($contact), 422);
         try {
@@ -170,7 +175,7 @@ final class GuestController
                 });
         } catch (Requote $e) {
             return $json ? response()->json(['quote' => $e->current], 409) :
-                $this->review($request, $items, $contact, 'The quotation changed. Please review it and agree again.');
+                $this->review($request, $items, $contact, 'The quotation changed. Review and agree again. If using a coupon, re-enter it for privacy.', (string) ($input['coupon'] ?? ''));
         } catch (DecryptException) {
             if ($this->committed($request)) {
                 return $this->withdrawn($request);

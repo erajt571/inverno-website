@@ -114,13 +114,14 @@ final class Agreement
                 }
             }
             if ($keep && ($old === $lines || $rules)) {
-                $preserved = NetPrice::best($new, $fees, $rules, '', $coupon);
-                // An unrelated edit cannot revive a losing, expired rule.
                 if ($old === $lines && ! array_diff($fees, $oldFees)) {
-                    return $preserved;
+                    return NetPrice::best($new, $fees, $rules, '', $coupon);
                 }
-                if (count(array_unique($winners)) === 1 && $winners[0] !== null) {
-                    return NetPrice::best($new, $fees, array_values(array_filter($rules, fn ($x) => $x['campaign'] === $winners[0])), '', $coupon);
+                // Keep both possible winners of a pending estimate when an
+                // unrelated piece changes. Never revive an expired losing rule.
+                $retained = array_values(array_filter($rules, fn ($rule) => in_array($rule['campaign'], $winners, true)));
+                if ($retained) {
+                    return NetPrice::best($new, $fees, $retained, '', $coupon);
                 }
             }
         }

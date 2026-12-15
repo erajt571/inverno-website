@@ -90,6 +90,7 @@ final class StorefrontCommerceTest extends OrderTestCase
         $payload = ['items' => $this->items, 'district' => 'Sample', 'area' => 'Example'];
         $quote = fn ($coupon) => $this->shop('/checkout/quote', json_encode($payload + compact('coupon'), JSON_THROW_ON_ERROR))->assertOk()
             ->assertDontSee('SAMPLE15')->assertDontSee('sample15')->assertDontSee('capacity')->assertDontSee('available');
+        $quote('')->assertJsonPath('terms.total_min', 127000);
         $quote('wrong')->assertJsonPath('terms.total_min', 127000);
         $q = $quote(' sample15 ')->assertJsonPath('terms.total_min', 109100);
         $body = $this->body($this->orders->quote($this->web, $this->items), ['fingerprint' => $q->json('fingerprint'), 'coupon' => 'SAMPLE15']);

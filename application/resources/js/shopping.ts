@@ -1,6 +1,8 @@
 import {
   bag,
   maxUnits,
+  savings,
+  type Scenario,
   saveBag,
   store,
   read,
@@ -147,7 +149,7 @@ export async function panel(
   let catalogue: Collection
   const isBag = name === 'bag'
   try {
-    const result = await fetch('/bag', { cache: 'no-store' })
+    const result = await fetch('/bag', { cache: 'no-store', headers: isBag ? { 'X-Bag-Quote': '1' } : {} })
     if (!result.ok) throw new Error()
     catalogue = await result.json()
   } catch {
@@ -327,11 +329,30 @@ export async function panel(
       const summary = node('div', '', 'bagFoot')
       if (valid) {
         line(summary, 'Subtotal', money(subtotal))
-        line(
-          summary,
-          'Estimated delivery',
-          range(catalogue.fees[0], catalogue.fees[1]),
-        )
+        const estimate = node('div')
+        summary.append(estimate)
+        if (catalogue.open && catalogue.csrf) {
+          estimate.textContent = 'Checking offers and delivery…'
+          void fetch('/checkout/quote', {
+            method: 'POST',
+            cache: 'no-store',
+            referrer: '',
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': catalogue.csrf },
+            body: JSON.stringify({ items }),
+            signal: AbortSignal.timeout(15000),
+          }).then(async (response) => {
+            if (!response.ok) throw new Error()
+            const { price, terms }: {price: Scenario[]; terms: Record<string, number>} = await response.json()
+            estimate.replaceChildren()
+            if (terms.subtotal !== subtotal) {
+              estimate.textContent = 'Prices changed. Reopen the bag before ordering.'
+              return
+            }
+            savings(estimate, price)
+            line(estimate, 'Estimated delivery', range(terms.fee_min, terms.fee_max))
+            line(estimate, 'Estimated total', range(terms.total_min, terms.total_max))
+          }).catch(() => { estimate.textContent = 'Check availability and final prices at checkout.' })
+        } else line(estimate, 'Estimated delivery', range(catalogue.fees[0], catalogue.fees[1]))
         const checkout = node('a', 'Guest checkout  ↗', 'primary')
         checkout.href = '/checkout'
         if (catalogue.open) summary.append(checkout)

@@ -74,12 +74,32 @@ final class FlowSolver
             return $e;
         };
 
+        // Line-level Stage-2 dual offset: for each line i, let M_opt[i] = max weight w(i, r)
+        // among flexible roles (hi[r] > lo[r], i.e. percent or unused). Shifting every edge
+        // (i -> r) by +M_opt[i] adds the exact constant sum(qty[i] * M_opt[i]) to every feasible
+        // flow and makes EVERY line's best Stage-2 role have cost 0 (zero fragmentation in Stage 2).
+        $lineOptW = array_fill(0, $lineCount, 0);
+        for ($r = 0; $r < $roleCount; $r++) {
+            if ($roles[$r]['hi'] <= $roles[$r]['lo']) {
+                continue;
+            }
+            foreach ($roles[$r]['weights'] as $i => $weight) {
+                if ($weight > $lineOptW[$i]) {
+                    $lineOptW[$i] = $weight;
+                }
+            }
+        }
+        $totalOffset = 0;
+        for ($i = 0; $i < $lineCount; $i++) {
+            $totalOffset += $lines[$i]->quantity * $lineOptW[$i];
+        }
+
         // Source -> Lines
         for ($i = 0; $i < $lineCount; $i++) {
             $addEdge($src, $lineBase + $i, $lines[$i]->quantity, 0);
         }
 
-        // Lines -> Roles (cost = -weight so min-cost maximizes exact benefit)
+        // Lines -> Roles (shifted cost = M_opt[i] - weight)
         /** @var list<array<int, int>> $lineRoleEdge */
         $lineRoleEdge = array_fill(0, $lineCount, []);
         $roleMinCost = array_fill(0, $roleCount, 0);
@@ -88,7 +108,7 @@ final class FlowSolver
         for ($r = 0; $r < $roleCount; $r++) {
             $roleNode = $roleBase + $r;
             foreach ($roles[$r]['weights'] as $i => $weight) {
-                $edgeCost = -$weight;
+                $edgeCost = $lineOptW[$i] - $weight;
                 $e = $addEdge($lineBase + $i, $roleNode, $lines[$i]->quantity, $edgeCost);
                 $lineRoleEdge[$i][$r] = $e;
                 if (! $roleHasEdge[$r] || $edgeCost < $roleMinCost[$r]) {
@@ -113,7 +133,7 @@ final class FlowSolver
             }
         }
 
-        // DAG initial potentials: every forward edge has reduced cost >= 0.
+        // Exact O(E) DAG initial potentials: every forward edge has reduced cost >= 0.
         $pi = array_fill(0, $nodeCount, 0);
         for ($r = 0; $r < $roleCount; $r++) {
             $pi[$roleBase + $r] = $roleMinCost[$r];
@@ -191,13 +211,15 @@ final class FlowSolver
         }
 
         return [
-            'benefit_bps' => -$totalCost,
+            'benefit_bps' => $totalOffset - $totalCost,
             'flow' => $flow,
         ];
     }
 
     /**
-     * Successive shortest paths with dense Dijkstra + Edmonds-Karp clamped Johnson potentials.
+     * Primal-dual Min-Cost Max-Flow: inline binary-heap Dijkstra with clamped Johnson
+     * potentials, followed by ZKW tight-edge blocking-flow DFS pushing all lines along
+     * zero-reduced-cost paths in each phase.
      *
      * @param  list<list<int>>  $adj
      * @param  list<int>  $to
@@ -220,41 +242,67 @@ final class FlowSolver
         $totalCost = 0;
 
         while ($pushed < $need) {
+            // Inline binary min-heap Dijkstra on reduced costs rc >= 0.
             $dist = array_fill(0, $nodeCount, PHP_INT_MAX);
-            $visited = array_fill(0, $nodeCount, false);
-            $parentNode = array_fill(0, $nodeCount, -1);
-            $parentEdge = array_fill(0, $nodeCount, -1);
             $dist[$src] = 0;
+            $hDist = [0];
+            $hNode = [$src];
+            $hSize = 1;
 
-            for ($step = 0; $step < $nodeCount; $step++) {
-                $u = -1;
-                $best = PHP_INT_MAX;
-                for ($v = 0; $v < $nodeCount; $v++) {
-                    if (! $visited[$v] && $dist[$v] < $best) {
-                        $best = $dist[$v];
-                        $u = $v;
+            while ($hSize > 0) {
+                $dU = $hDist[0];
+                $u = $hNode[0];
+                $hSize--;
+                if ($hSize > 0) {
+                    $lastD = $hDist[$hSize];
+                    $lastN = $hNode[$hSize];
+                    $idx = 0;
+                    while (true) {
+                        $left = ($idx << 1) + 1;
+                        if ($left >= $hSize) {
+                            break;
+                        }
+                        $right = $left + 1;
+                        $small = ($right < $hSize && $hDist[$right] < $hDist[$left]) ? $right : $left;
+                        if ($lastD <= $hDist[$small]) {
+                            break;
+                        }
+                        $hDist[$idx] = $hDist[$small];
+                        $hNode[$idx] = $hNode[$small];
+                        $idx = $small;
                     }
+                    $hDist[$idx] = $lastD;
+                    $hNode[$idx] = $lastN;
                 }
-                if ($u === -1 || $u === $sink) {
+
+                if ($dU > $dist[$u]) {
+                    continue;
+                }
+                if ($u === $sink) {
                     break;
                 }
-                $visited[$u] = true;
+
                 $piU = $pi[$u];
-                $distU = $dist[$u];
                 foreach ($adj[$u] as $e) {
                     if ($cap[$e] <= 0) {
                         continue;
                     }
                     $v = $to[$e];
-                    if ($visited[$v]) {
-                        continue;
-                    }
-                    $rc = $cost[$e] + $piU - $pi[$v];
-                    $cand = $distU + $rc;
+                    $cand = $dU + $cost[$e] + $piU - $pi[$v];
                     if ($cand < $dist[$v]) {
                         $dist[$v] = $cand;
-                        $parentNode[$v] = $u;
-                        $parentEdge[$v] = $e;
+                        $pos = $hSize++;
+                        while ($pos > 0) {
+                            $parent = ($pos - 1) >> 1;
+                            if ($hDist[$parent] <= $cand) {
+                                break;
+                            }
+                            $hDist[$pos] = $hDist[$parent];
+                            $hNode[$pos] = $hNode[$parent];
+                            $pos = $parent;
+                        }
+                        $hDist[$pos] = $cand;
+                        $hNode[$pos] = $v;
                     }
                 }
             }
@@ -269,31 +317,127 @@ final class FlowSolver
                 $pi[$v] += $dist[$v] < $sinkDist ? $dist[$v] : $sinkDist;
             }
 
-            $delta = $need - $pushed;
-            $cur = $sink;
-            $pathCost = 0;
-            while ($cur !== $src) {
-                $e = $parentEdge[$cur];
-                if ($cap[$e] < $delta) {
-                    $delta = $cap[$e];
+            // Dinic level-graph blocking flow over tight (rc === 0) edges.
+            // Strict level progression ($level[$v] === $level[$u] + 1) eliminates zero-cost cycles
+            // with zero closure allocations and guaranteed polynomial phase time.
+            $pathUnitCost = $pi[$sink] - $pi[$src];
+            $phasePushed = 0;
+
+            while ($pushed + $phasePushed < $need) {
+                $level = array_fill(0, $nodeCount, -1);
+                $level[$src] = 0;
+                $queue = [$src];
+                $qHead = 0;
+
+                while ($qHead < count($queue)) {
+                    $u = $queue[$qHead++];
+                    if ($u === $sink) {
+                        continue;
+                    }
+                    $piU = $pi[$u];
+                    $nextLvl = $level[$u] + 1;
+                    foreach ($adj[$u] as $e) {
+                        if ($cap[$e] <= 0) {
+                            continue;
+                        }
+                        $v = $to[$e];
+                        if ($level[$v] !== -1 || ($cost[$e] + $piU - $pi[$v]) !== 0) {
+                            continue;
+                        }
+                        $level[$v] = $nextLvl;
+                        $queue[] = $v;
+                    }
                 }
-                $pathCost += $cost[$e];
-                $cur = $parentNode[$cur];
+
+                if ($level[$sink] === -1) {
+                    break;
+                }
+
+                $iter = array_fill(0, $nodeCount, 0);
+                while ($pushed + $phasePushed < $need) {
+                    $f = self::dinicDfs(
+                        $src,
+                        $sink,
+                        $need - $pushed - $phasePushed,
+                        $adj,
+                        $to,
+                        $cap,
+                        $cost,
+                        $pi,
+                        $level,
+                        $iter,
+                    );
+                    if ($f <= 0) {
+                        break;
+                    }
+                    $phasePushed += $f;
+                }
             }
 
-            $cur = $sink;
-            while ($cur !== $src) {
-                $e = $parentEdge[$cur];
-                $cap[$e] -= $delta;
-                $cap[$e ^ 1] += $delta;
-                $cur = $parentNode[$cur];
+            if ($phasePushed === 0) {
+                return null;
             }
 
-            $pushed += $delta;
-            $totalCost += $delta * $pathCost;
+            $pushed += $phasePushed;
+            $totalCost += $phasePushed * $pathUnitCost;
         }
 
         return $totalCost;
+    }
+
+    /**
+     * @param  list<list<int>>  $adj
+     * @param  list<int>  $to
+     * @param  array<int, int>  $cap
+     * @param  list<int>  $cost
+     * @param  array<int, int>  $pi
+     * @param  list<int>  $level
+     * @param  array<int, int>  $iter
+     */
+    private static function dinicDfs(
+        int $u,
+        int $sink,
+        int $limit,
+        array $adj,
+        array $to,
+        array &$cap,
+        array $cost,
+        array $pi,
+        array $level,
+        array &$iter,
+    ): int {
+        if ($u === $sink) {
+            return $limit;
+        }
+
+        $sent = 0;
+        $adjU = $adj[$u];
+        $deg = count($adjU);
+        $piU = $pi[$u];
+        $wantLvl = $level[$u] + 1;
+
+        for (; $iter[$u] < $deg; $iter[$u]++) {
+            $e = $adjU[$iter[$u]];
+            if ($cap[$e] <= 0) {
+                continue;
+            }
+            $v = $to[$e];
+            if ($level[$v] !== $wantLvl || ($cost[$e] + $piU - $pi[$v]) !== 0) {
+                continue;
+            }
+            $allow = $limit - $sent;
+            $f = self::dinicDfs($v, $sink, $cap[$e] < $allow ? $cap[$e] : $allow, $adj, $to, $cap, $cost, $pi, $level, $iter);
+            if ($f > 0) {
+                $cap[$e] -= $f;
+                $cap[$e ^ 1] += $f;
+                $sent += $f;
+                if ($sent === $limit) {
+                    return $sent;
+                }
+            }
+        }
+
+        return $sent;
     }
 
     /**

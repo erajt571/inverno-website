@@ -16,12 +16,13 @@ final class Workload
 
     public const MAX_PUBLISHED_CAMPAIGNS = 32;
 
-    // Supported exact stacking and solver complexity limits (calibrated by pinned benchmarks).
+    // Supported exact stacking and solver complexity limits (calibrated by pinned PHP 8.4.28 benchmarks
+    // so worst-case 100-row / 9,999-unit baskets stay bounded well within A07 checkout latency targets).
     public const MAX_STACK_MERCHANDISE_RULES = 3;
 
     public const MAX_COMPATIBLE_COMBINATIONS = 64;
 
-    public const MAX_FLOW_SOLVES = 256;
+    public const MAX_FLOW_SOLVES = 128;
 
     /** @return array<string, int> */
     public static function limits(): array
@@ -83,6 +84,8 @@ final class Workload
         $maxStackMerchandise = 0;
         $estimatedFlowSolves = 0;
         $cliques = [];
+        /** @var array<string, bool> $countedMerchSubsets */
+        $countedMerchSubsets = [];
         $aborted = false;
 
         $candidates = array_keys($ordered);
@@ -92,6 +95,7 @@ final class Workload
             &$maxStackMerchandise,
             &$estimatedFlowSolves,
             &$cliques,
+            &$countedMerchSubsets,
             &$violations,
             &$aborted,
             $ordered,
@@ -132,18 +136,26 @@ final class Workload
                     }
 
                     $cliqueRules = array_map(static fn (int $i): RuleDefinition => $ordered[$i], $nextClique);
-                    $cost = self::cliqueFlowSolves($cliqueRules);
-                    if ($cost > self::MAX_FLOW_SOLVES - $estimatedFlowSolves) {
-                        $estimatedFlowSolves = self::MAX_FLOW_SOLVES + 1;
-                        $violations[] = [
-                            'code' => 'max_flow_solves',
-                            'message' => 'Worst-case exact solver workload exceeds maximum of '.self::MAX_FLOW_SOLVES.' flow evaluations.',
-                        ];
-                        $aborted = true;
+                    // Deduplicate unique merchandise subsets across delivery variants (AdvancedEvaluator solves each once).
+                    $merchOnly = array_values(array_filter($cliqueRules, static fn (RuleDefinition $r): bool => $r->isMerchandise()));
+                    if (count($merchOnly) >= 2) {
+                        $merchKey = implode(',', array_map(static fn (RuleDefinition $r): string => (string) $r->campaign, $merchOnly));
+                        if (! isset($countedMerchSubsets[$merchKey])) {
+                            $countedMerchSubsets[$merchKey] = true;
+                            $cost = self::cliqueFlowSolves($merchOnly);
+                            if ($cost > self::MAX_FLOW_SOLVES - $estimatedFlowSolves) {
+                                $estimatedFlowSolves = self::MAX_FLOW_SOLVES + 1;
+                                $violations[] = [
+                                    'code' => 'max_flow_solves',
+                                    'message' => 'Worst-case exact solver workload exceeds maximum of '.self::MAX_FLOW_SOLVES.' flow evaluations.',
+                                ];
+                                $aborted = true;
 
-                        return;
+                                return;
+                            }
+                            $estimatedFlowSolves += $cost;
+                        }
                     }
-                    $estimatedFlowSolves += $cost;
                     $cliques[] = array_map(static fn (RuleDefinition $r): int => $r->campaign, $cliqueRules);
                 }
 

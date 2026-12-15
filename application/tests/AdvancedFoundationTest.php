@@ -294,14 +294,31 @@ final class AdvancedFoundationTest extends TestCase
         self::assertFalse($r33->valid);
         self::assertSame('max_published_campaigns', $r33->violations[0]['code']);
 
-        // Excessive overlapping repetition budget rejected
+        // Exact MAX_FLOW_SOLVES=128 boundary: 127 accepted, 129+ rejected
+        $bxOkA = RuleDefinition::fromArray([
+            'campaign' => 1, 'version' => 1, 'name' => 'OkA', 'type' => 'bxgy',
+            'reward_type' => 'percent', 'value' => 5000, 'buy_quantity' => 1, 'get_quantity' => 1, 'max_repetitions' => 2,
+        ]);
+        $bxOkB = RuleDefinition::fromArray([
+            'campaign' => 2, 'version' => 1, 'name' => 'OkB', 'type' => 'bxgy',
+            'reward_type' => 'fixed', 'value' => 40000, 'buy_quantity' => 1, 'get_quantity' => 1, 'max_repetitions' => 3,
+        ]);
+        $mixOkC = RuleDefinition::fromArray([
+            'campaign' => 3, 'version' => 1, 'name' => 'OkC', 'type' => 'mix_match',
+            'reward_type' => 'percent', 'value' => 2500, 'bundle_quantity' => 2, 'max_repetitions' => 25,
+        ]);
+        $okBoundary = Workload::analyze([$bxOkA, $bxOkB, $mixOkC], Compatibility::fromPairs([[1, 2], [1, 3], [2, 3]], [$bxOkA, $bxOkB, $mixOkC]));
+        self::assertTrue($okBoundary->valid);
+        self::assertSame(127, $okBoundary->estimatedFlowSolves);
+
+        // Excessive overlapping repetition budget rejected (> MAX_FLOW_SOLVES = 128)
         $bx1 = RuleDefinition::fromArray([
             'campaign' => 1, 'version' => 1, 'name' => 'B1', 'type' => 'bxgy',
-            'reward_type' => 'percent', 'value' => 5000, 'buy_quantity' => 1, 'get_quantity' => 1, 'max_repetitions' => 50,
+            'reward_type' => 'percent', 'value' => 5000, 'buy_quantity' => 1, 'get_quantity' => 1, 'max_repetitions' => 12,
         ]);
         $bx2 = RuleDefinition::fromArray([
             'campaign' => 2, 'version' => 1, 'name' => 'B2', 'type' => 'bxgy',
-            'reward_type' => 'percent', 'value' => 5000, 'buy_quantity' => 1, 'get_quantity' => 1, 'max_repetitions' => 50,
+            'reward_type' => 'percent', 'value' => 5000, 'buy_quantity' => 1, 'get_quantity' => 1, 'max_repetitions' => 500,
         ]);
         $repReport = Workload::analyze([$bx1, $bx2], Compatibility::fromPairs([[1, 2]], [$bx1, $bx2]));
         self::assertFalse($repReport->valid);

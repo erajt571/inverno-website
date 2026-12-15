@@ -301,21 +301,63 @@ final class SingleRuleSolver
             return $sol;
         }
 
-        // spend > 0: exact evaluation over all feasible k in [1..kTop] using O(log N) inner m-search.
+        // spend > 0: first test the exact unconstrained optimum (O(log K * log N));
+        // if it already meets $spendTaka, it is provably globally optimal (with zero linear scan).
         $bothPref = self::buildBenefitAndPricePrefix($lines, $both, $rule);
         $rOnlyPref = self::buildBenefitAndPricePrefix($lines, $rOnly, $rule);
         $qOnlyPref = self::buildPricePrefix($lines, $qOnly);
+
+        $evalUnconstrainedK = static function (int $k) use ($x, $y, $nQ, $nR, $nQR, $bothPref, $rOnlyPref): array {
+            $rNeed = $k * $y;
+            $mMin = max(0, $rNeed - $nR);
+            $mMax = min($rNeed, $nQR, $nQ + $nQR - $k * $x);
+            $lo = $mMin;
+            $hi = $mMax;
+            while ($lo < $hi) {
+                $mid = intdiv($lo + $hi, 2);
+                $v1 = self::bpBenefitLookup($bothPref, $mid) + self::bpBenefitLookup($rOnlyPref, $rNeed - $mid);
+                $v2 = self::bpBenefitLookup($bothPref, $mid + 1) + self::bpBenefitLookup($rOnlyPref, $rNeed - $mid - 1);
+                if ($v1 >= $v2) {
+                    $hi = $mid;
+                } else {
+                    $lo = $mid + 1;
+                }
+            }
+
+            return ['benefit' => self::bpBenefitLookup($bothPref, $lo) + self::bpBenefitLookup($rOnlyPref, $rNeed - $lo), 'm' => $lo];
+        };
+
+        $uLo = 1;
+        $uHi = $kTop;
+        while ($uLo < $uHi) {
+            $mid = intdiv($uLo + $uHi, 2);
+            if ($evalUnconstrainedK($mid)['benefit'] >= $evalUnconstrainedK($mid + 1)['benefit']) {
+                $uHi = $mid;
+            } else {
+                $uLo = $mid + 1;
+            }
+        }
+        $unconstrainedBest = self::bestBxGyWithSpend($uLo * $x, $uLo * $y, $nQ, $nR, $nQR, $spendTaka, $bothPref, $rOnlyPref, $qOnlyPref);
+        $uOpt = $evalUnconstrainedK($uLo);
 
         $bestK = 0;
         $bestBenefit = 0;
         $bestM = 0;
 
-        for ($k = 1; $k <= $kTop; $k++) {
-            $res = self::bestBxGyWithSpend($k * $x, $k * $y, $nQ, $nR, $nQR, $spendTaka, $bothPref, $rOnlyPref, $qOnlyPref);
-            if ($res !== null && $res['benefit'] > $bestBenefit) {
-                $bestBenefit = $res['benefit'];
-                $bestK = $k;
-                $bestM = $res['m'];
+        if ($unconstrainedBest !== null && $unconstrainedBest['benefit'] === $uOpt['benefit']) {
+            // Unconstrained global optimum satisfies spend -> guaranteed globally optimal and smallest k!
+            $bestK = $uLo;
+            $bestBenefit = $unconstrainedBest['benefit'];
+            $bestM = $unconstrainedBest['m'];
+        } else {
+            // Spend actively constrains k: exact scan over [1..kTop] using fast bestBxGyWithSpend.
+            for ($k = 1; $k <= $kTop; $k++) {
+                $res = self::bestBxGyWithSpend($k * $x, $k * $y, $nQ, $nR, $nQR, $spendTaka, $bothPref, $rOnlyPref, $qOnlyPref);
+                if ($res !== null && $res['benefit'] > $bestBenefit) {
+                    $bestBenefit = $res['benefit'];
+                    $bestK = $k;
+                    $bestM = $res['m'];
+                }
             }
         }
 
@@ -443,6 +485,21 @@ final class SingleRuleSolver
 
             return $rOnlyPrice + self::bpPriceLookup($bothPref, $m + $lo) + self::pricePrefixLookup($qOnlyPref, $qNeed - $lo);
         };
+
+        // Fast check: maximize concave benefitAt(m) first; if unconstrained peak mB satisfies spend, return immediately!
+        $bLo = $mMin;
+        $bHi = $mMax;
+        while ($bLo < $bHi) {
+            $mid = intdiv($bLo + $bHi, 2);
+            if ($benefitAt($mid) >= $benefitAt($mid + 1)) {
+                $bHi = $mid;
+            } else {
+                $bLo = $mid + 1;
+            }
+        }
+        if ($spendAt($bLo) >= $spendTaka) {
+            return ['benefit' => $benefitAt($bLo), 'm' => $bLo];
+        }
 
         // 1. Find peak mS of concave spendAt(m) on [mMin, mMax].
         $lo = $mMin;

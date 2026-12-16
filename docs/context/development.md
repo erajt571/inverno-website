@@ -925,3 +925,12 @@ Planning snapshot: dd6c7a59a6d1c6242d9cf6c43908d708159f1c01
 - Verdict: P4 exit development acceptance on HOLD until M1 is corrected and its delta independently reviewed; everything else in scope is accepted. Device, media rights/legal, worker/host, backup/restore, performance and launch remain separate gates. No code change, merge, activation, deployment, spend or P5/P6; PR #10 remains draft.
 
 Planning snapshot: 926ed3db1e98745d1debfcd4f960aad04d1a8a54
+
+## 2026-12-16 — P4R checkpoint 1, synthetic verification
+
+- Draft PR #10, codex/p4-business-operations 74848516c6a1733d2334c9988cd94b11ad5a78e3 confirmed on GitHub branch and PR head, clean tree. Started at 166472e, approval 6e35108, initial context 0543d1a. Rechecked planning 787d06ecda69d592049d624c3270f2b10e3d3818. The allowance update did not change scope.
+- M1/L5 migration 027 adds immutable per-original decisions, publication binding and worker cycle offset without inferred rights. Studio confirmation separate from processing. Approval changes invalidate proofs and old releases. Public delivery checks live selection, current grant and bytes, no-store including Range. Legacy manifest MP4 path closed, poster retained. Private preview retained. L1 preflight and conservative rollback cleanup under file lock. L3 three claims per cycle, explicit attempt-bound retry and expiry fencing.
+- Pinned PHP 8.4.28/MariaDB 11.4 migration 026 to 027, empty downgrade/reapply, fresh migrations, history refusal, PublicationTest 12/929. Separate FFmpeg synthetic 12/953 including competing lease. Pint 188, PHPStan, typecheck, build, Composer/npm audits and staged Gitleaks passed. Edge synthetic journeys 320/390 with film withdrawal, reduced motion and reapproval, 1366 still only. No device, real asset, host or CDN qualification.
+- Checkpoint 2 and final hosted verification pending. Independent P4 acceptance remains on hold. No merge, deployment, activation or P5/P6.
+
+Planning snapshot: 24090caf5a45637e0b3fef2cefd8afb89d5d0a4e

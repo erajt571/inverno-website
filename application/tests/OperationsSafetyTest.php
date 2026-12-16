@@ -275,6 +275,8 @@ final class OperationsSafetyTest extends OwnerTestCase
         self::assertNull(Status::owner());
         config(['operations.monitor' => true]);
         self::assertSame('Service needs attention', self::ownerTitle());
+        // The line never asserts data integrity that missing or failed evidence cannot prove.
+        self::assertStringNotContainsStringIgnoringCase('lost', json_encode(Status::owner(), JSON_THROW_ON_ERROR));
         config(['operations.monitor' => false]);
 
         // Refused sign-ins are counted per hour without any address or device detail.

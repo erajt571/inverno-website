@@ -48,7 +48,7 @@ final class Status
         $signIn = array_values(array_filter($report['checks'], fn ($c) => $c['name'] === 'sign-in'))[0];
         if (config('operations.monitor') === true && $report['state'] !== 'normal') {
             return ['state' => $report['state'], 'title' => 'Service needs attention',
-                'action' => 'Nothing is lost. Ask your technical helper to check the service status.'];
+                'action' => 'A background check needs a look. Run the service status check, or ask whoever looks after the service.'];
         }
         if ($signIn['state'] !== 'normal') {
             return ['state' => 'attention', 'title' => 'Several sign-in attempts were refused',

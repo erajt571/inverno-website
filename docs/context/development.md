@@ -985,3 +985,21 @@ Planning snapshot: fff352abf353dda1332a93f6fad2768388815ef6
 - Working tree clean, nothing unpushed. No merge, deployment, activation, real data, rights approval or P5/P6 work. Independent delta acceptance of both the Codex and Claude P4R work is still required. This entry is not self-certification.
 
 Planning snapshot: 0c7f91a2aaebe4b966d3e9ae8697cba66254324a
+
+## 2026-12-16 — P4 merged and verified on main (Claude Code Opus High, exclusive writer)
+
+- Consumed context 4e43b081726b9cb26af870ae43454a1a87a38cb8: protocol d3b8b92, planning 49b192e, development 5f80398, Studio f400979, architecture bc8774c, audit 4bbd80c, baseline e934e81. Owner approval for the exact-head P4 merge and P5A is at planning "2026-12-16 — P5A explicitly approved".
+- Preflight: one local checkout, clean, no stash, no extra worktree, no unpushed commits. No other writer active. The P4R compose project was left untouched; verification used a separate compose project.
+- PR #10 before merge: draft, open, head 92ce655b6b0ac85a3de4a25af8273e48a8b93f49, base 9cac7cdb529b033b77dfae83b3826c97b6d901c9, mergeable CLEAN. Required check Foundation 49828473694 (job 153529744641) succeeded on that head; it tested merge 7700943 of that head into that base.
+- Marked ready, then merged with `--merge --match-head-commit 92ce655b…`. No squash, rebase or force push.
+- Main is merge e43fa51c7dff7eed858bbefa35f021d669972d7a, parents 9cac7cd and 92ce655 in that order. Main tree 175a25c2fc055140e156d627aba9718bd97922af equals the accepted head's tree. Local main fast-forwarded and clean.
+- Foundation runs on pull requests only, so there is no hosted run for the merge commit. Because the tree is identical, the exact-head hosted run covers it. As an extra check, the full pinned check.sh ran locally on e43fa51 with a fresh MariaDB 11.4 and PHP 8.4.28:
+  - Composer validate and audit, npm audit, Pint (188 files), PHPStan, typecheck, build, and migrate/rollback/reapply all passed.
+  - Intentional failure control rejected (1).
+  - Tests: 1/9 + 1/14 + 1/76 + 267/31187 = 270 tests / 31,286 assertions, the same counts as the accepted head.
+  - The Chrome steps were not rerun locally. They passed in the hosted run for the identical tree.
+- P4 is closed. No deployment, activation, real data or P5B. Next: P5A on a new draft PR from verified main.
+
+Planning snapshot: 4e43b081726b9cb26af870ae43454a1a87a38cb8
+
+Planning snapshot: 4e43b081726b9cb26af870ae43454a1a87a38cb8

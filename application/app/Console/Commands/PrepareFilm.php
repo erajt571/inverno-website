@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Catalogue\Film;
 use App\Operations\Heartbeat;
+use App\Operations\Pause;
 use Illuminate\Console\Command;
 use Throwable;
 
@@ -15,6 +16,11 @@ final class PrepareFilm extends Command
 
     public function handle(): int
     {
+        if (Pause::active()) {
+            $this->warn('Paused after a restore. Run ops:resume once the copy is verified.');
+
+            return self::FAILURE;
+        }
         try {
             $worked = Film::work();
         } catch (Throwable $e) {

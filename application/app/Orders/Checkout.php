@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Orders;
 
+use App\Operations\Pause;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 
@@ -22,7 +23,7 @@ final class Checkout
     {
         if (config('commerce.enabled') !== true || ! app()->environment('testing')
             || DB::connection()->getDatabaseName() !== 'inverno_testing' || config('database.connections.mariadb.host') !== 'sql'
-            || self::key() === null || config('commerce.restore_epoch') < 1) {
+            || self::key() === null || config('commerce.restore_epoch') < 1 || Pause::active()) {
             return false;
         }
         $zones = config('commerce.zones');

@@ -35,3 +35,20 @@ Limitations: real proxy chains, CGNAT budgets and upstream log redaction need ho
 | Legal 90-day access proposal | Unchanged and gated; no active or unresolved link expires | — |
 
 Limitations: key custody, the secret store and the identity proof used by the custodian are procedural and need host and owner qualification. Migration 012's historical name backfill still uses the key in force when it ran; it touches only databases upgraded from before 012.
+
+## Checkpoint A3 — encrypted backup, isolated restore and resilience
+
+| Requirement | Implementation | Evidence (`tests/BackupRestoreTest.php`, group `p5-recovery`, runs last over the whole populated suite history) |
+|---|---|---|
+| Consistent snapshot incl. schema and triggers, media, manifest, release metadata | `Backup`: one `START TRANSACTION WITH CONSISTENT SNAPSHOT`; `SHOW CREATE TABLE/TRIGGER`; media objects under the store lock; manifest with counts, hashes, migrations and `APP_RELEASE` | `test_backup_and_timed_isolated_restore_preserve_history_and_fence_every_epoch` |
+| Independent encryption and authentication, offline key custody | Per-backup secretstream key sealed to an offline X25519 key; Ed25519-signed manifest; server holds no decryption key (Status critical if it does) | No plaintext contact, phone, reference or note in any backup file |
+| Atomic completion, no delete until verified | `.partial-` folder, read-back hash check, single rename; retention only on verified records and only with `BACKUP_RETENTION=true` | Lease-loss and disk cases leave no folder; retention lists candidates and deletes nothing |
+| Wrong key, corrupt, truncated, missing, partial DDL, interrupted | Two-pass restore: authenticate every byte, then load; target must be separate and empty; paused from the first table | Wrong box key, wrong verify key, flipped byte, edited manifest, missing part, truncated stream with a re-signed manifest, live target, live media folder, non-empty target, interruption after `orders` |
+| Invariants after restore | Tables first, rows, triggers last; counts re-checked | `CHECKSUM TABLE` identical for every historical table (orders, revisions, lines, seals, stock, reservations, promotion allocations, payments, refunds, corrections, REDX, publication rights, media, lookup projections, operations), identical triggers, media digests, Studio search and `RedxBook` on the copy |
+| Fencing and controlled resume | Sessions, cache, locks and heartbeats cleared; owner epoch raised; grant cancelled; guest floor raised; paused until `ops:resume` | Writes 503, stale guest epoch 503, Status critical, `ops:resume` confirmation |
+| Post-snapshot reconciliation without duplicates | Operation idempotency plus guest fencing | Replay of a restored order: 403 and no new order; lost order entered once, replay idempotent |
+| Missed cron, lease failure, overlap, disk/quota, clock | Heartbeat thresholds 8 h / 24 h; six-hour lease; free-space floor; backward-clock refusal | `test_overlap_lease_loss_clock_disk_missed_schedule_and_retention_fail_safe` |
+| Synthetic RPO/RTO | Six-hourly schedule (worst-case RPO 6 h); timed restore | `storage/logs/p5a-drill.json`, printed at the end of `dev/test.sh` |
+| Staging, least privilege, no automatic deployment | Runbook sections 12–13 | — |
+
+Limitations: synthetic data and a single local MariaDB only. Real host disks, cron, NTP, shared-hosting limits, off-host copy, custodian key storage, legal retention and an actual timed restore on the chosen host need P5B qualification.

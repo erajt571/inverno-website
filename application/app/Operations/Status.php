@@ -35,6 +35,14 @@ final class Status
             "$failed refused or throttled Studio sign-in events in 24 hours; {$refused['guest-throttled']} throttled shop windows");
         $proxies = count(Proxies::allowlist());
         $checks[] = self::check('proxies', 'normal', $proxies ? "$proxies trusted proxy entries" : 'No forwarded headers trusted');
+        $checks[] = Pause::active()
+            ? self::check('restore', 'critical', DB::table('ops_state')->where('id', 1)->value('restored_from') === null
+                ? 'Restore did not finish; restore again into an empty database' : 'Writes paused after a restore until ops:resume')
+            : self::check('restore', 'normal', 'Writes enabled');
+        // The decryption key belongs offline with the custodian, never on the live server.
+        if (is_string(config('operations.backup.secret_key')) && config('operations.backup.secret_key') !== '' && config('operations.backup.enabled') === true) {
+            $checks[] = self::check('backup key', 'critical', 'The backup decryption key is configured on this server');
+        }
         $state = array_reduce($checks, fn ($worst, $c) => self::RANK[$c['state']] > self::RANK[$worst] ? $c['state'] : $worst, 'normal');
 
         return ['state' => $state, 'checks' => $checks];

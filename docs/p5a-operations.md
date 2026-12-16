@@ -81,3 +81,75 @@ All actions run from a server shell after the custodian has verified the owner i
 - Phone lost, backup passkey still held: the owner uses Studio “revoke other keys and sessions” from the backup, or the operator runs `owner:access lock --keep=<backup id>`. Without `--keep`, `lock` revokes every session only and keeps all passkeys.
 - Both devices lost: `owner:access recover` revokes every passkey and session, raises the owner epoch, and prints one enrolment grant valid for 10 minutes. Transfer it privately; the owner opens `/enrol` on a verified new device and adds a backup passkey straight away. A lost or expired grant needs another `recover`.
 - Stop if the owner's identity cannot be established. A restored database never revives old sessions: a restore raises the owner epoch and cancels any open grant (section 9).
+
+## 9. Encrypted backup
+
+`php artisan ops:backup` writes one backup folder. It runs every six hours from the scheduler once `BACKUP_ENABLED=true`, so the worst-case loss window is six hours against the 24-hour target. Status warns after 8 hours without a successful backup and is critical after 24.
+
+- Content: one consistent `REPEATABLE READ` snapshot of every table's schema and rows, every trigger, the migration list and the release id (`APP_RELEASE`), plus every private media object referenced by `media_files`. Sessions, cache and cache locks are recreated empty, never copied. Views, routines or events stop the backup (`schema`) because the format does not cover them. Release artifacts (`storage/app/edition`, prepared sources) are rebuilt from Git, not backed up.
+- Encryption: a fresh random key per backup encrypts `database.bin` and `media.bin` as authenticated libsodium secretstreams, so tampering, reordering and truncation are all detected. That key is sealed to `BACKUP_PUBLIC_KEY` (X25519). `manifest.json` lists table row counts and hashes, media digests, part hashes and the sealed key, and is signed with `BACKUP_SIGNING_KEY` (Ed25519). The server can create backups but cannot read them: `BACKUP_SECRET_KEY` stays offline with the custodian, and Status is critical if it is ever configured on a server that runs backups.
+- Atomic completion: everything is written to `.partial-<id>`, flushed, re-read and hash-checked, then published by one rename. A failure removes the partial folder, records a short code in `ops_backups` and the backup heartbeat, and never leaves a folder that looks complete.
+- Fail safe: a second run while one holds the six-hour lease stops (`overlap`); a lost lease before publication stops (`lease`); a database clock earlier than the last backup stops (`clock`); a missing or unwritable destination, or free space below `BACKUP_MIN_FREE_MB` (default 512), stops (`disk`); a missing or damaged media object stops (`media`).
+- Lock order: media objects are staged and written before the database transaction that references them, and never change afterwards. The backup reads the database snapshot without locking rows, so owner, guest and worker writes continue; it then copies the referenced objects under the media store lock, which maintenance and quarantine also take first. No freeze is needed.
+- Not backups: CSV or spreadsheet exports, a database dump without triggers, or any copy in a public or shared bucket.
+- Config metadata: host names, the guest restore epoch, lookup key versions (never keys), whether checkout and the film worker are enabled, and PHP and MariaDB versions. No secret is recorded.
+- Destination: `BACKUP_PATH` is a local folder on a different disk or mount from the database and media. An off-host copy (for example an encrypted pull by the custodian) is a separate, gated decision. The files are already encrypted and signed, so any copy method only needs to preserve bytes.
+- Retention (provisional, subject to legal review): keep the newest verified backup of each of the last 14 days, 8 weeks and 3 months, and never the newest one. `ops:backup --prune` lists candidates. Deletion runs only with `--apply` and `BACKUP_RETENTION=true`, and only on backups recorded as verified.
+
+Key setup on a trusted offline machine (once):
+
+```sh
+php -r '$b = sodium_crypto_box_keypair(); $s = sodium_crypto_sign_keypair();
+echo "BACKUP_PUBLIC_KEY=", base64_encode(sodium_crypto_box_publickey($b)), "\n";
+echo "BACKUP_SECRET_KEY=", base64_encode(sodium_crypto_box_secretkey($b)), "   # offline only\n";
+echo "BACKUP_SIGNING_KEY=", base64_encode(sodium_crypto_sign_secretkey($s)), "\n";
+echo "BACKUP_VERIFY_KEY=", base64_encode(sodium_crypto_sign_publickey($s)), "\n";'
+```
+
+Store the secret key in at least two offline places held by the custodian (for example a password manager and a printed sealed copy). Without it no backup can be restored.
+
+## 10. Isolated restore drill
+
+Never restore over a live database or media folder. Use a separate host or at least a separate database and folder.
+
+1. Create an empty database and a database user limited to it, and set `RESTORE_DB_DATABASE` (plus host and user if different) and `BACKUP_SECRET_KEY`, `BACKUP_PUBLIC_KEY` and `BACKUP_VERIFY_KEY` on the restore host only.
+2. `php artisan ops:restore <folder> --verify-only` authenticates the signature, unseals the key and reads every byte, checking every row count, hash and media digest. Nothing is written. A wrong key (`key`), edited manifest (`signature`), changed or truncated file (`corrupt`, `truncated`) or missing file (`missing`) stops here.
+3. `php artisan ops:restore <folder> --media=<empty folder>` repeats the check, refuses the live database, a non-empty database and the live or a non-empty media folder (`target`), then creates the tables, loads the rows with foreign-key checks deferred, and creates the triggers last, so historical rows are never re-validated as new writes. The copy is paused from its first restored table onwards.
+4. Fencing: sessions, cache, locks and heartbeats are cleared, the owner epoch is raised, any open enrolment grant is cancelled, and the guest restore floor is raised by one. Nothing issued before the snapshot (owner sessions, guest links, receipt replays) works against the copy. The owner signs in again with a passkey; guest links are replaced by the owner after verifying the requester.
+5. The command prints the elapsed time and the new floor. Set `GUEST_RESTORE_EPOCH` to that floor, move the media folder to `storage/app/private/catalogue`, check Studio (orders, search, balances, settlements, stock, film and media rights), then run `php artisan ops:resume`. Until then every write, retry, checkout and the film worker answer 503 or stop, and Status is critical.
+6. Reconcile anything after the snapshot from its source (Instagram messages, REDX records, payment evidence) by entering it again. A retry of an order already in the snapshot returns no second order; a lost order entered again is idempotent under its new key.
+
+Synthetic drills restore the whole test history in seconds (`storage/logs/p5a-drill.json`). The target for a real operator is a restore within 4 hours, to be measured on the chosen host. After moving the media folder, run `php artisan catalogue:media-audit` (report only) before resuming.
+
+An interrupted restore leaves a paused copy with no `restored_from`; `ops:resume` refuses it. Drop that database and restore again. Run a timed drill at least monthly and after every schema change, and record the elapsed time.
+
+## 11. Clock, scheduler and resilience
+
+- All times are UTC from the database clock. Studio shows dates in Asia/Dhaka and filters days by Dhaka midnight converted to UTC. Status is critical when application and database clocks differ by more than 5 seconds; keep NTP enabled on every host.
+- The scheduler needs cron every minute (`php artisan schedule:run`). A missed schedule shows as attention after the thresholds above, never as normal.
+- REDX settlement rows already fail closed with 409 when their sequence is out of order (`RedxBook`); a restore preserves the sequences exactly, and a backward clock stops the next backup.
+
+## 12. Staging and deployment recipe (private, manual)
+
+There is no automatic deployment. Each step is run by the custodian, and production stays gated.
+
+1. Two database users: a migration user (create, alter, drop, index, references, trigger on the application schema) used only while migrating, and an application user with select, insert, update and delete only. Neither has global privileges or access to other schemas. The restore user is limited to the restore schema.
+2. Private staging uses its own database, media folder, keys and host names, synthetic data only, and `CHECKOUT_ENABLED`, `BACKUP_RETENTION`, `OPS_MONITOR` and the film worker off unless that step is being qualified.
+3. Deploy: back up and verify (`ops:backup`, then `ops:restore --verify-only` off the server), put the site in maintenance, deploy the reviewed commit, `composer install --no-dev`, `php artisan migrate --force` with the migration user, `php artisan config:cache`, run `ops:status`, leave maintenance.
+4. Rollback: prefer a forward fix. Application code can return to the previous release when no migration ran. Migrations refuse to discard protected history, so a database rollback means restoring the pre-deploy backup into a new database (section 10) and switching to it, never `migrate:rollback` on populated data.
+5. Monitoring: an external uptime check on `/health`, a daily look at `ops:status` (or `OPS_MONITOR=true` for the Studio line), and an alert on any non-zero exit code from scheduled commands.
+
+## 13. Incident runbook (owner as custodian)
+
+| Signal | First action |
+|---|---|
+| `/health` 503 | Check that the database is running and reachable; nothing else changes until it answers |
+| Backup attention or critical | Run `ops:backup` by hand and read the short code; fix disk, path, keys or clock; check the cron entry |
+| Clock critical | Fix NTP on the host before any other work |
+| Sign-in refusals line | If it was not the owner, `owner:access lock`, then sign in again with a passkey |
+| Lost phone | Use the backup passkey to revoke other keys and sessions, or `owner:access lock --keep=<backup id>` |
+| Both passkeys lost | Verify identity independently, then `owner:access recover` (section 8) |
+| Suspected key exposure | Rotate the affected key (section 6) and record it; for `BACKUP_SIGNING_KEY` also replace `BACKUP_VERIFY_KEY` on the restore host |
+| Data loss or corruption | Stop writes (maintenance), restore the latest verified backup into a new database (section 10), reconcile from source records, then resume |
+
+Stop and ask for help whenever the owner's identity or the integrity of a backup cannot be established.

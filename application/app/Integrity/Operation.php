@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Integrity;
 
+use App\Operations\Pause;
 use Closure;
 use DomainException;
 use Illuminate\Support\Facades\Crypt;
@@ -34,6 +35,8 @@ final class Operation
         $digest = hash_hmac('sha256', $request, $key);
 
         return DB::transaction(function () use ($id, $digest, $action, $write, $authorize): string {
+            // Writes, retries included, wait for an explicit resume after a restore.
+            abort_if(Pause::active(), 503, 'Service paused');
             // A duplicate insert waits for the competing transaction, even on first use.
             DB::table('operations')->upsert([
                 'id' => $id, 'action' => $action, 'request_digest' => $digest,

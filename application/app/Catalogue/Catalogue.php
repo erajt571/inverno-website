@@ -74,6 +74,8 @@ final class Catalogue
             $content = DB::table('editions')->where('product_id', $id)->where('id', $input['edition'])->value('content');
             abort_unless($content, 404);
             $data = json_decode($content, true, flags: JSON_THROW_ON_ERROR);
+            $assets = array_column($data['gallery'], 'asset');
+            abort_unless(MediaStore::complete($assets) && DB::table('media')->whereIn('id', $assets)->where('rights', 'approved')->sharedLock()->get()->count() === count($assets), 422);
             $data['verified'] = false;
 
             return ['id' => $this->save($data, $op, $old, action: 'restore')];
@@ -89,6 +91,7 @@ final class Catalogue
             }
         } else {
             abort_unless($action === 'archive', 422);
+            Site::beforeArchive($id);
         }
         $this->record($id, $revision + 1, $op, $action, ['edited' => true, 'published' => $edition, 'archived' => $edition === null]);
 

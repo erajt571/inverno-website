@@ -2,16 +2,20 @@
 
 namespace Tests;
 
+use App\Catalogue\Film;
 use App\Catalogue\MediaStore;
 use App\Catalogue\Photograph;
+use App\Catalogue\Site;
 use App\Identity\OwnerAccess;
 use App\Inventory\Inventory;
 use App\Models\User;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Testing\TestResponse;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\Process\Process;
 
 final class PublicationTest extends OwnerTestCase
 {
@@ -70,6 +74,132 @@ final class PublicationTest extends OwnerTestCase
         }
 
         return compact('id', 'publish', 'data', 'asset', 'skus');
+    }
+
+    public function test_site_publication_is_reviewed_bound_to_dependencies_and_restores_only_copy(): void
+    {
+        $this->visit('/sign-in');
+        $this->send('/content', '{}')->assertUnauthorized();
+        $d = $this->draft();
+        $id = $d['id'];
+        $photo = $this->photo();
+        $path = self::SHOP.'/photos/'.$photo.'/320.webp';
+        $seed = DB::table('order_policy')->insertOrIgnore(['id' => 1, 'version' => 1, 'terms' => 'Test policy']);
+        $snapshot = fn () => array_map(fn ($table) => DB::table($table)->count(), ['stock_events', 'reservations', 'orders', 'replacement_holds', 'order_policy']);
+        $counts = $snapshot();
+        $start = Site::read();
+        $version = (int) DB::table('site_state')->value('draft');
+        $change = fn ($data, $key = null) => $this->send('/content', json_encode($data, JSON_THROW_ON_ERROR), key: $key);
+        $draft = Site::blank();
+        $draft['opening'] = array_replace($draft['opening'], ['enabled' => true, 'photo' => $photo, 'alt' => 'Sample image', 'description' => 'Static fallback', 'products' => [$id], 'title' => 'Test campaign']);
+        $draft['collections'][] = ['key' => 'aabbccddeeff0011', 'name' => 'An edit', 'products' => [$id]];
+        $draft['looks'] = $draft['collections'];
+        $save = ['action' => 'save', 'version' => $version];
+        $change($save + ['content' => array_replace($draft, ['instagram' => '../unsafe'])])->assertUnprocessable();
+        $change($save + ['content' => $draft + ['fee' => 1]])->assertUnprocessable();
+        $change($save + ['content' => $draft])->assertOk();
+        $change(['action' => 'review', 'version' => ++$version])->assertUnprocessable();
+        $draft['opening']['poster'] = $photo;
+        $save['version'] = $version;
+        $change($save + ['content' => $draft])->assertOk();
+        $change($save + ['content' => $draft])->assertConflict();
+        $review = ['action' => 'review', 'version' => ++$version];
+        $change($review)->assertUnprocessable();
+        $this->send('/website', $d['publish'])->assertOk();
+        $this->get($path)->assertNotFound();
+        self::assertSame($start, Site::read());
+        $publish = ['action' => 'publish', 'version' => $version, 'approved' => true];
+        $change($publish + ['proof' => 'invented'])->assertConflict();
+        $proof = $change($review)->assertOk()->json('proof');
+        $this->send('/website', json_encode(['action' => 'publish', 'revision' => 2, 'id' => $id], JSON_THROW_ON_ERROR))->assertOk();
+        $change($publish + compact('proof'))->assertConflict();
+        DB::table('media')->where('id', $photo)->update(['rights' => 'pending']);
+        $change($review)->assertUnprocessable();
+        DB::table('media')->where('id', $photo)->update(['rights' => 'approved']);
+        $file = MediaStore::path(DB::table('media_files')->where(['media_id' => $photo, 'file' => 'original'])->value('digest'));
+        $bytes = file_get_contents($file);
+        try {
+            file_put_contents($file, 'damaged');
+            $change($review)->assertUnprocessable();
+        } finally {
+            file_put_contents($file, $bytes);
+        }
+        $proof = $change($review)->assertOk()->json('proof');
+        config(['database.connections.competing' => config('database.connections.mariadb')]);
+        $second = DB::connection('competing');
+        $second->statement('SET SESSION innodb_lock_wait_timeout=0');
+        DB::transaction(function () use ($second, $review, $id, $d) {
+            Site::change($review, 'unused', 1);
+            foreach (['products' => ['id' => $id], 'verified_stock' => ['sku_id' => $d['skus'][0]], 'site_state' => ['id' => 1], 'order_policy' => ['id' => 1]] as $table => $where) {
+                try {
+                    $second->table($table)->where($where)->lockForUpdate()->first();
+                    self::fail('Required lock missing on '.$table);
+                } catch (QueryException $e) {
+                    self::assertSame(1205, $e->errorInfo[1]);
+                }
+            }
+        });
+        $key = bin2hex(random_bytes(32));
+        $publish += compact('proof');
+        $change($publish, $key)->assertOk();
+        $change($publish, $key)->assertOk();
+        $change($publish)->assertConflict();
+        self::assertSame($draft, Site::read());
+        $this->get($path)->assertOk();
+        $archive = json_encode(['action' => 'archive', 'id' => $id, 'revision' => 3], JSON_THROW_ON_ERROR);
+        $this->send('/website', $archive)->assertConflict();
+        $edition = ++$version;
+        $change(['action' => 'save', 'version' => $version, 'content' => $start])->assertOk();
+        $proof = $change(['action' => 'review', 'version' => ++$version])->assertOk()->json('proof');
+        $change(['action' => 'publish', 'version' => $version, 'proof' => $proof, 'approved' => true])->assertOk();
+        $this->get($path)->assertNotFound();
+        $restore = ['action' => 'restore', 'version' => ++$version, 'edition' => $edition];
+        $change($restore)->assertOk();
+        self::assertSame($draft, Site::read(++$version));
+        self::assertSame($start, Site::read());
+        $this->send('/website', $archive)->assertOk();
+        $change(['version' => $version] + $restore)->assertUnprocessable();
+        $change(['action' => 'review', 'version' => $version])->assertUnprocessable();
+        self::assertSame($counts, $snapshot());
+        $change(['action' => 'save', 'version' => $version, 'content' => $start])->assertOk();
+        if ($seed) {
+            DB::table('order_policy')->delete();
+        }
+        $this->expectException(QueryException::class);
+        DB::table('site_editions')->where('version', $edition)->delete();
+    }
+
+    public function test_film_quarantine_and_worker_fail_closed_and_support_retry(): void
+    {
+        $this->loginWith($this->device);
+        $this->send('/films', 'unsafe', 'video/mp4')->assertStatus(415);
+        $fake = pack('N', 32).'ftypisom'.str_repeat("\0", 20).random_bytes(16);
+        $id = $this->send('/films', $fake, 'video/mp4')->assertOk()->json('id');
+        self::assertTrue(Film::work());
+        self::assertSame('failed', DB::table('studio_films')->find($id)->status);
+        $this->send('/films/retry', json_encode(compact('id'), JSON_THROW_ON_ERROR))->assertOk();
+        self::assertTrue(Film::work());
+        self::assertSame(2, DB::table('studio_films')->find($id)->attempt);
+        $this->get(self::SHOP.'/clips/'.$id.'.mp4')->assertNotFound();
+        $this->visit('/clips/'.$id.'.mp4')->assertNotFound();
+
+        // The pinned web image deliberately has no codec dependency.
+        if (getenv('TEST_FILM_WORKER') === '1') {
+            $make = new Process(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=360x640:rate=24', '-t', '1', '-c:v', 'libx264', '-metadata', 'comment='.bin2hex(random_bytes(8)), '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1']);
+            $body = $make->mustRun()->getOutput();
+            $id = $this->send('/films', $body, 'video/mp4')->assertOk()->json('id');
+            self::assertTrue(Film::work());
+            $this->send('/films', $body, 'video/mp4')->assertStatus(429);
+            $this->travel(61)->seconds();
+            $this->send('/films', $body, 'video/mp4')->assertOk()->assertJsonPath('id', $id);
+            $this->travelBack();
+            self::assertFalse(Film::work());
+            $files = Film::verified($id);
+            $clip = '/clips/'.$files[480]['digest'].'.mp4';
+            $this->get(self::SHOP.$clip)->assertNotFound();
+            $this->visit($clip)->assertOk()->assertHeader('Content-Type', 'video/mp4');
+            self::assertContains($id, Film::retained());
+        }
     }
 
     public function test_company_chapter_needs_all_three_published_studio_frames(): void

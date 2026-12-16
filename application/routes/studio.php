@@ -6,6 +6,7 @@ use App\Http\CommerceController;
 use App\Http\EnrolController;
 use App\Http\OwnerOnly;
 use App\Http\PhotoController;
+use App\Http\SiteController;
 use App\Http\Storefront;
 use App\Http\StudioRequest;
 use Illuminate\Support\Facades\Route;
@@ -29,6 +30,10 @@ Route::middleware([StudioRequest::class, Middleware::class])->group(function ():
         Route::get('/session', fn () => Inertia::render('Session', ['authenticated' => true]));
         Route::get('/preview/{id}', [Storefront::class, 'preview'])->whereNumber('id');
         Route::get('/edition/{file}', [Storefront::class, 'asset']);
+        Route::post('/content', [SiteController::class, 'change'])->middleware('throttle:40,1,content');
+        Route::post('/films', [SiteController::class, 'upload'])->name('studio.film.upload')->middleware('throttle:4,1,film');
+        Route::post('/films/retry', [SiteController::class, 'retry'])->middleware('throttle:4,1,film');
+        Route::get('/clips/{digest}.mp4', [SiteController::class, 'clip'])->name('studio.clip');
         Route::get('/website/{id?}', [CatalogueController::class, 'index'])->whereNumber('id');
         Route::post('/website', [CatalogueController::class, 'change']);
         Route::post('/worksheet', [CatalogueController::class, 'worksheet']);

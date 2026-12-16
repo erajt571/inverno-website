@@ -104,7 +104,7 @@ final class Photograph
                 $this->objects = [];
                 // If commit status is ambiguous, leave objects in place for the offline audit.
                 foreach (array_keys($created) as $digest) {
-                    if (! DB::table('media_files')->where('digest', $digest)->exists() && is_file(MediaStore::path($digest))) {
+                    if (! DB::table('media_files')->where('digest', $digest)->exists() && ! DB::table('studio_films')->where('id', $digest)->exists() && is_file(MediaStore::path($digest))) {
                         unlink(MediaStore::path($digest));
                     }
                 }

@@ -38,7 +38,7 @@ final class Piece
             'verified' => 'required|boolean', 'variants' => 'present|array|list|max:100',
             'variants.*' => 'array:size,colour,count,id', 'variants.*.size' => 'nullable|string|max:24', 'variants.*.colour' => 'nullable|string|max:40',
             'variants.*.count' => ['nullable', 'regex:/\A\d{1,6}\z/'],
-            'gallery' => 'present|array|list|max:30', 'gallery.*' => 'array:asset,colour,alt',
+            'gallery' => 'present|array|list|max:30', 'gallery.*' => 'array:asset,colour,alt,focus', 'gallery.*.focus' => 'sometimes|string|in:top,center,bottom,left,right',
             'gallery.*.asset' => ['required', 'string', 'distinct', 'regex:/\A[a-f0-9]{64}\z/'],
             'gallery.*.colour' => 'nullable|string|max:40', 'gallery.*.alt' => 'nullable|string|max:160',
             'chart' => 'present|array|list|max:140', 'chart.*' => 'array:part,size,label,value',

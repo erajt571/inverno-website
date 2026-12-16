@@ -4,7 +4,13 @@ declare(strict_types=1);
 
 namespace Tests;
 
+use App\Catalogue\Site;
 use App\Finance\Ledger;
+use App\Finance\RedxBook;
+use App\Finance\Settlement;
+use App\Identity\OwnerAccess;
+use App\Integrity\Operation;
+use App\Inventory\Inventory;
 use App\Orders\DeliveryRates;
 use App\Orders\Insights;
 use App\Orders\Lifecycle;
@@ -46,7 +52,7 @@ final class InsightsTest extends OrderTestCase
         return $this->send(['action' => 'case', 'case_no' => $no ?: null, 'step' => $step, 'payload' => $payload]);
     }
 
-    private function delivered(int $price, int $quantity, ?int $accepted = null, bool $promotion = false, ?int $gross = null): void
+    private function delivered(int $price, int $quantity, ?int $accepted = null, bool $promotion = false, ?int $gross = null, ?string $day = null): void
     {
         $accepted ??= $quantity;
         $this->sku = $this->piece($price, 5);
@@ -54,14 +60,11 @@ final class InsightsTest extends OrderTestCase
             OfferFixture::publish($this->manual, $this->sku, [], 1);
         }
         $this->items = [['sku' => $this->sku, 'quantity' => $quantity]];
-        $quote = $this->orders->quote($this->web, $this->items, Zone::Inside);
-        $this->ref = $this->orders->submit($this->web, random_bytes(32), $this->body($quote), Zone::Inside)->reference;
-        $this->id = DB::table('orders')->where('reference', $this->ref)->sole()->id;
-        $this->line = DB::table('order_lines')->where('revision_id', DB::table('order_revisions')->where('order_id', $this->id)->sole()->id)->sole()->id;
+        $this->pendingOrder();
         $this->send(['action' => 'confirm', 'version' => 1, 'verified' => null]);
         $this->send(['action' => 'pack', 'version' => 2, 'checked' => true, 'verified' => null]);
         $this->send(['action' => 'dispatch', 'version' => 3, 'tracking' => 'P4F', 'handed_over' => true, 'exact_agreed' => true, 'verified' => null]);
-        $this->send(['action' => 'outcome', 'day' => now('Asia/Dhaka')->toDateString(), 'fee' => 8000, 'agreed' => true,
+        $this->send(['action' => 'outcome', 'day' => $day ?? now('Asia/Dhaka')->toDateString(), 'fee' => 8000, 'agreed' => true,
             'lines' => [['line' => $this->line, 'accepted' => $accepted, 'returning' => $quantity - $accepted, 'missing' => 0]]]);
         $this->send(['action' => 'collection', 'amount' => $gross ?? $price * $accepted + 8000]);
     }
@@ -87,6 +90,199 @@ final class InsightsTest extends OrderTestCase
         $out['shipments'] = $after['accepted_shipments'] - $before['accepted_shipments'];
 
         return $out;
+    }
+
+    public function test_first_listing_needs_publication_evidence_and_respects_dhaka_boundaries(): void
+    {
+        // The fixture has an edition and a live pointer but no publication event.
+        $product = $this->product;
+        $rank = fn (array $report) => array_column($report['ranking']['least'], null, 'product')[$product] ?? null;
+        $today = now('Asia/Dhaka')->toDateString();
+        $current = $this->insights($today, $today);
+        self::assertSame(0, $rank($current)['units']);
+        self::assertNull($rank($current)['new']);
+        self::assertStringContainsString(','.$product.',0,"Unknown","No"', Insights::csv($current));
+
+        $publish = function (string $at) use ($product): void {
+            (new Operation)->run('fixture', 'publish', random_bytes(32), $at, function ($op) use ($product, $at) {
+                DB::table('catalogue_events')->insert(['operation_id' => $op, 'action' => 'publish', 'product_id' => $product,
+                    'revision' => DB::table('products')->find($product)->revision, 'created_at' => $at]);
+
+                return 'published';
+            });
+        };
+        $publish('2025-03-01 18:00:00');
+        $this->publish($product, 119000);
+        $publish('2025-03-02 18:00:00');
+        self::assertNull($rank($this->insights('2025-03-01', '2025-03-01')));
+        $first = $this->insights('2025-03-02', '2025-03-02');
+        self::assertTrue($rank($first)['new']);
+        self::assertSame(0, $rank($first)['units']);
+        self::assertStringContainsString(','.$product.',0,"Yes","No"', Insights::csv($first));
+        self::assertFalse($rank($this->insights('2025-03-03', '2025-03-03'))['new']);
+        DB::table('products')->where('id', $product)->update(['archived' => true, 'published' => null]);
+        self::assertNull($rank($this->insights('2025-03-02', '2025-03-02')));
+        [$start, $end] = Insights::window(['period' => 'custom', 'from' => '2025-03-02', 'to' => '2025-03-02']);
+        $historical = (new \ReflectionMethod(Insights::class, 'rank'))->invoke(null, [$this->sku => 2], $start, $end);
+        foreach (['best', 'least'] as $list) {
+            $row = array_column($historical[$list], null, 'product')[$product];
+            self::assertTrue($row['archived']);
+            self::assertSame(2, $row['units']);
+        }
+    }
+
+    private function pendingOrder(): void
+    {
+        $quote = $this->orders->quote($this->web, $this->items, Zone::Inside);
+        $this->ref = $this->orders->submit($this->web, random_bytes(32), $this->body($quote), Zone::Inside)->reference;
+        $this->id = DB::table('orders')->where('reference', $this->ref)->sole()->id;
+        $this->line = DB::table('order_lines')->where('revision_id', DB::table('order_revisions')->where('order_id', $this->id)->sole()->id)->sole()->id;
+    }
+
+    private function correctPayment(int $original, int $amount, int $actual, int $version): void
+    {
+        $command = compact('original', 'amount', 'actual', 'version') + ['action' => 'reverse', 'reference' => $this->ref,
+            'revision' => 1, 'finance' => $this->version, 'verified' => true, 'proof' => 'Synthetic cash count'];
+        $preview = (new Lifecycle)->preview($this->manual, $command);
+        self::assertNull($preview['blocked']);
+        $this->send($command + ['fingerprint' => $preview['fingerprint']]);
+    }
+
+    public function test_receipt_and_refund_corrections_keep_their_own_event_days_and_csv_columns(): void
+    {
+        // MariaDB supplies the immutable event timestamps. Move only this test session's clock.
+        $clock = fn (string $utc) => DB::statement('SET timestamp='.CarbonImmutable::parse($utc, 'UTC')->timestamp);
+        $report = fn (string $day) => $this->insights($day, $day, 'website');
+        $before = $report('2025-04-02');
+        try {
+            $clock('2025-04-01 17:59:59');
+            $this->pendingOrder();
+            $this->send(['action' => 'receipt', 'version' => 1, 'method' => 'cash', 'amount' => 10000]);
+            $clock('2025-04-01 18:00:00');
+            $this->correctPayment(2, 1234, 8766, 1);
+            $this->send(['action' => 'cancel', 'version' => 1, 'verified' => null]);
+            $this->send(['action' => 'refund', 'version' => 2, 'amount' => 8766, 'method' => 'cash', 'exact_agreed' => true]);
+            $reversed = [$this->id, $this->ref, $this->line, $this->version];
+            // An unrelated Tk1200 + Tk80 COD sale accepted on the same Dhaka day.
+            $clock('2025-04-01 18:30:00');
+            $this->version = 0;
+            $this->delivered(120000, 1, day: '2025-04-02');
+            $unrelated = [$this->id, $this->sku, DB::table('skus')->find($this->sku)->product_id];
+            [$this->id, $this->ref, $this->line, $this->version] = $reversed;
+            $clock('2025-04-02 18:00:00');
+            $this->correctPayment(5, 1, 8765, 2);
+        } finally {
+            DB::statement('SET timestamp=DEFAULT');
+        }
+
+        $day = $report('2025-04-02');
+        $all = $this->insights('2025-04-01', '2025-04-03', 'website');
+        $cash = fn ($row) => array_values($row['cash']);
+        // [direct, courier, refunds, direct reversals, refund reversals]: 10000 received, 1234 of it
+        // reversed, 8766 refunded, 1 of that refund reversed. Only the unrelated sale has courier cash.
+        self::assertSame([10000, 0, 0, 0, 0], $cash($report('2025-04-01')));
+        self::assertSame([0, 128000, 8766, 1234, 0], $cash($day));
+        self::assertSame([0, 0, 0, 0, 1], $cash($report('2025-04-03')));
+        self::assertSame([10000, 128000, 8766, 1234, 1], $cash($all));
+        self::assertSame(1, $all['refund_due'] - $before['refund_due']);
+        // Recognized sales and units are the unrelated order's alone, on its acceptance day.
+        $sale = ['accepted' => 120000, 'reductions' => 0, 'net' => 120000, 'fees' => 8000];
+        self::assertSame(Insights::EMPTY['sales'], $report('2025-04-01')['sales']);
+        self::assertSame(Insights::EMPTY['sales'], $report('2025-04-03')['sales']);
+        self::assertSame([$sale, 1, 1], [$day['sales'], $day['delivered_orders'], $day['accepted_shipments']]);
+        self::assertSame([$sale, 1, 1], [$all['sales'], $all['delivered_orders'], $all['accepted_shipments']]);
+        self::assertSame(1, array_column($day['ranking']['best'], null, 'product')[$unrelated[2]]['units']);
+        self::assertSame([], $this->totals()['units']);
+        // The receipt corrections record no REDX movement. Only the unrelated COD is outstanding.
+        foreach (['bank', 'known', 'estimated', 'adjustments'] as $field) {
+            self::assertSame($before['redx'][$field], $day['redx'][$field]);
+        }
+        self::assertSame(128000, $day['redx']['outstanding'] - $before['redx']['outstanding']);
+        self::assertSame(0, DB::table('redx_entries')->where('created_at', '<', '2025-04-03')->count());
+        $other = Insights::accumulate(Insights::EMPTY, Ledger::read(DB::table('orders')->find($unrelated[0]))->timeline(),
+            CarbonImmutable::parse('2025-04-01 18:00:00', 'UTC'), CarbonImmutable::parse('2025-04-02 18:00:00', 'UTC'));
+        self::assertSame([$sale, 1], [$other['sales'], $other['units'][$unrelated[1]]]);
+        self::assertSame(['direct' => 0, 'courier' => 128000, 'refunds' => 0, 'reversals' => 0, 'refund_reversals' => 0], $other['cash']);
+        foreach (['Direct receipts' => 10000, 'Courier-reported collections' => 128000, 'Direct receipt reversals' => 1234,
+            'Completed refunds' => 8766, 'Refund reversals' => 1, 'Net merchandise sales' => 120000] as $label => $value) {
+            self::assertStringContainsString('"'.$label.'",'.$value."\r\n", Insights::csv($all));
+        }
+        self::assertStringContainsString('"Direct receipt reversals",1234'."\r\n", Insights::csv($day));
+        self::assertStringContainsString('"Direct receipts",0'."\r\n", Insights::csv($day));
+        self::assertStringContainsString('"Net merchandise sales",120000'."\r\n", Insights::csv($day));
+    }
+
+    public function test_promotional_partial_delivery_correction_settlement_and_content_are_independent(): void
+    {
+        $today = now('Asia/Dhaka')->toDateString();
+        $report = fn () => $this->insights($today, $today, 'website');
+        $base = $report();
+        $this->sku = $this->piece(120000, 5);
+        OfferFixture::publish($this->manual, $this->sku, [], 1);
+        $this->items = [['sku' => $this->sku, 'quantity' => 3]];
+        $this->pendingOrder();
+        $ledger = fn () => Ledger::read(DB::table('orders')->find($this->id));
+        $events = fn () => DB::table('financial_events')->where('order_id', $this->id)->orderBy('entry')->get()->toJson();
+        $stock = function (): array {
+            $b = Inventory::balances([$this->sku])[$this->sku];
+
+            return [$b->physical, $b->reserved, $b->available];
+        };
+
+        $this->send(['action' => 'receipt', 'version' => 1, 'amount' => 10000, 'method' => 'cash']);
+        $receipt = $events();
+        $this->correctPayment(2, 1000, 9000, 1);
+        self::assertSame($receipt, DB::table('financial_events')->where('order_id', $this->id)->orderBy('entry')->limit(2)->get()->toJson());
+        $this->send(['action' => 'confirm', 'version' => 1, 'verified' => null]);
+        self::assertSame([5, 3, 2], $stock());
+        // 3 x 120000 less one 100 discount, plus 8000 delivery, less 9000 advance.
+        self::assertSame(358900, $ledger()->due());
+        $this->send(['action' => 'pack', 'version' => 2, 'checked' => true, 'verified' => null]);
+        $this->send(['action' => 'dispatch', 'version' => 3, 'tracking' => 'P4R', 'handed_over' => true, 'verified' => null]);
+        $this->send(['action' => 'outcome', 'day' => $today, 'fee' => 8000, 'agreed' => true,
+            'lines' => [['line' => $this->line, 'accepted' => 2, 'returning' => 1, 'missing' => 0]]]);
+        // The refused unit is still in transit. The first two retain the entire discount.
+        self::assertSame([2, 0, 2], $stock());
+        self::assertSame(238900, $ledger()->due());
+        $this->send(['action' => 'collection', 'amount' => 238900]);
+        $balance = $ledger()->summary();
+        self::assertSame([247900, 247900, 0, 0], [$balance['total'], $balance['net'], $balance['due'], $balance['refund']]);
+        $unsettled = $report();
+        self::assertSame(238900, $unsettled['redx']['outstanding'] - $base['redx']['outstanding']);
+        $expected = ['sales' => ['accepted' => 239900, 'reductions' => 0, 'net' => 239900, 'fees' => 8000],
+            'cash' => ['direct' => 10000, 'courier' => 238900, 'refunds' => 0, 'reversals' => 1000, 'refund_reversals' => 0],
+            'delivered' => 1, 'shipments' => 1];
+        self::assertSame($expected, $this->change($unsettled, $base));
+        self::assertSame(2, $this->totals()['units'][$this->sku]);
+
+        $prior = $events();
+        $key = array_key_first($ledger()->receivables());
+        Settlement::record($this->manual, random_bytes(32), ['kind' => 'batch', 'version' => RedxBook::read()->version,
+            'lines' => [['key' => $key, 'amount' => 238900, 'finance' => $this->version]], 'fee' => 6000, 'net' => 232900]);
+        $settled = $report();
+        self::assertSame($prior, $events());
+        self::assertSame($balance, $ledger()->summary());
+        self::assertSame($expected, $this->change($settled, $base));
+        self::assertSame([232900, 6000, 0], array_map(fn ($k) => $settled['redx'][$k] - $base['redx'][$k], ['bank', 'known', 'outstanding']));
+
+        $snapshot = function () use ($events, $stock): array {
+            return [$events(), $stock(), DB::table('orders')->find($this->id), DB::table('order_revisions')->where('order_id', $this->id)->get()->toJson(),
+                DB::table('stock_events')->where('sku_id', $this->sku)->orderBy('revision')->get()->toJson(),
+                DB::table('redx_entries')->orderBy('seq')->get()->toJson(), DB::table('offer_versions')->count()];
+        };
+        $commercial = $snapshot();
+        $site = fn ($command) => json_decode((new Operation)->run('owner:1', 'catalogue.site', random_bytes(32), json_encode($command, JSON_THROW_ON_ERROR),
+            fn ($op) => json_encode(Site::change($command, $op, 1), JSON_THROW_ON_ERROR), fn () => (new OwnerAccess)->lockOwner(1)), true, flags: JSON_THROW_ON_ERROR);
+        $draft = Site::blank();
+        $draft['signoff'] = 'Winter study';
+        $version = (int) DB::table('site_state')->sole()->draft;
+        $site(['action' => 'save', 'content' => $draft, 'version' => $version]);
+        $proof = $site(['action' => 'review', 'version' => ++$version])['proof'];
+        $site(['action' => 'publish', 'approved' => true, 'proof' => $proof, 'version' => $version]);
+        self::assertSame($draft, Site::read());
+        self::assertEquals($commercial, $snapshot());
+        self::assertSame($expected, $this->change($report(), $base));
+        self::assertSame($balance, $ledger()->summary());
     }
 
     public function test_golden_event_dated_sales_return_and_separate_cash(): void

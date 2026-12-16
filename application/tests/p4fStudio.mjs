@@ -72,6 +72,8 @@ export async function journey(page,width,errors) {
     await button('Show').click()
     await page.getByText(/Dhaka time · instagram/).waitFor()
     console.log('Report request ms (including CLI bridge)',Date.now()-reportStart)
+    await text('First listing unknown')
+    assert.equal(await page.getByText('First listed this period',{exact:true}).count(),0)
     await check('insights')
     await page.getByRole('combobox',{name:/Source/}).selectOption('website')
     for(const [name,task] of [['Download CSV','export'],[/Business export/,'business']]){
@@ -80,6 +82,7 @@ export async function journey(page,width,errors) {
       assert.equal(response.request().postDataJSON().data.source,'instagram')
       const csv=readFileSync(await file.path(),'utf8')
       assert.match(csv,/instagram/)
+      if(task==='export')assert.match(csv,/,0,"Unknown","No"/)
       assert.doesNotMatch(csv,/01711112222|Exhaustion Fixture|Road 1|Gulshan|proof|guest_key|tracking|https?:/i)
       console.log('PASS',task,file.suggestedFilename())
     }

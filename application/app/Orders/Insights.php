@@ -235,18 +235,28 @@ final class Insights
      * @return array{best:list<array<string,mixed>>,least:list<array<string,mixed>>} */
     private static function rank(array $units, CarbonImmutable $start, CarbonImmutable $end): array
     {
-        $first = DB::table('editions')->groupBy('product_id')->selectRaw('product_id, MIN(created_at) AS opened')->pluck('opened', 'product_id');
+        // Catalogue records the publish event one revision after the edition.
+        // A later re-publication cannot establish an undocumented first listing.
+        $history = DB::table('editions as e')->leftJoin('catalogue_events as c', function ($join) {
+            $join->on('c.product_id', '=', 'e.product_id')->where('c.action', 'publish')->whereRaw('c.revision = e.revision + 1');
+        })->groupBy('e.product_id')->selectRaw('e.product_id, MIN(c.created_at) AS known,
+            CASE WHEN MIN(c.revision) = MIN(e.revision) + 1 THEN MIN(c.created_at) END AS opened')->get()->keyBy('product_id');
+        $current = $end->isFuture();
         $products = [];
         $rows = DB::table('skus as s')->join('products as p', 'p.id', 's.product_id')->leftJoin('editions as e', 'e.id', 'p.published')
             ->orderBy('p.id')->get(['s.id as sku', 'p.id', 'p.archived', 'p.published', 'p.draft', 'e.content']);
         foreach ($rows as $row) {
             $data = json_decode($row->content ?? $row->draft, true, flags: JSON_THROW_ON_ERROR);
-            $opened = $first[$row->id] ?? null;
-            if ((! $opened || $opened >= $end->toDateTimeString()) && ! isset($units[$row->sku])) {
+            $opened = $history[$row->id]->opened ?? null;
+            $known = $history[$row->id]->known ?? null;
+            $listed = $row->published !== null && ! $row->archived;
+            $eligible = $listed && ($known ? $known < $end->toDateTimeString() : $current);
+            if (! $eligible && ! isset($units[$row->sku])) {
                 continue;
             }
             $products[$row->id] ??= ['product' => (int) $row->id, 'name' => (string) ($data['name'] ?? ''), 'units' => 0,
-                'new' => $opened >= $start->toDateTimeString(), 'listed' => $row->published !== null && ! $row->archived, 'archived' => (bool) $row->archived];
+                'new' => $opened === null ? null : $opened >= $start->toDateTimeString() && $opened < $end->toDateTimeString(),
+                'listed' => $listed, 'archived' => (bool) $row->archived];
             $products[$row->id]['units'] += $units[$row->sku] ?? 0;
         }
         $active = array_values(array_filter($products, fn ($p) => $p['units'] !== 0 || $p['listed']));
@@ -301,7 +311,8 @@ final class Insights
         $rows[] = ['Rank', 'Product', 'Product ID', 'Net accepted units', 'First listed in period', 'Archived'];
         foreach (['best' => 'Best', 'least' => 'Least'] as $key => $label) {
             foreach ($report['ranking'][$key] as $i => $p) {
-                $rows[] = [$label.' '.($i + 1), $p['name'], $p['product'], $p['units'], $p['new'] ? 'Yes' : 'No', $p['archived'] ? 'Yes' : 'No'];
+                $rows[] = [$label.' '.($i + 1), $p['name'], $p['product'], $p['units'],
+                    $p['new'] === null ? 'Unknown' : ($p['new'] ? 'Yes' : 'No'), $p['archived'] ? 'Yes' : 'No'];
             }
         }
 

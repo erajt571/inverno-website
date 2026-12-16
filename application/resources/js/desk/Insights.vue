@@ -2,7 +2,7 @@
 import { ref } from 'vue'
 import { money, busy, warn, download, verify } from './core'
 
-export type Ranked = { product: number; name: string; units: number; listed: boolean; archived: boolean; new:boolean }
+export type Ranked = { product: number; name: string; units: number; listed: boolean; archived: boolean; new:boolean|null }
 export type Report = {
   from: string
   to: string
@@ -166,7 +166,7 @@ const sign = (v: number) => (v < 0 ? '−' + money(-v) : money(v))
       <h2>{{ title }} · net units</h2>
       <ol class="card stack">
         <li v-for="p in report.ranking[key]" :key="p.product" class="strip">
-          <span><a :href="'/stock?show=history&product='+p.product">{{ p.name }}</a><em v-if="p.archived">Archived</em><em v-if="p.new">First listed this period</em><em v-if="!p.units">Zero net units in this period</em></span><b>{{ p.units }}</b>
+          <span><a :href="'/stock?show=history&product='+p.product">{{ p.name }}</a><em v-if="p.archived">Archived</em><em v-if="p.new">First listed this period</em><em v-else-if="p.new===null">First listing unknown</em><em v-if="!p.units">Zero net units in this period</em></span><b>{{ p.units }}</b>
         </li>
         <li v-if="!report.ranking[key].length">No products yet</li>
       </ol>

@@ -934,3 +934,9 @@ Planning snapshot: 926ed3db1e98745d1debfcd4f960aad04d1a8a54
 - Checkpoint 2 and final hosted verification pending. Independent P4 acceptance remains on hold. No merge, deployment, activation or P5/P6.
 
 Planning snapshot: 24090caf5a45637e0b3fef2cefd8afb89d5d0a4e
+
+## 2026-12-16 — P4R checkpoint 1 hosted follow-up
+
+Foundation 49816972010 at 74848516c6a1733d2334c9988cd94b11ad5a78e3 passed secret detection and the upgrade groups, then hit PHP's 128 MiB limit allocating the existing 8 MiB + 1 rejected photo test after 176 tests. Paused reporting work (local Insights.php, Insights.vue and InsightsTest.php edits, two focused tests passed). Staged a test-only process isolation fix retaining the same limit, payload and assertions. Populated 026 to 027 synthetic upgrade separately proved unchanged ready bytes, integer pointer, attempt, private preview and no public permission. Synthetic FFmpeg run still 12/953. Full retest and follow-up push pending. No acceptance or production changes.
+
+Planning snapshot: dd6ce613f37fe856e8f86363871fa6f3de8d3f86

@@ -946,3 +946,42 @@ Planning snapshot: dd6ce613f37fe856e8f86363871fa6f3de8d3f86
 PR #10 and remote head 5c169106328bb28b4e330fe8b52ec63eb380b135 supersede 7484851 with test process isolation only. Same 128 MiB limit, same rejected photo payload, no detection changes. Fresh pinned local migration/rollback/reapply, upgrade and application groups 1/9 + 1/14 + 1/76 + 264/31105 = 267 tests / 31,204 assertions. Separate FFmpeg 12/953. Foundation 49819094100 success on this exact SHA including secret control and both Chrome steps. Continuing checkpoint 2 with the three previously disclosed local reporting files. No merge or activation, independent review pending.
 
 Planning snapshot: fff352abf353dda1332a93f6fad2768388815ef6
+
+## 2026-12-16 — P4R checkpoint 2 verified (Claude Code Opus High, implementation evidence)
+
+- Consumed context 0c7f91a2aaebe4b966d3e9ae8697cba66254324a (protocol d3b8b92, planning db44b10, development 10d834a, studio f400979, architecture bc8774c, audit 4bbd80c, baseline e934e81). Rechecked unchanged before commit and before publication.
+- Takeover: started from remote 5c169106328bb28b4e330fe8b52ec63eb380b135, with no local commits, nothing staged and no stash. Codex app idle. No test or PHP process was running in its containers, and the edited files were last written at 20:32. Preserved all four interrupted Codex files (Insights.php, Insights.vue, InsightsTest.php, p4fStudio.mjs): the L4 code plus drafted L4, L6 and integrated tests. Nothing was reset, stashed, discarded or force-pushed. Codex's containers were left untouched. Verification used a separate compose project.
+- PR #10 is still a draft, head 92ce655b6b0ac85a3de4a25af8273e48a8b93f49 (one commit over 5c16910).
+- Changed files:
+  - Insights.php: Codex's L4 change, plus a PHPStan-safe replacement for a `match` on a mixed value.
+  - Insights.vue: "First listing unknown" label.
+  - InsightsTest.php: three new tests; `delivered()` gains an optional day; L6 strengthened.
+  - p4fStudio.mjs: Studio label and CSV Unknown assertions.
+  - docs/p4r-review.md: new.
+- L4: first listing comes from the documented publish event of the earliest edition. Without that event it is reported as Unknown in Studio and the CSV, with period-end bounds and current-period-only eligibility, and no backfill. Editions are created only at publication, so production edition times were already publish times. The real defects were the missing period-end bound and undocumented fixtures being shown as known.
+- L6, exact poisha by Dhaka day:
+  - Receipt 10000 on 1 Apr. Direct reversal 1234 and refund 8766 on 2 Apr. Refund reversal 1 on 3 Apr. Refund due +1.
+  - An unrelated COD sale on 2 Apr is reported exactly and unaltered: sales 120000/0/120000, fees 8000, 1 unit, courier 128000.
+  - REDX bank, known, estimated and adjustments unchanged; outstanding +128000. CSV rows asserted.
+- Integrated regression: 3 × 120000 with a 100 promotion, plus 8000 delivery.
+  - Advance 10000 corrected to 9000; original receipt rows unchanged. Confirm: stock 5/3/2, due 358900.
+  - 2 accepted, 1 refused: stock 2/0/2, due 238900. Collection 238900. Ledger 247900/247900/0/0.
+  - Report: 239900/0/239900, fees 8000; cash direct 10000, courier 238900, reversals 1000; 2 units.
+  - REDX batch 238900 gross, 6000 fee, 232900 net: bank +232900, known +6000, outstanding back to base. Events unchanged.
+  - Site save, review and publish left every compared item exactly unchanged: financial events, stock, order and revisions, stock events, REDX entries, offer versions, ledger and report.
+- Technical observations, investigated and not changed (no reproduced defect):
+  - Site strict comparison: the pinned PDO returns native ints, checked.
+  - RedxBook seq/time ordering fails closed with 409; recorded for P5 clock qualification.
+  - Publication/archive lock order is serialized by the owner lock.
+  - L2 remains closed. No promotion change.
+- Traceability to the 58 decisions and D1–D6 is in docs/p4r-review.md. It maps by phase scope to accepted evidence. AUD-02–06 are not cited by ID in earlier reviews. The 04-06 payment gate stays P6.
+- Pinned local check.sh (fresh DB) passed. The first run failed PHPStan on a `match` in Codex's change; it was fixed and the whole pipeline rerun.
+  - Pint 188, PHPStan, Composer and npm audits, typecheck, build, and migrate/rollback/reapply all passed.
+  - Test groups: 1/9 + 1/14 + 1/76 + 267/31187 = 270 tests / 31,286 assertions.
+  - P4F Studio journeys in local Edge at 320, 390 and 1366 passed, with both CSVs and no browser errors.
+  - Gitleaks origin/main..HEAD clean; synthetic credential rejected (42).
+  - The film FFmpeg suite was not rerun because the delta does not touch film. The checkpoint 1 result of 12/953 stands.
+- Foundation 49828473694, job 153529744641: success on exact SHA 92ce655b, including secret detection, SQL checks, Studio Chrome and storefront guard. Hosted main group 267/31187.
+- Working tree clean, nothing unpushed. No merge, deployment, activation, real data, rights approval or P5/P6 work. Independent delta acceptance of both the Codex and Claude P4R work is still required. This entry is not self-certification.
+
+Planning snapshot: 0c7f91a2aaebe4b966d3e9ae8697cba66254324a

@@ -19,3 +19,19 @@ Scope: planning "2026-12-16 — P5 comprehensive preparation" (A1–A3), approve
 | Disabled capabilities | No notification transport, analytics, push or SMS added | — |
 
 Limitations: real proxy chains, CGNAT budgets and upstream log redaction need host evidence. `/health` checks only the database.
+
+## Checkpoint A2 — identity, keys and recovery
+
+| Requirement | Implementation | Evidence (`tests/KeyLifecycleTest.php`, group `p5-identity`, runs before the main group) |
+|---|---|---|
+| R6 versioned, independently held index key | Migration 029: `lookup_generations` (forward-only triggers), `lookup_digests` (phone and name purposes), `order_duplicates`; `LOOKUP_KEYS` with a stored key check | `test_lookup_generations_build_resumably_activate_only_when_complete_and_fail_closed` |
+| Reconcile every writer and reader | `Snapshot::append` (website, manual, confirmed and every edit) projects into building and active generations under a shared state lock; `PendingOrders` creation flag, Studio duplicate signal and Studio search read the active generation | Same test, plus the whole main group runs with generation 2 active |
+| Verified, bounded, resumable reindex | Dry run decrypts and validates every sealed contact against its legacy digest; bounded batches with a stored cursor; activation proves completeness and waits for open writes | Populated history from the upgrade groups; wrong lookup key, wrong encryption key, interrupted build, incomplete activation, resume, writer during building, activation blocked by a real second process until an open write commits |
+| Fail closed, no history rewrite | Missing or wrong active key pauses search with 503; `CHECKSUM TABLE` of revisions, names, lines, seals and guest credentials plus order digests and creation flags identical before and after | Same test |
+| APP_KEY and integrity separation | `INTEGRITY_KEY` keys every stored digest; `APP_PREVIOUS_KEYS` decrypt-only; boot refuses rotation without the pin and any key reused across domains | `test_app_key_rotation_keeps_sealed_records_readable_and_stored_digests_stable` |
+| Guest copy rotation | `GUEST_COPY_PREVIOUS_KEYS` decrypt-only; `guest:reseal` (header then credential locks) moves copies without changing verifier, epoch or link; unreadable copies are reported, never dropped | `test_guest_copy_rotation_reseals_without_changing_links_or_verifiers` |
+| Restore epoch custody | `ops_state.guest_epoch_floor` only rises (trigger); a lower `GUEST_RESTORE_EPOCH` pauses guest access | Exercised with the restore in A3 |
+| Emergency lock and supervised recovery | `owner:access lock [--keep]` and `recover` with confirmation; recovery reuses the bounded first-enrolment grant for the existing owner only while no passkey exists | `test_emergency_lock_revokes_sessions_and_optionally_every_other_passkey`, `test_supervised_recovery_after_both_devices_are_lost_issues_one_bounded_enrolment` |
+| Legal 90-day access proposal | Unchanged and gated; no active or unresolved link expires | — |
+
+Limitations: key custody, the secret store and the identity proof used by the custodian are procedural and need host and owner qualification. Migration 012's historical name backfill still uses the key in force when it ran; it touches only databases upgraded from before 012.

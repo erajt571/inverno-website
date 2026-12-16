@@ -23,11 +23,19 @@ use Symfony\Component\HttpKernel\Exception\HttpException;
 // never persist contacts in Inertia history or include search text in a URL.
 final class StudioRead
 {
-    // The stored flag describes creation only. Compare the current basket on each read.
-    private const DUPLICATE = "o.status = 'pending' AND o.created_at >= UTC_TIMESTAMP(6) - INTERVAL 24 HOUR
-        AND EXISTS (SELECT 1 FROM orders AS other WHERE other.duplicate_key = o.duplicate_key
-            AND other.id <> o.id AND other.status = 'pending'
+    // The stored flag describes creation only. Compare the current basket on each read,
+    // through the active lookup generation once one exists.
+    private static function duplicate(): string
+    {
+        $active = Lookup::active();
+        $match = $active === null ? 'FROM orders AS other WHERE other.duplicate_key = o.duplicate_key'
+            : 'FROM order_duplicates AS mine JOIN order_duplicates AS twin ON twin.generation = mine.generation AND twin.digest = mine.digest'
+                .' JOIN orders AS other ON other.id = twin.order_id WHERE mine.generation = '.$active['version'].' AND mine.order_id = o.id';
+
+        return "o.status = 'pending' AND o.created_at >= UTC_TIMESTAMP(6) - INTERVAL 24 HOUR
+            AND EXISTS (SELECT 1 $match AND other.id <> o.id AND other.status = 'pending'
             AND other.created_at >= UTC_TIMESTAMP(6) - INTERVAL 24 HOUR) AS possible_duplicate";
+    }
 
     /** @param array<string,mixed> $input
      * @return array<string,mixed> */
@@ -285,6 +293,11 @@ final class StudioRead
         if ($term !== '') {
             if (preg_match('/^#?[a-fA-F0-9]{8,32}$/D', $term) && (str_starts_with($term, '#') || strlen($term) === 32 || ! preg_match('/^01\d{9}$/D', $term))) {
                 $q->where('o.reference', 'like', strtolower(ltrim($term, '#')).'%');
+            } elseif (($active = Lookup::active()) !== null) {
+                $phone = preg_match('/^[+0-9 ()-]+$/D', $term) === 1;
+                $q->join('lookup_digests as d', 'd.revision_id', 'r.id')->where('d.generation', $active['version'])
+                    ->where('d.purpose', $phone ? 'phone' : 'name')
+                    ->where('d.digest', $phone ? Lookup::phone($active['key'], PendingOrders::phone($term)) : Lookup::name($active['key'], $term));
             } elseif (preg_match('/^[+0-9 ()-]+$/D', $term)) {
                 $q->where('r.phone_index', Snapshot::phoneKey(PendingOrders::phone($term)));
             } else {
@@ -294,7 +307,7 @@ final class StudioRead
         $page = $filters['page'] ?? 1;
         abort_unless(is_int($page) && $page > 0 && $page < 10000000, 422);
         $rows = $q->orderByDesc('o.id')->offset(($page - 1) * $size)->limit($size + 1)
-            ->select(['o.id', 'o.reference', 'o.status', 'o.revision', 'o.version', 'o.source', 'o.created_at', 'r.total_min', 'r.total_max', 'r.delivery_agreed'])->selectRaw(self::DUPLICATE);
+            ->select(['o.id', 'o.reference', 'o.status', 'o.revision', 'o.version', 'o.source', 'o.created_at', 'r.total_min', 'r.total_max', 'r.delivery_agreed'])->selectRaw(self::duplicate());
         // Home shows pieces instead of customer details, even on a shared screen.
         if ($home) {
             $rows->selectSub(DB::table('order_lines')->whereColumn('revision_id', 'r.id')->orderBy('id')->select('name')->limit(1), 'piece');
@@ -319,7 +332,7 @@ final class StudioRead
     /** @return array<string,mixed> */
     private function order(int $id): array
     {
-        $order = DB::table('orders as o')->select(['id', 'reference', 'revision', 'version', 'source', 'status', 'created_at', 'payment_state'])->selectRaw(self::DUPLICATE)->find($id) ?? abort(404);
+        $order = DB::table('orders as o')->select(['id', 'reference', 'revision', 'version', 'source', 'status', 'created_at', 'payment_state'])->selectRaw(self::duplicate())->find($id) ?? abort(404);
         $r = DB::table('order_revisions')->where('order_id', $id)->where('revision', $order->revision)->firstOrFail();
         $order->contact = json_decode(Crypt::decryptString($r->contact), true, flags: JSON_THROW_ON_ERROR);
         $order->terms = array_intersect_key((array) $r, array_flip(['terms', 'zone', 'subtotal', 'delivery_agreed', 'fee_min', 'fee_max', 'total_min', 'total_max', 'pricing_version']));

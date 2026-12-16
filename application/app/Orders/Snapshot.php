@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Orders;
 
+use App\Integrity\Keys;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use SensitiveParameter;
@@ -29,12 +30,12 @@ final class Snapshot
     /** @param list<array<string,mixed>> $lines */
     public static function duplicateKey(string $phoneIndex, array $lines): string
     {
-        return hash_hmac('sha256', "pending\0".$phoneIndex.json_encode(self::quantities($lines), JSON_THROW_ON_ERROR), Crypt::getKey());
+        return hash_hmac('sha256', "pending\0".$phoneIndex.json_encode(self::quantities($lines), JSON_THROW_ON_ERROR), Keys::integrity());
     }
 
     public static function nameKey(string $name): string
     {
-        return hash_hmac('sha256', "name\0".mb_strtolower(trim((string) preg_replace('/\s+/u', ' ', $name))), Crypt::getKey());
+        return hash_hmac('sha256', "name\0".mb_strtolower(trim((string) preg_replace('/\s+/u', ' ', $name))), Keys::integrity());
     }
 
     public static function indexName(int $id, string $name): void
@@ -45,7 +46,7 @@ final class Snapshot
 
     public static function phoneKey(string $phone): string
     {
-        return hash_hmac('sha256', "phone\0".$phone, Crypt::getKey());
+        return hash_hmac('sha256', "phone\0".$phone, Keys::integrity());
     }
 
     /** @param array<string,string> $contact
@@ -68,7 +69,12 @@ final class Snapshot
         $rid = DB::table('order_revisions')->insertGetId([
             'order_id' => $id, 'revision' => $revision, 'operation_id' => $op, 'fingerprint' => $fingerprint,
         ] + $terms);
-        self::indexName($rid, json_decode(Crypt::decryptString($terms['contact']), true, flags: JSON_THROW_ON_ERROR)['name']);
+        $contact = json_decode(Crypt::decryptString($terms['contact']), true, flags: JSON_THROW_ON_ERROR);
+        self::indexName($rid, $contact['name']);
+        // The appended revision becomes the order's current basket.
+        foreach (Lookup::writable() as $generation) {
+            Lookup::project($generation, $rid, $id, $contact, $lines);
+        }
         DB::table('order_lines')->insert(array_map(fn ($line) => ['revision_id' => $rid] + $line, $lines));
         DB::table('order_seals')->insert(['order_id' => $id, 'revision' => $revision, 'line_count' => count($lines)]);
     }

@@ -4,6 +4,8 @@ test "$APP_ENV:$DB_HOST:$DB_DATABASE:$DB_USERNAME" = testing:sql:inverno_testing
 test ! -f .env
 test ! -f bootstrap/cache/config.php
 export APP_KEY="$(php -r 'echo "base64:".base64_encode(random_bytes(32));')"
+# Two synthetic lookup key versions for the P5A generation and rotation tests.
+export LOOKUP_KEYS="1:base64:$(php -r 'echo base64_encode(random_bytes(32));'),2:base64:$(php -r 'echo base64_encode(random_bytes(32));')"
 mkdir -p storage/framework/views storage/logs bootstrap/cache
 npm run typecheck
 npm run build
@@ -15,6 +17,8 @@ set -- --fail-on-warning --fail-on-risky --fail-on-skipped --fail-on-empty-test-
 vendor/bin/phpunit "$@" --group empty-order-history tests
 vendor/bin/phpunit "$@" --group studio-upgrade tests
 vendor/bin/phpunit "$@" --group finance-upgrade tests
-vendor/bin/phpunit "$@" --exclude-group empty-order-history --exclude-group studio-upgrade --exclude-group finance-upgrade --exclude-group p5-operations tests
+# Leaves lookup generation 2 active, so the main group also exercises the projections.
+vendor/bin/phpunit "$@" --group p5-identity tests
+vendor/bin/phpunit "$@" --exclude-group empty-order-history --exclude-group studio-upgrade --exclude-group finance-upgrade --exclude-group p5-operations --exclude-group p5-identity tests
 # P5A suites run in their own processes: the main group already sits near the pinned 128M limit.
 vendor/bin/phpunit "$@" --group p5-operations tests

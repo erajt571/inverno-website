@@ -2,7 +2,7 @@
 
 namespace App\Http;
 
-use App\Models\User;
+use App\Identity\FirstOwner;
 use App\Operations\SecurityTally;
 use Closure;
 use Illuminate\Http\Request;
@@ -17,7 +17,7 @@ final class StudioEntry
     {
         $enrol = $request->routeIs('enrol.*');
         if ($enrol) {
-            abort_if(User::query()->exists(), 404);
+            abort_unless(FirstOwner::open(), 404);
             abort_if($request->getQueryString() !== null, 400);
         }
 

@@ -50,19 +50,30 @@ final class FirstOwner
     {
         DB::transaction(function () use ($session, $credential, $options): void {
             $row = DB::table('first_owner')->where('id', 1)->lockForUpdate()->firstOrFail();
-            abort_if(User::query()->exists(), 404);
+            // A first owner, or an existing owner after supervised recovery revoked every passkey.
+            abort_unless(self::open(), 404);
             abort_unless($row->expires > now()->timestamp && is_string($row->binding)
                 && hash_equals($row->binding, $this->binding($session, $options)), 403);
 
             $owner = $this->owner();
-            $owner->saveOrFail();
+            if (! $owner->exists) {
+                $owner->saveOrFail();
+            }
             (new OwnerAccess)->register($owner, 'Primary', $credential, $options);
             DB::table('first_owner')->where('id', 1)->update(['binding' => null, 'expires' => 0]);
         });
     }
 
+    public static function open(): bool
+    {
+        return ! DB::table('passkeys')->exists();
+    }
+
     private function owner(): User
     {
+        if (($existing = User::query()->find(1)) !== null) {
+            return $existing;
+        }
         $owner = new User;
         $owner->setAttribute('id', 1);
 

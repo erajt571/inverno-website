@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Finance;
 
+use App\Integrity\Keys;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -57,7 +58,7 @@ final class CorrectionJournal
         unset($row['seal']);
         ksort($row);
 
-        return hash_hmac('sha256', 'payment-correction-v6:'.json_encode($row, JSON_THROW_ON_ERROR), Crypt::getKey());
+        return hash_hmac('sha256', 'payment-correction-v6:'.json_encode($row, JSON_THROW_ON_ERROR), Keys::integrity());
     }
 
     /** @param array<string,mixed> $event */

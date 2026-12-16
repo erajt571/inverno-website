@@ -8,7 +8,7 @@ use Monolog\LogRecord;
 // Free text, context and extra fields never reach the log stream.
 final class SafeLog
 {
-    public const CODES = ['ops.prune.failed'];
+    public const CODES = ['ops.prune.failed', 'ops.lookup.failed', 'security.owner.locked'];
 
     public function __invoke(LogRecord $record): LogRecord
     {

@@ -45,3 +45,39 @@ The scheduler runs `ops:prune --apply` every 15 minutes without overlap. A host 
 ## 5. Notices (outbox)
 
 Outbox rows are append-only. A row can be marked processed once, and never deleted, unmarked or changed. No consumer or external transport exists: Studio queues remain authoritative, and nothing is reported as delivered. Push, email, SMS and analytics stay disabled.
+
+## 6. Key inventory
+
+Every key lives in the host secret store, never in Git, the database or a backup. Test runs generate random synthetic values (`dev/test.sh`).
+
+| Key | Protects | Rotation |
+|---|---|---|
+| `APP_KEY` (+ `APP_PREVIOUS_KEYS`) | Encryption only: order contacts and tracking, operation results, correction proofs, session payloads, cookies, Studio and guest status cookies, receipt proofs | Add the old key to `APP_PREVIOUS_KEYS` (decrypt-only) and set a new `APP_KEY`. Pin `INTEGRITY_KEY` first. Never remove a previous key while any sealed row, backup or open session still uses it. Open sessions, review proofs and previews issued under the old key simply ask for sign-in or review again |
+| `INTEGRITY_KEY` | Stored digests that must never change: payment-correction seals, coupon digests, legacy `phone_index`, `order_names`, `orders.duplicate_key`; default passkey user handle | Never rotated. Before the first `APP_KEY` rotation set it to the original `APP_KEY` value. Boot refuses `APP_PREVIOUS_KEYS` without it |
+| `PASSKEY_HANDLE_KEY` | WebAuthn user handle | Optional. Defaults to `INTEGRITY_KEY`, then `APP_KEY`. Never change it after enrolment |
+| `LOOKUP_KEYS` (`version:base64:…`, comma separated) | Versioned search and duplicate projections (`lookup_digests`, `order_duplicates`) | New version, then `lookup:index create/build/activate` (section 7). Keep the active version configured; retired versions may be removed afterwards |
+| `GUEST_COPY_KEY` (+ `GUEST_COPY_PREVIOUS_KEYS`) | Sealed copies of guest links; must differ from every other key | Add the old key to `GUEST_COPY_PREVIOUS_KEYS`, set the new key, run `guest:reseal` then `guest:reseal --apply`. Remove the previous key only after a run reports 0 unreadable |
+| `GUEST_RESTORE_EPOCH` | Validity epoch of guest links | Raise it only after a restore. The database floor (`ops_state.guest_epoch_floor`) only rises, and a lower configured epoch pauses guest access with 503 |
+| Short-lived proofs | Quote, edit, offer, site and ledger preview fingerprints stay on `APP_KEY` | Expire naturally; a rotation only asks for review again |
+
+Boot (`Keys::check`) refuses malformed keys and any key reused across the encryption, guest and lookup domains. Sealed history is never re-encrypted or rewritten by any rotation.
+
+## 7. Lookup generations (search and duplicate index)
+
+Generation 0 is the legacy index under `INTEGRITY_KEY`; readers use it until a generation is active. A generation moves only forward (`building → active → retired`; SQL triggers refuse deletion or any other change).
+
+1. Add the new version to `LOOKUP_KEYS` on every server, then `php artisan lookup:index create <v>`. It waits for open order writes; every later write also maintains the new generation.
+2. `php artisan lookup:index build <v>` is a dry run: each sealed contact is decrypted and checked against its legacy index, and nothing is written. A wrong key or a mismatched row stops with the revision id only.
+3. `php artisan lookup:index build <v> --apply [--batch=200] [--batches=50]` projects in bounded transactions from a stored cursor. Interrupted runs resume where they stopped. Repeat until `0 remaining`.
+4. `php artisan lookup:index activate <v>` waits for open order writes, proves every revision and current order is projected, then switches search and the duplicate signal at once and retires the previous generation.
+
+If the active key is missing or wrong, Studio search and order lists pause with 503 instead of falling back. Sealed revisions, legacy digests and creation flags are only read.
+
+## 8. Owner emergency access
+
+All actions run from a server shell after the custodian has verified the owner independently. No code, phone or password path signs anyone in. Each action is one transaction and is recorded in `security_events`.
+
+- `php artisan owner:access list` shows passkey ids, names and dates, and the number of signed-in sessions.
+- Phone lost, backup passkey still held: the owner uses Studio “revoke other keys and sessions” from the backup, or the operator runs `owner:access lock --keep=<backup id>`. Without `--keep`, `lock` revokes every session only and keeps all passkeys.
+- Both devices lost: `owner:access recover` revokes every passkey and session, raises the owner epoch, and prints one enrolment grant valid for 10 minutes. Transfer it privately; the owner opens `/enrol` on a verified new device and adds a backup passkey straight away. A lost or expired grant needs another `recover`.
+- Stop if the owner's identity cannot be established. A restored database never revives old sessions: a restore raises the owner epoch and cancels any open grant (section 9).

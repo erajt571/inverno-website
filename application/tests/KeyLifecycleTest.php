@@ -1,0 +1,400 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests;
+
+use App\Identity\Emergency;
+use App\Identity\GuestSecret;
+use App\Integrity\Keys;
+use App\Orders\GuestAccess;
+use App\Orders\Lifecycle;
+use App\Orders\Lookup;
+use App\Orders\Snapshot;
+use App\Orders\StudioRead;
+use App\Orders\Zone;
+use App\Pricing\Rule;
+use Illuminate\Contracts\Encryption\DecryptException;
+use Illuminate\Database\QueryException;
+use Illuminate\Encryption\Encrypter;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
+use LogicException;
+use PHPUnit\Framework\Attributes\Group;
+use RuntimeException;
+use Symfony\Component\HttpKernel\Exception\HttpException;
+use Symfony\Component\Process\Process;
+
+// P5A checkpoint A2: versioned lookup generations over a populated history, key
+// rotation without rewriting sealed records, guest copy resealing and supervised
+// owner emergency access. Runs before the main group and leaves generation 2
+// active, so every later order test also exercises the projections.
+#[Group('p5-identity')]
+final class KeyLifecycleTest extends OrderTestCase
+{
+    private const HISTORY = ['order_revisions', 'order_names', 'order_lines', 'order_seals', 'guest_credentials'];
+
+    /** @param array<string,string> $contact */
+    private function pending(array $contact = []): string
+    {
+        $body = json_decode($this->body($this->orders->quote($this->web, $this->items, Zone::Inside)), true, flags: JSON_THROW_ON_ERROR);
+        $body['contact'] = $contact + $body['contact'];
+
+        return $this->orders->submit($this->web, random_bytes(32), json_encode($body, JSON_THROW_ON_ERROR), Zone::Inside)->reference;
+    }
+
+    private function order(string $ref): object
+    {
+        return DB::table('orders')->where('reference', $ref)->sole();
+    }
+
+    /** @return list<string> */
+    private function search(string $term): array
+    {
+        return array_map(fn ($row) => $row->reference, (new StudioRead)->page(['screen' => 'orders', 'search' => $term])['rows']->all());
+    }
+
+    private function flag(string $ref): bool
+    {
+        return (bool) (new StudioRead)->page(['screen' => 'order', 'id' => $this->order($ref)->id])['order']->possible_duplicate;
+    }
+
+    /** @return array<string,string> */
+    private function history(): array
+    {
+        $sums = [];
+        foreach (self::HISTORY as $table) {
+            $sums[$table] = (string) DB::selectOne("CHECKSUM TABLE $table")->Checksum;
+        }
+        $sums['orders'] = (string) DB::scalar('SELECT SHA2(GROUP_CONCAT(id, duplicate_key, possible_duplicate ORDER BY id), 256) FROM orders');
+
+        return $sums;
+    }
+
+    private static function built(): bool
+    {
+        return str_contains(Artisan::output(), '; 0 remaining.');
+    }
+
+    /** @param array<string,mixed> $options */
+    private function lookup(string $action, int $version, array $options = []): int
+    {
+        return Artisan::call('lookup:index', ['action' => $action, 'version' => $version] + $options);
+    }
+
+    private static function encoded(string $key): string
+    {
+        return 'base64:'.base64_encode($key);
+    }
+
+    public function test_lookup_generations_build_resumably_activate_only_when_complete_and_fail_closed(): void
+    {
+        $env = config('keys.lookup');
+        self::assertCount(2, Keys::lookup(), 'dev/test.sh supplies two synthetic lookup key versions.');
+        self::assertFalse(DB::table('lookup_generations')->exists(), 'Run this group before any generation exists.');
+        $a = $this->pending();
+        $b = $this->pending();
+        $c = $this->pending(['name' => 'Other  Person', 'phone' => '01800-000 000']);
+        $terms = ['fixture guest', 'Guest', 'other person', 'PERSON', '01700-000 000', '+8801800000000'];
+        $legacy = array_combine($terms, array_map($this->search(...), $terms));
+        self::assertContains($c, $legacy['PERSON']);
+        self::assertNotContains($c, $legacy['Guest']);
+        self::assertTrue($this->flag($a) && $this->flag($b));
+        self::assertFalse($this->flag($c));
+
+        config(['keys.lookup' => '']);
+        self::assertSame(1, $this->lookup('create', 1));
+        self::assertStringContainsString('No LOOKUP_KEYS entry', Artisan::output());
+        config(['keys.lookup' => $env]);
+        self::assertSame(2, Artisan::call('lookup:index', ['action' => 'create', 'version' => 0]));
+        self::assertSame(0, $this->lookup('create', 1));
+        self::assertSame(1, $this->lookup('create', 2), 'Only one generation is built at a time.');
+
+        // While it is being built, every new order write maintains it.
+        $d = $this->pending();
+        $revision = DB::table('order_revisions')->where('order_id', $this->order($d)->id)->value('id');
+        self::assertSame(4, DB::table('lookup_digests')->where('generation', 1)->where('revision_id', $revision)->count(), 'Phone plus whole name and each word.');
+        self::assertTrue(DB::table('order_duplicates')->where('generation', 1)->where('order_id', $this->order($d)->id)->exists());
+        $legacy = array_combine($terms, array_map($this->search(...), $terms));
+        $flags = array_map($this->flag(...), [$a, $b, $c, $d]);
+        $before = $this->history();
+
+        // A wrong key version stops every step before any projection is written.
+        config(['keys.lookup' => '1:'.self::encoded(hash('sha256', 'wrong lookup fixture', true))]);
+        self::assertSame(1, $this->lookup('build', 1, ['--apply' => true]));
+        self::assertStringContainsString('Lookup key missing or wrong', Artisan::output());
+        config(['keys.lookup' => $env]);
+
+        // Dry run validates every sealed contact and writes nothing.
+        $projected = DB::table('lookup_digests')->where('generation', 1)->count();
+        self::assertSame(0, $this->lookup('build', 1, ['--batch' => 2000, '--batches' => 10]));
+        self::assertStringContainsString('Validated (dry run)', Artisan::output());
+        self::assertSame($projected, DB::table('lookup_digests')->where('generation', 1)->count());
+        self::assertSame(0, (int) DB::table('lookup_generations')->where('version', 1)->value('revisions_done'));
+
+        // A wrong encryption key is refused with the revision id only.
+        $encrypter = app('encrypter');
+        app()->instance('encrypter', new Encrypter(random_bytes(32), 'AES-256-CBC'));
+        Crypt::clearResolvedInstance('encrypter');
+        try {
+            self::assertSame(1, $this->lookup('build', 1));
+            self::assertMatchesRegularExpression('/\ARevision \d+ cannot be decrypted with the configured keys\.\s*\z/', Artisan::output());
+        } finally {
+            app()->instance('encrypter', $encrypter);
+            Crypt::clearResolvedInstance('encrypter');
+        }
+
+        // Interrupted build: activation proves incompleteness and readers stay on the legacy index.
+        self::assertSame(0, $this->lookup('build', 1, ['--apply' => true, '--batch' => 2, '--batches' => 1]));
+        $partial = DB::table('lookup_generations')->where('version', 1)->sole();
+        self::assertGreaterThan(0, $partial->revisions_done);
+        self::assertSame(1, $this->lookup('activate', 1));
+        self::assertMatchesRegularExpression('/incomplete: \d+ projections missing/', Artisan::output());
+        self::assertSame('building', DB::table('lookup_generations')->where('version', 1)->value('state'));
+        self::assertSame($legacy['Guest'], $this->search('Guest'));
+
+        // Resume from the stored cursor, then activate.
+        do {
+            self::assertSame(0, $this->lookup('build', 1, ['--apply' => true, '--batch' => 50, '--batches' => 2]));
+        } while (! self::built());
+        self::assertGreaterThanOrEqual($partial->revisions_done, DB::table('lookup_generations')->where('version', 1)->value('revisions_done'));
+        self::assertSame(0, $this->lookup('activate', 1));
+        self::assertSame('active', DB::table('lookup_generations')->where('version', 1)->value('state'));
+        foreach ($terms as $term) {
+            self::assertSame($legacy[$term], $this->search($term), "Search for '$term' changed.");
+        }
+        self::assertSame($flags, array_map($this->flag(...), [$a, $b, $c, $d]));
+        self::assertSame($before, $this->history(), 'Sealed history and legacy indexes are never rewritten.');
+
+        // Projections follow edits of the current basket.
+        $command = ['reference' => $b, 'action' => 'edit', 'version' => $this->order($b)->version, 'revision' => 1, 'items' => [['sku' => $this->sku, 'quantity' => 2]]];
+        $proposal = (new Lifecycle)->preview($this->manual, $command)['proposal'];
+        (new Lifecycle)->perform($this->manual, random_bytes(32), $command + ['agreed' => true, 'fingerprint' => $proposal['fingerprint']]);
+        self::assertFalse($this->flag($b));
+        self::assertTrue($this->flag($a) && $this->flag($d));
+        self::assertSame(2, DB::table('lookup_digests')->where('generation', 1)->whereIn('revision_id', DB::table('order_revisions')->where('order_id', $this->order($b)->id)->pluck('id'))->where('purpose', 'phone')->count());
+
+        // Missing key once active: search and duplicate signals pause rather than fall back.
+        config(['keys.lookup' => explode(',', $env)[1]]);
+        try {
+            (new StudioRead)->page(['screen' => 'orders', 'search' => 'Guest']);
+            self::fail('Search ran without its generation key.');
+        } catch (HttpException $e) {
+            self::assertSame([503, 'Search is paused'], [$e->getStatusCode(), $e->getMessage()]);
+        }
+        config(['keys.lookup' => $env]);
+
+        // Rotation to generation 2. Activation waits for an open order write and includes it.
+        self::assertSame(0, $this->lookup('create', 2));
+        do {
+            self::assertSame(0, $this->lookup('build', 2, ['--apply' => true, '--batch' => 500]));
+        } while (! self::built());
+        DB::beginTransaction();
+        try {
+            Lookup::writable();
+            $activate = new Process([PHP_BINARY, 'artisan', 'lookup:index', 'activate', '2'], base_path());
+            $activate->start();
+            $waited = 0;
+            while (! DB::table('information_schema.PROCESSLIST')->where('INFO', 'like', '%`lookup_state`%for update%')->where('TIME_MS', '>=', 500)->exists()) {
+                self::assertTrue($activate->isRunning() && $waited++ < 400, 'Activation never waited for the open order write.');
+                usleep(25000);
+            }
+            $e = $this->pending();
+            DB::commit();
+        } catch (\Throwable $error) {
+            DB::rollBack();
+            throw $error;
+        }
+        self::assertSame(0, $activate->wait(), $activate->getErrorOutput().$activate->getOutput());
+        self::assertSame(['retired', 'active'], DB::table('lookup_generations')->orderBy('version')->pluck('state')->all());
+        self::assertTrue(DB::table('order_duplicates')->where('generation', 2)->where('order_id', $this->order($e)->id)->exists());
+        self::assertContains($e, $this->search('fixture guest'));
+        self::assertTrue($this->flag($e));
+        self::assertSame($legacy['PERSON'], $this->search('PERSON'));
+
+        foreach ([fn () => DB::table('lookup_generations')->where('version', 1)->update(['state' => 'active']),
+            fn () => DB::table('lookup_generations')->where('version', 1)->delete(),
+            fn () => DB::table('lookup_generations')->where('version', 2)->update(['revisions_done' => 0])] as $change) {
+            try {
+                $change();
+                self::fail('A generation moved backwards.');
+            } catch (QueryException $error) {
+                self::assertStringContainsString('Lookup generations only move forward', $error->getMessage());
+            }
+        }
+        self::assertSame(1, $this->lookup('create', 1));
+        Artisan::call('lookup:index', ['action' => 'status']);
+        self::assertStringNotContainsString('base64', Artisan::output());
+    }
+
+    public function test_app_key_rotation_keeps_sealed_records_readable_and_stored_digests_stable(): void
+    {
+        $ref = $this->pending();
+        $row = DB::table('order_revisions')->where('order_id', $this->order($ref)->id)->sole();
+        $old = Crypt::getKey();
+        self::assertSame($old, Keys::integrity());
+        $coupon = Rule::coupon('WINTER');
+        $sealed = Crypt::encryptString('sealed before rotation');
+
+        // Rotating APP_KEY without pinning INTEGRITY_KEY is refused at boot and at use.
+        $new = random_bytes(32);
+        config(['app.key' => self::encoded($new), 'app.previous_keys' => [self::encoded($old)]]);
+        foreach ([Keys::integrity(...), Keys::check(...)] as $check) {
+            try {
+                $check();
+                self::fail('Rotation without a pinned integrity key was accepted.');
+            } catch (LogicException $e) {
+                self::assertStringContainsString('INTEGRITY_KEY', $e->getMessage());
+            }
+        }
+
+        config(['keys.integrity' => self::encoded($old)]);
+        Keys::check();
+        $encrypter = app('encrypter');
+        app()->instance('encrypter', (new Encrypter($new, 'AES-256-CBC'))->previousKeys([$old]));
+        Crypt::clearResolvedInstance('encrypter');
+        try {
+            $contact = json_decode(Crypt::decryptString($row->contact), true, flags: JSON_THROW_ON_ERROR);
+            self::assertSame($row->phone_index, Snapshot::phoneKey($contact['phone']));
+            self::assertSame($coupon, Rule::coupon('WINTER'));
+            self::assertSame('sealed before rotation', Crypt::decryptString($sealed));
+            $fresh = Crypt::encryptString('sealed after rotation');
+            try {
+                (new Encrypter($old, 'AES-256-CBC'))->decryptString($fresh);
+                self::fail('New data was sealed with a previous key.');
+            } catch (DecryptException) {
+            }
+        } finally {
+            app()->instance('encrypter', $encrypter);
+            Crypt::clearResolvedInstance('encrypter');
+        }
+
+        // Keys are never shared across domains.
+        $lookup = Keys::lookup();
+        config(['commerce.key' => self::encoded(reset($lookup))]);
+        try {
+            Keys::check();
+            self::fail('A lookup key was accepted as the guest key.');
+        } catch (LogicException $e) {
+            self::assertStringContainsString('distinct', $e->getMessage());
+        }
+    }
+
+    public function test_guest_copy_rotation_reseals_without_changing_links_or_verifiers(): void
+    {
+        $ref = $this->pending();
+        $id = $this->order($ref)->id;
+        $before = DB::table('guest_credentials')->where('order_id', $id)->sole();
+        $token = (new GuestSecret($this->copy))->recover("order:$ref:1", $before->sealed, $before->verifier);
+        $next = random_bytes(32);
+        try {
+            (new GuestSecret($next))->recover("order:$ref:1", $before->sealed, $before->verifier);
+            self::fail('A rotated key read a copy without its previous key.');
+        } catch (DecryptException) {
+        }
+        self::assertSame($token, (new GuestSecret($next, [$this->copy]))->recover("order:$ref:1", $before->sealed, $before->verifier));
+
+        config(['commerce.key' => self::encoded($next), 'keys.guest_previous' => self::encoded($this->copy)]);
+        Artisan::call('guest:reseal');
+        self::assertStringContainsString('Would reseal', Artisan::output());
+        self::assertSame($before->sealed, DB::table('guest_credentials')->where('order_id', $id)->value('sealed'));
+        Artisan::call('guest:reseal', ['--apply' => true, '--batch' => 7]);
+        // Copies from other synthetic keys stay unreadable and are reported, never dropped.
+        self::assertStringContainsString('Resealed', Artisan::output());
+        $after = DB::table('guest_credentials')->where('order_id', $id)->sole();
+        self::assertNotSame($before->sealed, $after->sealed);
+        self::assertSame([$before->verifier, $before->epoch, $before->restore_epoch], [$after->verifier, $after->epoch, $after->restore_epoch]);
+        self::assertSame($token, (new GuestSecret($next))->recover("order:$ref:1", $after->sealed, $after->verifier));
+        self::assertNotSame('', (new GuestAccess(new GuestSecret($next)))->redeem("$ref.$token"));
+        self::assertNull((new GuestSecret($next))->reseal("order:$ref:1", $after->sealed, $after->verifier));
+        config(['commerce.key' => 'base64:short']);
+        self::assertSame(2, Artisan::call('guest:reseal'));
+    }
+
+    public function test_emergency_lock_revokes_sessions_and_optionally_every_other_passkey(): void
+    {
+        $this->loginWith($this->device);
+        $backup = new Authenticator;
+        $options = $this->visit('/backup/options', '{}')->assertOk()->json();
+        $this->visit('/backup', $backup->register($options))->assertNoContent();
+        $epoch = DB::table('users')->value('epoch');
+        $kept = (int) DB::table('passkeys')->where('name', '!=', 'Primary')->value('id');
+
+        $this->artisan('owner:access', ['action' => 'lock'])->expectsConfirmation('Owner or custodian verified, and revoking every Studio session authorized?', 'no')->assertFailed();
+        $this->visit('/session')->assertOk();
+        self::assertSame(2, Artisan::call('owner:access', ['action' => 'recover', '--keep' => (string) $kept]));
+        $this->artisan('owner:access', ['action' => 'lock', '--keep' => '999999'])
+            ->expectsConfirmation('Owner or custodian verified, and revoking every Studio session and every passkey except #999999 authorized?', 'yes')
+            ->expectsOutput('That passkey is not enrolled.')->assertFailed();
+        self::assertSame(2, DB::table('passkeys')->count());
+
+        $this->artisan('owner:access', ['action' => 'lock', '--keep' => (string) $kept])
+            ->expectsConfirmation("Owner or custodian verified, and revoking every Studio session and every passkey except #$kept authorized?", 'yes')
+            ->assertSuccessful();
+        self::assertSame([$kept], DB::table('passkeys')->pluck('id')->all());
+        self::assertSame(0, DB::table('sessions')->count());
+        self::assertSame($epoch + 1, DB::table('users')->value('epoch'));
+        $this->visit('/session')->assertUnauthorized();
+        $this->cookie = '';
+        $this->visit('/sign-in')->assertOk();
+        $this->visit('/assertion', $this->device->sign($this->challenge()))->assertForbidden();
+        $this->loginWith($backup);
+        $this->visit('/enrol')->assertNotFound();
+        self::assertTrue(DB::table('security_events')->where('event', 'emergency-lock')->where('passkey_id', $kept)->exists());
+    }
+
+    public function test_supervised_recovery_after_both_devices_are_lost_issues_one_bounded_enrolment(): void
+    {
+        $this->loginWith($this->device);
+        $stale = $this->cookie;
+        $epoch = DB::table('users')->value('epoch');
+        $this->visit('/enrol')->assertNotFound();
+        $this->artisan('owner:access', ['action' => 'recover'])
+            ->expectsConfirmation('Owner identity independently verified by the custodian, and full recovery authorized? Every passkey and session will be revoked.', 'no')
+            ->assertFailed();
+        self::assertSame(1, DB::table('passkeys')->count());
+
+        $grant = Emergency::recover();
+        self::assertSame(0, DB::table('passkeys')->count());
+        self::assertSame(0, DB::table('sessions')->count());
+        self::assertSame($epoch + 1, DB::table('users')->value('epoch'));
+        self::assertSame(hash('sha256', $grant), DB::table('first_owner')->value('verifier'));
+        $this->visit('/session')->assertUnauthorized();
+        $this->cookie = '';
+        $this->visit('/sign-in')->assertOk();
+        $this->visit('/assertion', $this->device->sign($this->challenge()))->assertForbidden();
+
+        // The grant is bounded like first enrolment and reaches only the existing owner.
+        $this->cookie = '';
+        $this->visit('/enrol')->assertOk();
+        $this->visit('/enrol/options', '{"grant":"'.str_repeat('A', 43).'"}')->assertForbidden();
+        $options = $this->visit('/enrol/options', json_encode(['grant' => $grant], JSON_THROW_ON_ERROR))->assertOk()->json();
+        self::assertNull(DB::table('first_owner')->value('verifier'), 'The grant is exchanged once.');
+        $replacement = new Authenticator;
+        $this->visit('/enrol', $replacement->register($options))->assertNoContent();
+        self::assertSame(1, DB::table('users')->count());
+        self::assertSame($epoch + 1, DB::table('users')->value('epoch'));
+        $this->visit('/enrol')->assertNotFound();
+        $this->cookie = '';
+        $this->loginWith($replacement);
+        $this->cookie = $stale;
+        $this->visit('/session')->assertUnauthorized();
+        self::assertSame(['enrolled', 'recovery-issued', 'enrolled'], array_values(array_intersect(
+            DB::table('security_events')->orderBy('id')->pluck('event')->all(), ['recovery-issued', 'enrolled'])));
+
+        // An expired recovery grant cannot be redeemed.
+        $grant = Emergency::recover();
+        $this->travel(601)->seconds();
+        $this->cookie = '';
+        $this->visit('/enrol')->assertOk();
+        $this->visit('/enrol/options', json_encode(['grant' => $grant], JSON_THROW_ON_ERROR))->assertForbidden();
+        DB::table('users')->delete();
+        try {
+            Emergency::recover();
+            self::fail('Recovery ran without an enrolled owner.');
+        } catch (RuntimeException $e) {
+            self::assertSame('No owner is enrolled.', $e->getMessage());
+        }
+    }
+}

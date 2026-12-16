@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http;
 
+use App\Catalogue\EditionLibrary;
 use App\Catalogue\Film;
 use App\Catalogue\MediaStore;
 use App\Catalogue\OwnerWrite;
@@ -11,10 +12,43 @@ use App\Catalogue\Site;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Inertia\Inertia;
+use Inertia\Response;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 final class SiteController
 {
+    /** @return list<string> */
+    public static function library(): array
+    {
+        return DB::table('media')->where('rights', 'approved')->where('source_hash', '<>', EditionLibrary::SILHOUETTE)
+            ->whereJsonContains('formats', '320.webp')->orderByDesc('id')->pluck('id')->all();
+    }
+
+    /** @return list<array<string,mixed>> */
+    private function films(): array
+    {
+        return DB::table('studio_films')->latest('updated_at')->get()->map(function ($film) {
+            $files = json_decode($film->files ?? '[]', true, flags: JSON_THROW_ON_ERROR);
+
+            return ['id' => $film->id, 'status' => $film->status, 'clip' => $files[480]['digest'] ?? null, 'time' => $film->updated_at];
+        })->all();
+    }
+
+    public function index(): Response
+    {
+        $state = DB::table('site_state')->sole();
+        $products = DB::table('products as p')->join('editions as e', 'p.published', 'e.id')->orderByDesc('p.id')->get(['p.id', 'e.content'])->map(fn ($p) => ['id' => $p->id, 'name' => json_decode($p->content, true, flags: JSON_THROW_ON_ERROR)['name']]);
+
+        return Inertia::render('Content', ['version' => (int) $state->draft, 'live' => (int) $state->published, 'content' => Site::read((int) $state->draft), 'products' => $products,
+            'photos' => self::library(), 'films' => $this->films(), 'history' => DB::table('site_editions')->where('action', 'publish')->orderByDesc('version')->get(['version', 'created_at'])]);
+    }
+
+    public function progress(): JsonResponse
+    {
+        return response()->json($this->films());
+    }
+
     public function change(Request $request, OwnerWrite $owner): JsonResponse
     {
         $bytes = $request->getContent();

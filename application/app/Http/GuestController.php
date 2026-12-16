@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http;
 
 use App\Catalogue\Shop;
+use App\Catalogue\Site;
 use App\Identity\GuestSecret;
 use App\Integrity\Operation;
 use App\Orders\Checkout;
@@ -27,7 +28,7 @@ final class GuestController
     /** @param array<string,mixed> $data */
     private function page(Request $request, string $screen, array $data = [], int $status = 200): Response
     {
-        return response()->view('guest', $data + ['screen' => $screen, 'csrf' => $request->attributes->get('csrf'),
+        return response()->view('guest', $data + ['instagram' => Site::read()['instagram'], 'screen' => $screen, 'csrf' => $request->attributes->get('csrf'),
             'assets' => app(Storefront::class)->assets()], $status);
     }
 

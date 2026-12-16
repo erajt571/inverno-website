@@ -202,11 +202,11 @@ final class Site
         } else {
             abort_unless($version > 0 && $version !== $state->published, 409);
             $content = self::read($version);
-            $policy = DB::table('order_policy')->where('id', 1)->sharedLock()->value('version');
+            $policy = DB::table('order_policy')->where('id', 1)->sharedLock()->first(['version', 'inside', 'outside']);
             $products = self::ready($content);
             $proof = hash_hmac('sha256', json_encode(['site-v1', $epoch, $version, $content, $products, $policy], JSON_THROW_ON_ERROR), Crypt::getKey());
             if ($action === 'review') {
-                return compact('proof', 'version');
+                return compact('proof', 'version', 'policy');
             }
             abort_unless(($input['approved'] ?? false) === true && is_string($input['proof'] ?? null) && hash_equals($proof, $input['proof']), 409);
         }

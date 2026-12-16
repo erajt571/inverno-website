@@ -29,6 +29,7 @@ function fees() {
     </div>
   </div>
   <a v-if="editing" href="/settings">Discard edits</a>
+  <a href="/content">Public store details &amp; pages ↗</a>
   <h2>Reminders</h2>
   <p>Reminders never cancel orders or release stock.</p>
   <form class="card stack" @submit.prevent="reminders" @input="start('reminders')">

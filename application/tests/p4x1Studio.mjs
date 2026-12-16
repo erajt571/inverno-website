@@ -11,10 +11,11 @@ import assert from 'node:assert/strict'
 
 const studioOrigin = 'https://studio.inverno.test'
 const shopOrigin = 'https://shop.inverno.test'
+const publishing = Boolean(process.env.P4G_WIDTH)
 const reporting = Boolean(process.env.P4F_WIDTH)
-const width = Number(process.env.P4F_WIDTH || process.env.P4X2_WIDTH || 0)
+const width = Number(process.env.P4G_WIDTH || process.env.P4F_WIDTH || process.env.P4X2_WIDTH || 0)
 const viewport = width > 390 ? {width,height:900} : width === 320 ? { width: 320, height: 640 } : { width: 390, height: 844 }
-const shotDir = reporting ? 'local-only/p4f/' : width ? 'local-only/p4x2/' : 'local-only/p4x1/'
+const shotDir = publishing ? 'local-only/p4g/' : reporting ? 'local-only/p4f/' : width ? 'local-only/p4x2/' : 'local-only/p4x1/'
 mkdirSync(shotDir, { recursive: true })
 
 const appKey = 'base64:' + randomBytes(32).toString('base64')
@@ -197,7 +198,7 @@ try {
     if (msg.type() === 'error') errors.push('studio console.error: ' + msg.text())
   })
   page.on('dialog', (d) => d.accept())
-  await wireOriginRoute(studioCtx, page, studioOrigin)
+  await wireOriginRoute(studioCtx, publishing ? studioCtx : page, studioOrigin)
 
   // 0. Virtual WebAuthn passkey enrollment & Studio login
   const cdp = await studioCtx.newCDPSession(page)
@@ -231,6 +232,12 @@ try {
   await page.getByRole('button', { name: 'Sign in with a passkey' }).click()
   await page.getByText('Today in Studio').waitFor()
 
+  if(publishing){
+    const {journey}=await import('./p4gStudio.mjs')
+    const fixture=invoke({fixture:'seed_storefront'})
+    assert.ok(fixture.ok)
+    await journey({page,browser,studioOrigin,shopOrigin,width,viewport,errors,fixture,wireOriginRoute,checkLayout,shotDir})
+  } else {
   const seeded = invoke({ fixture: 'seed_products' })
   assert.equal(seeded.ok, true)
   const { a: skuA, b: skuB, c: skuC } = seeded.skus
@@ -424,6 +431,7 @@ try {
   console.log('PASS 2: Journey 2 — Subsequent exchange (৳1,800 + ৳80), parent dependency lock, chained replacement & customer status')
   assert.deepEqual(errors, [], 'Unexpected browser errors: ' + errors.join('; '))
   console.log('ALL SYNTHETIC MOBILE BROWSER JOURNEYS PASSED', viewport, '0 errors')
+  }
   }
 } finally {
   await browser.close()

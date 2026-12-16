@@ -208,7 +208,7 @@ try {
     // Bag drawer: add qty 1 -> calm qualifying guidance -> step to qty 2 -> compatible stack!
     await page.locator('button[data-size="S"]').click()
     await page.getByRole('button', { name: 'Add to bag' }).click()
-    await page.getByText('Add 1 more eligible piece to qualify for Buy 1, get 1 at 50% off.').waitFor()
+    await page.getByText('You may need at least 1 more piece for Buy 1, get 1 at 50% off. Check the qualifying and reward selections.').waitFor()
     await page.getByRole('button', { name: 'Increase quantity for Sora Knit Top' }).click()
     await page.getByText('Edition BOGO 50%').waitFor()
     await page.getByText('Complimentary Dhaka Delivery').waitFor()

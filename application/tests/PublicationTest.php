@@ -99,6 +99,16 @@ final class PublicationTest extends OwnerTestCase
         $change($save + ['content' => $draft + ['fee' => 1]])->assertUnprocessable();
         $change($save + ['content' => $draft])->assertOk();
         $change(['action' => 'review', 'version' => ++$version])->assertUnprocessable();
+        $clip = null;
+        if (getenv('TEST_FILM_WORKER') === '1') {
+            $source = $this->syntheticClip();
+            $film = $this->send('/films', $source, 'video/mp4')->assertOk()->json('id');
+            self::assertTrue(Film::work());
+            $files = Film::verified($film);
+            $clip = '/clips/'.$files[480]['digest'].'.mp4';
+            $draft['opening']['film'] = $film;
+            $this->get(self::SHOP.$clip)->assertNotFound();
+        }
         $draft['opening']['poster'] = $photo;
         $save['version'] = $version;
         $change($save + ['content' => $draft])->assertOk();
@@ -107,6 +117,13 @@ final class PublicationTest extends OwnerTestCase
         $change($review)->assertUnprocessable();
         $this->send('/website', $d['publish'])->assertOk();
         $this->get($path)->assertNotFound();
+        $this->visit('/content')->assertOk()->assertHeader('X-Robots-Tag', 'noindex, nofollow');
+        $this->visit('/content-preview/'.$version)->assertOk()->assertSee('Test campaign')->assertSee('Static fallback')->assertDontSee('data-add');
+        $this->visit('/preview/'.$id.'/card')->assertOk()->assertSee('/preview/'.$id);
+        $this->get(self::SHOP.'/content-preview/'.$version)->assertNotFound();
+        $this->get(self::SHOP.'/?version='.$version)->assertOk()->assertDontSee('Test campaign');
+        $this->get(self::SHOP.'/edits/aabbccddeeff0011')->assertNotFound();
+        $this->get(self::SHOP.'/sitemap.xml')->assertDontSee('aabbccddeeff0011');
         self::assertSame($start, Site::read());
         $publish = ['action' => 'publish', 'version' => $version, 'approved' => true];
         $change($publish + ['proof' => 'invented'])->assertConflict();
@@ -124,7 +141,22 @@ final class PublicationTest extends OwnerTestCase
         } finally {
             file_put_contents($file, $bytes);
         }
+        if ($clip) {
+            $derivative = MediaStore::path($files[720]['digest']);
+            $before = file_get_contents($derivative);
+            try {
+                file_put_contents($derivative, 'damaged');
+                $change($review)->assertUnprocessable();
+            } finally {
+                file_put_contents($derivative, $before);
+            }
+        }
         $proof = $change($review)->assertOk()->json('proof');
+        if ($seed) {
+            DB::table('order_policy')->where('id', 1)->increment('version');
+            $change($publish + compact('proof'))->assertConflict();
+            $proof = $change($review)->assertOk()->json('proof');
+        }
         config(['database.connections.competing' => config('database.connections.mariadb')]);
         $second = DB::connection('competing');
         $second->statement('SET SESSION innodb_lock_wait_timeout=0');
@@ -146,6 +178,14 @@ final class PublicationTest extends OwnerTestCase
         $change($publish)->assertConflict();
         self::assertSame($draft, Site::read());
         $this->get($path)->assertOk();
+        if ($clip) {
+            $this->get(self::SHOP.'/')->assertOk()->assertSee($clip)->assertDontSee($film);
+            $this->get(self::SHOP.$clip, ['Range' => 'bytes=0-99'])->assertStatus(206)->assertHeader('Content-Length', '100')->assertHeader('Content-Type', 'video/mp4');
+            $this->get(self::SHOP.'/clips/'.$film.'.mp4')->assertNotFound();
+        }
+        $this->get(self::SHOP.'/')->assertOk()->assertSee('Test campaign')->assertSee('Static fallback')->assertDontSee('site_editions')->assertDontSee('physical');
+        $this->get(self::SHOP.'/edits/aabbccddeeff0011')->assertOk()->assertSee('An edit')->assertSee('Sample knit');
+        $this->get(self::SHOP.'/sitemap.xml')->assertSee('/edits/aabbccddeeff0011');
         $archive = json_encode(['action' => 'archive', 'id' => $id, 'revision' => 3], JSON_THROW_ON_ERROR);
         $this->send('/website', $archive)->assertConflict();
         $edition = ++$version;
@@ -153,6 +193,9 @@ final class PublicationTest extends OwnerTestCase
         $proof = $change(['action' => 'review', 'version' => ++$version])->assertOk()->json('proof');
         $change(['action' => 'publish', 'version' => $version, 'proof' => $proof, 'approved' => true])->assertOk();
         $this->get($path)->assertNotFound();
+        if ($clip) {
+            $this->get(self::SHOP.$clip)->assertNotFound();
+        }
         $restore = ['action' => 'restore', 'version' => ++$version, 'edition' => $edition];
         $change($restore)->assertOk();
         self::assertSame($draft, Site::read(++$version));
@@ -167,6 +210,13 @@ final class PublicationTest extends OwnerTestCase
         }
         $this->expectException(QueryException::class);
         DB::table('site_editions')->where('version', $edition)->delete();
+    }
+
+    private function syntheticClip(): string
+    {
+        $make = new Process(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=360x640:rate=24', '-t', '1', '-c:v', 'libx264', '-metadata', 'comment='.bin2hex(random_bytes(8)), '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1']);
+
+        return $make->mustRun()->getOutput();
     }
 
     public function test_film_quarantine_and_worker_fail_closed_and_support_retry(): void
@@ -185,8 +235,7 @@ final class PublicationTest extends OwnerTestCase
 
         // The pinned web image deliberately has no codec dependency.
         if (getenv('TEST_FILM_WORKER') === '1') {
-            $make = new Process(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=360x640:rate=24', '-t', '1', '-c:v', 'libx264', '-metadata', 'comment='.bin2hex(random_bytes(8)), '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1']);
-            $body = $make->mustRun()->getOutput();
+            $body = $this->syntheticClip();
             $id = $this->send('/films', $body, 'video/mp4')->assertOk()->json('id');
             self::assertTrue(Film::work());
             $this->send('/films', $body, 'video/mp4')->assertStatus(429);
@@ -225,6 +274,8 @@ final class PublicationTest extends OwnerTestCase
         $this->get(self::SHOP.'/shop?q[]=a')->assertStatus(400)->assertHeader('Cache-Control', 'no-store, private');
         $this->get(self::ORIGIN.'/shop')->assertNotFound();
         $this->visit('/preview/1')->assertUnauthorized();
+        $this->visit('/content-preview/1')->assertUnauthorized();
+        $this->visit('/content')->assertUnauthorized();
         $this->get(self::SHOP.'/checkout')->assertOk()->assertSee('Checkout is')
             ->assertHeader('Cache-Control', 'no-store, private')->assertHeader('X-Robots-Tag', 'noindex, nofollow');
         $this->get(self::SHOP.'/sitemap.xml')->assertDontSee('/checkout')->assertDontSee('/order')->assertDontSee('/receipt');

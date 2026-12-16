@@ -43,13 +43,7 @@ final class Shop
             }
             foreach ($item['gallery'] as &$photo) {
                 $asset = $media->get($photo['asset']);
-                $widths = array_map('intval', array_filter(json_decode($asset->formats, true, flags: JSON_THROW_ON_ERROR), fn ($f) => str_ends_with($f, '.webp')));
-                sort($widths);
-                $base = '/photos/'.$photo['asset'].'/';
-                $photo['base'] = $base;
-                $photo['src'] = $base.max($widths).'.jpg';
-                $photo['set'] = implode(', ', array_map(fn ($w) => $base.$w.'.webp '.$w.'w', $widths));
-                $photo['ref'] = preg_match('/^edition-ii:(\d+)\b/', $asset->provenance, $match) ? (int) $match[1] : null;
+                $photo += self::image($asset);
             }
             $price = $item['price'];
             $item['amount'] = $price === null ? null : sprintf('%d.%02d', intdiv($price, 100), $price % 100);
@@ -57,6 +51,18 @@ final class Shop
         }
 
         return $items;
+    }
+
+    /** @return array<string,mixed> */
+    public static function image(object $asset): array
+    {
+        $widths = array_map('intval', array_filter(json_decode($asset->formats, true, flags: JSON_THROW_ON_ERROR), fn ($f) => str_ends_with($f, '.webp')));
+        sort($widths);
+        $base = '/photos/'.$asset->id.'/';
+
+        return ['base' => $base, 'src' => $base.max($widths).'.jpg',
+            'set' => implode(', ', array_map(fn ($w) => $base.$w.'.webp '.$w.'w', $widths)),
+            'ref' => preg_match('/^edition-ii:(\d+)\b/', $asset->provenance, $match) ? (int) $match[1] : null];
     }
 
     /** @param array<string,mixed> $piece

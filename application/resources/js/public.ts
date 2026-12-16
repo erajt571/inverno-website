@@ -2,9 +2,11 @@ import './edition.css'
 import './shop.css'
 import './company.css'
 import './shopping.css'
+import './editorial.css'
 import { shopping, panel, updateTools } from './shopping'
 
 type Frame = {
+  focus?: string
   alt: string
   colour?: string
   asset: string
@@ -48,6 +50,9 @@ function swap(node: Element, frame: Frame) {
   hydrate(node)
   const image = node.querySelector('img')!
   node.querySelector('source')!.srcset = frame.set
+  for (const point of ['top','left','right','bottom','center']) {
+    image.classList.toggle('crop-'+point,frame.focus===point)
+  }
   image.src = frame.src
   image.alt = frame.alt || ''
   image.dataset.pic = String(frame.ref)
@@ -487,7 +492,7 @@ async function openPiece(url: string, push: boolean) {
   closeMenu(false)
   const ticket = ++sequence
   try {
-    const response = await fetch(url, { credentials: 'omit' })
+    const response = await fetch(url, { credentials: document.body.hasAttribute('data-preview') ? 'same-origin' : 'omit' })
     if (ticket !== sequence) return
     if (!response.ok) throw new Error()
     const content = await response.text()

@@ -436,14 +436,13 @@ SQL);
             }
             $summary = self::describePublicOffer($def)['label'];
             if ($def->type === 'bxgy') {
-                $need = ($def->buyQuantity + $def->getQuantity) - $unionQty;
-                if ($need > 0 && $unionQty > 0) {
-                    $hints[] = 'Add '.$need.' more eligible '.($need === 1 ? 'piece' : 'pieces').' to qualify for '.$summary.'.';
-                } elseif ($qualQty >= $def->buyQuantity && $rewQty < $def->getQuantity) {
-                    $needRew = $def->getQuantity - $rewQty;
-                    $hints[] = 'Add '.$needRew.' eligible reward '.($needRew === 1 ? 'piece' : 'pieces').' to qualify for '.$summary.'.';
-                } elseif ($def->spend > 0 && $qualSpend < $def->spend) {
-                    $hints[] = 'Add '.self::formatTaka($def->spend - $qualSpend).' more in eligible pieces to qualify for '.$summary.'.';
+                // One unit cannot fill both roles. This is a lower bound,
+                // not a promise that another item will earn this offer.
+                $need = max(0, $def->buyQuantity - $qualQty, $def->getQuantity - $rewQty,
+                    $def->buyQuantity + $def->getQuantity - $unionQty);
+                if ($need || $qualSpend < $def->spend) {
+                    $hint = $need ? 'You may need at least '.$need.' more '.($need === 1 ? 'piece' : 'pieces').' for '.$summary.'.' : $summary.'.';
+                    $hints[] = $hint.' Check the qualifying and reward selections.'.($def->spend > 0 ? ' Minimum qualifying spend is '.self::formatTaka($def->spend).'.' : '');
                 }
             } elseif ($def->type === 'mix_match') {
                 $need = $def->bundleQuantity - $qualQty;

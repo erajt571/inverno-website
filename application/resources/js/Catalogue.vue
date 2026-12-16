@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import './catalogue.css'
+import PhotoShelf from './desk/PhotoShelf.vue'
+import Preview from './desk/Preview.vue'
 import Nav from './desk/Nav.vue'
 
 type Draft = {
@@ -13,7 +15,7 @@ type Draft = {
   kind: string
   verified: boolean
   variants: { size: string; colour: string; count: string | null }[]
-  gallery: { asset: string; colour: string; alt: string }[]
+  gallery: { asset: string; colour: string; alt: string; focus?:string }[]
   chart: { part: string; size: string; label: string; value: string }[]
 }
 type Source = {
@@ -40,7 +42,9 @@ type Candidate = {
   worksheet: Source
   data: Draft
 }
-const { products, selected } = defineProps<{
+const { products, selected, photos, templates } = defineProps<{
+  photos:string[]
+  templates:{name:string;basis:string;chart:Draft['chart']}[]
   products: {
     id: number
     name: string
@@ -51,6 +55,21 @@ const { products, selected } = defineProps<{
   }[]
   selected: Entry | null
 }>()
+function reuseChart(e:Event){
+  const target=e.target as HTMLSelectElement
+  if(!target.value)return
+  const chosen=templates[Number(target.value)]
+  form.value.chart=chosen.chart.map(row=>({...row}))
+  form.value.basis=chosen.basis
+  form.value.verified=false
+  target.value=''
+}
+function pickPhoto(asset:string){
+  if(form.value.gallery.some(photo=>photo.asset===asset))return
+  permissions.value[asset]='approved'
+  form.value.gallery.push({asset,colour:'',alt:''})
+  form.value.verified=false
+}
 const blank = (): Draft => ({
   name: '',
   category: '',
@@ -216,7 +235,7 @@ async function submit(action: string, edition?: number) {
       },
     })
     if (!response.ok) {
-      message.value = error(response.status)
+      message.value = action==='archive'&&response.status===409 ? 'Check for a newer version or remove this piece from published collections, looks and campaigns first.' : error(response.status)
       busy.value = false
       return
     }
@@ -350,7 +369,7 @@ function addRow() {
     <Nav active="website"/>
     <main>
       <header>
-        <strong>Inverno Studio</strong><a href="/website">All products</a>
+        <a href="/website">All products</a><a href="/content">Storefront &amp; pages ↗</a>
       </header>
       <div class="content">
         <p v-if="message" role="alert">{{ message }}</p>
@@ -567,6 +586,7 @@ function addRow() {
                   {{ current.library.length }}
                 </button>
               </template>
+              <PhotoShelf label="Choose a library photo" :photos="photos.filter(id=>!form.gallery.some(p=>p.asset===id))" @pick="pickPhoto"/>
               <div
                 v-for="(photo, i) in form.gallery"
                 :key="photo.asset"
@@ -574,7 +594,7 @@ function addRow() {
               >
                 <img
                   :src="'/photos/' + photo.asset + '/320.webp'"
-                  :alt="photo.alt"
+                  :alt="photo.alt" :class="photo.focus"
                 />
                 <div>
                   <b>{{ i === 0 ? 'Cover' : 'Photo ' + (i + 1) }}</b>
@@ -612,6 +632,9 @@ function addRow() {
                       "
                     />
                   </details>
+                  <label>Keep in view<select :value="photo.focus || 'center'" @change="photo.focus=($event.target as HTMLSelectElement).value">
+                    <option v-for="f in ['center','left','right','top','bottom']" :key="f" :value="f">{{f}}</option>
+                  </select></label>
                   <label
                     >Show for<select v-model="photo.colour">
                       <option :value="photo.colour == null ? null : ''">
@@ -685,6 +708,11 @@ function addRow() {
               "
             >
               <summary>Measurements · inches</summary>
+              <label v-if="templates.length&&!form.chart.length">Copy a chart to check for this piece
+                <select @change="reuseChart"><option value="">Choose a published product</option>
+                  <option v-for="(chart,i) in templates" :key="i" :disabled="!chart.chart.length" :value="i">{{chart.name}}</option>
+                </select>
+              </label>
               <div
                 v-if="current?.source?.suggested?.length && !form.chart.length"
               >
@@ -757,6 +785,8 @@ function addRow() {
                     rel="noopener"
                     >Preview saved draft ↗</a
                   >
+                  <Preview :url="'/preview/'+current.id"/>
+                  <a v-if="form.gallery.length" :href="'/preview/'+current.id+'/card'" target="_blank" rel="noopener">Preview card &amp; quick view ↗</a>
                   <button
                     type="button"
                     class="primary"

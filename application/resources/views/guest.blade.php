@@ -173,6 +173,6 @@
 @if(in_array($screen,['receipt','withdrawn']))
 <form id="restart" method="post" action="/checkout/next"><input type="hidden" name="_token" value="{{ $csrf }}"><button class="textAction">Start a different order</button></form>
 @endif
-<footer><a class="link" rel="noreferrer" href="https://www.instagram.com/invernoapparels/">Help on Instagram ↗</a></footer>
+<footer><a class="link" rel="noreferrer" href="https://www.instagram.com/{{ $instagram ?? 'invernoapparels' }}/">Help on Instagram ↗</a></footer>
 </main>
 </body></html>

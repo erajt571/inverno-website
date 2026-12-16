@@ -171,6 +171,21 @@ final class StorefrontPromotionPresentationTest extends OrderTestCase
         ] + $draft);
     }
 
+    public function test_guidance_with_disjoint_roles_and_a_spend_floor_is_conditional(): void
+    {
+        $a = $this->photoPiece('Qualifier', 1200, 12);
+        $b = $this->photoPiece('Reward', 600, 12);
+        $this->configureShop(true);
+        $this->publishAdvanced(['name' => 'Separate choices', 'type' => 'bxgy', 'reward_type' => 'percent', 'value' => 5000, 'buy_quantity' => 2, 'get_quantity' => 1, 'max_repetitions' => 1,
+            'qualifier' => ['skus' => [$a['sku']]], 'reward' => ['skus' => [$b['sku']]], 'spend' => 200000],
+            [['sku' => $a['sku'], 'quantity' => 2], ['sku' => $b['sku'], 'quantity' => 1]]);
+        $this->shopGet('/checkout')->assertOk();
+        foreach ([[$a['sku'], 3, 1], [$b['sku'], 3, 2]] as [$sku,$quantity,$need]) {
+            $response = $this->shopPost('/checkout/quote', json_encode(['items' => [compact('sku', 'quantity')], 'district' => 'Dhaka', 'area' => 'Gulshan'], JSON_THROW_ON_ERROR));
+            $response->assertOk()->assertSee('You may need at least '.$need.' more')->assertSee('Minimum qualifying spend')->assertDontSee('to qualify for');
+        }
+    }
+
     public function test_edition_ii_storefront_offers_privacy_disabled_boundary_and_post_delivery_original_terms(): void
     {
         $inStock = $this->photoPiece('Sora Knit Top', 1200, 12);
@@ -244,7 +259,7 @@ final class StorefrontPromotionPresentationTest extends OrderTestCase
             'area' => 'Gulshan',
         ], JSON_THROW_ON_ERROR))->assertOk();
         $q1Body = (string) $q1->getContent();
-        self::assertStringContainsString('Add 1 more eligible piece to qualify for Buy 1, get 1 at 50% off.', $q1Body);
+        self::assertStringContainsString('You may need at least 1 more piece for Buy 1, get 1 at 50% off. Check the qualifying and reward selections.', $q1Body);
         foreach (['capacity', 'available', 'PRIV-VIP-25', 'Secret VIP 25%', 'segments', 'exact_discount_bps'] as $forbidden) {
             self::assertStringNotContainsString($forbidden, $q1Body);
         }

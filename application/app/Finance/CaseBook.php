@@ -1279,6 +1279,46 @@ final class CaseBook
         return $buckets;
     }
 
+    /**
+     * Merchandise, customer delivery charges and units actually recognized:
+     * accepted shipments less finalized accepted-unit credits. Contractual
+     * replacement liability counts only after its own accepted outcome.
+     *
+     * @return array{merchandise:int,fees:int,units:array<int,int>}
+     */
+    public function recognized(): array
+    {
+        $fees = $this->delivery->outcome === null ? 0 : (int) $this->delivery->status()['fee'];
+        $units = $this->delivery->acceptedSkus();
+        $merchandise = $this->merchandiseTotal;
+        foreach ($this->cases as $number => $c) {
+            if (! $c['approved_at']) {
+                continue;
+            }
+            if ($c['source'] === 'accepted') {
+                $parent = (int) ($c['origin']['parent_case'] ?? 0);
+                $from = $parent ? ($this->shipments[$parent] ?? abort(409, 'Payment review required')) : $this->delivery;
+                $merchandise -= (int) $c['credit'];
+                foreach ($c['items'] as $line => $item) {
+                    $sku = $from->sku((int) $line);
+                    $units[$sku] = ($units[$sku] ?? 0) - (int) $item['quantity'];
+                }
+            }
+            $shipment = $this->shipments[$number] ?? null;
+            if ($shipment !== null && $shipment->outcome !== null) {
+                $merchandise += $shipment->acceptedMerchandise();
+                $fees += (int) $shipment->status()['fee'];
+                foreach ($shipment->acceptedSkus() as $sku => $count) {
+                    $units[$sku] = ($units[$sku] ?? 0) + $count;
+                }
+            } elseif (! $c['line']) {
+                $fees += (int) $c['fee'];
+            }
+        }
+
+        return ['merchandise' => $merchandise, 'fees' => $fees, 'units' => array_filter($units)];
+    }
+
     /** @return array<int,int> */
     private function liabilities(): array
     {

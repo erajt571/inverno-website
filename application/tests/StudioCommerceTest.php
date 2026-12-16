@@ -50,6 +50,30 @@ final class StudioCommerceTest extends OrderTestCase
         $this->desk('offer', $publish, $key)->assertUnauthorized();
     }
 
+    public function test_p4f_insights_settings_alerts_and_export_are_owner_only(): void
+    {
+        $this->visit('/insights')->assertUnauthorized();
+        $this->desk('export', ['period' => '7d'])->assertStatus(419); // no session, no CSRF token
+        $this->loginWith($this->device);
+        $this->visit('/insights')->assertOk();
+        $this->visit('/settings')->assertOk();
+        $this->desk('read', ['screen' => 'insights', 'period' => '7d'])->assertOk()->assertJsonStructure(['insights' => ['sales', 'cash', 'ranking', 'cohort']]);
+        $this->desk('read', ['screen' => 'insights', 'period' => 'custom', 'from' => '2026-02-30', 'to' => '2026-03-01'])->assertStatus(422);
+        $csv = $this->desk('export', ['period' => '30d', 'source' => 'website'])->assertOk()->assertHeader('Content-Type', 'text/csv; charset=UTF-8');
+        self::assertTrue($csv->headers->hasCacheControlDirective('no-store') && $csv->headers->hasCacheControlDirective('private'));
+        self::assertStringStartsWith('attachment; filename="inverno-insights-', (string) $csv->headers->get('Content-Disposition'));
+        $settings = $this->desk('read', ['screen' => 'settings'])->assertOk()->json('settings');
+        $change = ['version' => $settings['version'], 'pending_hours' => 24, 'confirmed_hours' => 48, 'low_stock' => 2];
+        $key = bin2hex(random_bytes(32));
+        $this->desk('settings', $change, $key)->assertOk()->assertJsonPath('settings.version', $settings['version'] + 1);
+        $this->desk('settings', $change, $key)->assertOk()->assertJsonPath('settings.version', $settings['version'] + 1);
+        $this->desk('settings', $change)->assertConflict();
+        $this->desk('alert', ['alert' => 'pending', 'fingerprint' => 'x'])->assertStatus(422);
+        $this->desk('alert', ['alert' => 'pending', 'fingerprint' => str_repeat('a', 64)])->assertOk()->assertJsonPath('read', true);
+        DB::table('users')->where('id', 1)->increment('epoch');
+        $this->desk('settings', ['version' => $settings['version'] + 1] + $change)->assertUnauthorized();
+    }
+
     public function test_private_lookup_confirmation_shortage_and_stale_owner(): void
     {
         $body = $this->body($this->orders->quote($this->web, $this->items, Zone::Inside));

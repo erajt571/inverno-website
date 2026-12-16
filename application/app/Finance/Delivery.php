@@ -140,6 +140,25 @@ final class Delivery
         return $this->acceptedMerchandise;
     }
 
+    /** @return array<int,int> Accepted units by SKU, empty until an outcome is recorded. */
+    public function acceptedSkus(): array
+    {
+        $units = [];
+        if ($this->outcome !== null) {
+            foreach ($this->lines as $line) {
+                $sku = $this->sku((int) $line['line']);
+                $units[$sku] = ($units[$sku] ?? 0) + (int) $line['accepted'];
+            }
+        }
+
+        return $units;
+    }
+
+    public function sku(int $line): int
+    {
+        return (int) ($this->shipped[$line] ?? abort(409, 'Payment review required'))->sku_id;
+    }
+
     /** @return array<int,array<int,int>> */
     public function acceptedUnitNets(): array
     {

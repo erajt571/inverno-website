@@ -7,6 +7,7 @@ namespace App\Orders;
 use App\Catalogue\Piece;
 use App\Finance\CorrectionJournal;
 use App\Finance\Ledger;
+use App\Finance\RedxBook;
 use App\Finance\SettlementQueue;
 use App\Inventory\Inventory;
 use App\Pricing\Agreement;
@@ -35,6 +36,8 @@ final class StudioRead
 
         return match ($input['screen'] ?? null) {
             'home' => $this->home(),
+            'insights' => ['insights' => Insights::report($input)],
+            'settings' => ['settings' => StudioSettings::current(), 'settlementDays' => RedxBook::read()->days],
             'offers' => [
                 'offers' => Offers::listing(),
                 'choices' => $this->stock(sale: true),
@@ -52,7 +55,7 @@ final class StudioRead
                 'choices' => $this->stock(sale: true),
                 'overrides_enabled' => Offers::overrideEnabled(),
             ],
-            'stock' => ['stock' => $this->stock()],
+            'stock' => ['stock' => $this->filtered($input['filter'] ?? '')],
             'item' => $this->item($id),
             default => abort(422),
         };
@@ -64,10 +67,80 @@ final class StudioRead
         $queues = DB::table('orders')->whereIn('status', ['pending', 'confirmed', 'packed'])->groupBy('status')
             ->selectRaw('status, COUNT(*) as count')->pluck('count', 'status');
         $stock = $this->stock();
+        $settings = StudioSettings::current();
+        $pending = $this->overdue(DB::table('orders as o'), 'pending', $settings)->orderBy('o.id')->pluck('o.id')->all();
+        $confirmed = $this->overdue(DB::table('orders as o'), 'confirmed', $settings)->orderBy('o.id')->pluck('o.id')->all();
+        $low = array_filter($stock, fn ($v) => $this->low($v, $settings['low_stock']));
+        $short = array_filter($stock, fn ($v) => $v['issue']);
+        $alerts = $this->alerts(['pending' => $pending, 'confirmed' => $confirmed,
+            'low' => array_map(fn ($v) => $v['sku'].':'.$v['balance']->available, array_values($low)),
+            'shortage' => array_map(fn ($v) => $v['sku'].':'.$v['held'], array_values($short))]);
 
-        return ['paymentReviews' => CorrectionJournal::pending()->count(), 'settlements' => SettlementQueue::page(true)['urgent'], 'counts' => $queues, 'cases' => $this->openCases()->count(), 'deliveries' => $this->pendingDeliveries()->count(), 'refunds' => Ledger::queue()->count(), 'issues' => count(array_filter($stock, fn ($v) => $v['issue'])),
+        return ['settings' => $settings, 'alerts' => $alerts,
+            'reminders' => ['pending' => count($pending), 'confirmed' => count($confirmed), 'low' => count($low)],
+            'paymentReviews' => CorrectionJournal::pending()->count(), 'settlements' => SettlementQueue::page(true)['urgent'], 'counts' => $queues, 'cases' => $this->openCases()->count(), 'deliveries' => $this->pendingDeliveries()->count(), 'refunds' => Ledger::queue()->count(), 'issues' => count(array_filter($stock, fn ($v) => $v['issue'])),
             'unknown' => count(array_filter($stock, fn ($v) => ! $v['blocked'] && ! $v['balance'] && $v['active'])),
             'recent' => $this->orders(['state' => 'pending'], home: true)['rows']];
+    }
+
+    /** @param array{pending_hours:int,confirmed_hours:int} $settings */
+    private function overdue(Builder $q, string $state, array $settings): Builder
+    {
+        abort_unless(in_array($state, ['pending', 'confirmed'], true), 422);
+        $q->where('o.status', $state);
+        if ($state === 'pending') {
+            return $q->where('o.created_at', '<', now()->subHours($settings['pending_hours']));
+        }
+
+        return $q->whereRaw("COALESCE((SELECT MAX(e.created_at) FROM order_events AS e WHERE e.order_id = o.id AND e.action = 'confirm'), o.created_at) < ?",
+            [now()->subHours($settings['confirmed_hours'])]);
+    }
+
+    // Verified active stock at or under the threshold, explicit zero included.
+    // Unknown counts and shortages are separate queues and take precedence.
+    /** @param array<string,mixed> $v */
+    private function low(array $v, int $threshold): bool
+    {
+        return $v['active'] && $v['balance'] && ! $v['issue'] && $v['balance']->shortage === 0 && $v['balance']->available <= $threshold;
+    }
+
+    /** @return list<array<string,mixed>> */
+    private function filtered(mixed $filter): array
+    {
+        abort_unless(in_array($filter, ['', 'low', 'unknown', 'shortage'], true), 422);
+        $threshold = StudioSettings::current()['low_stock'];
+
+        return array_values(array_filter($this->stock(), fn ($v) => match ($filter) {
+            'low' => $this->low($v, $threshold),
+            'unknown' => ! $v['blocked'] && ! $v['balance'] && $v['active'],
+            'shortage' => $v['issue'],
+            default => true,
+        }));
+    }
+
+    // Read state is visibility only. A changed condition has a new fingerprint
+    // and shows as unread again; the queue itself is never hidden.
+    /** @param array<string,list<int|string>> $conditions
+     * @return list<array{alert:string,count:int,fingerprint:string,read:bool}> */
+    private function alerts(array $conditions): array
+    {
+        $reads = DB::table('alert_reads')->pluck('fingerprint', 'alert');
+        $alerts = [];
+        foreach ($conditions as $alert => $items) {
+            if ($items) {
+                $fingerprint = hash('sha256', $alert."\n".implode(',', $items));
+                $alerts[] = ['alert' => $alert, 'count' => count($items), 'fingerprint' => $fingerprint, 'read' => ($reads[$alert] ?? null) === $fingerprint];
+            }
+        }
+
+        return $alerts;
+    }
+
+    public static function markRead(mixed $alert, mixed $fingerprint): void
+    {
+        abort_unless(in_array($alert, ['pending', 'confirmed', 'low', 'shortage'], true)
+            && is_string($fingerprint) && preg_match('/\A[a-f0-9]{64}\z/', $fingerprint), 422);
+        DB::table('alert_reads')->upsert([['alert' => $alert, 'fingerprint' => $fingerprint, 'read_at' => now()]], ['alert'], ['fingerprint', 'read_at']);
     }
 
     private function openCases(): Builder
@@ -143,6 +216,11 @@ final class StudioRead
             if ($value !== '') {
                 $q->where('o.'.$column, $value);
             }
+        }
+        $overdue = $filters['overdue'] ?? false;
+        abort_unless(is_bool($overdue), 422);
+        if ($overdue) {
+            $this->overdue($q, is_string($filters['state'] ?? null) ? $filters['state'] : '', StudioSettings::current());
         }
         $day = $filters['day'] ?? '';
         if ($day !== '') {

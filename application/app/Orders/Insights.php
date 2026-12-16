@@ -1,0 +1,190 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Orders;
+
+use App\Finance\Ledger;
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\DB;
+
+// Owner-only event-dated insights, replayed from the verified ledger inside the
+// caller's read transaction. A replay failure aborts: no partial totals. Flows
+// are exact poisha; snapshot balances are labelled as-of and never summed in.
+final class Insights
+{
+    public const DAYS = 366;
+
+    public const SOURCES = ['', 'website', 'instagram'];
+
+    /** @param array<string,mixed> $input
+     * @return array{0:CarbonImmutable,1:CarbonImmutable,2:string,3:string} UTC start, UTC end (exclusive), Dhaka first and last day */
+    public static function window(array $input): array
+    {
+        $today = CarbonImmutable::now('Asia/Dhaka')->startOfDay();
+        [$from, $to] = match ($input['period'] ?? '30d') {
+            'today' => [$today, $today],
+            '7d' => [$today->subDays(6), $today],
+            '30d' => [$today->subDays(29), $today],
+            'custom' => [self::day($input['from'] ?? null), self::day($input['to'] ?? null)],
+            default => abort(422, 'Check dates'),
+        };
+        abort_unless($from <= $to && $from->diffInDays($to) < self::DAYS, 422, 'Check dates');
+
+        return [$from->utc(), $to->addDay()->utc(), $from->toDateString(), $to->toDateString()];
+    }
+
+    private static function day(mixed $value): CarbonImmutable
+    {
+        abort_unless(is_string($value) && preg_match('/\A(\d{4})-(\d{2})-(\d{2})\z/', $value, $m)
+            && checkdate((int) $m[2], (int) $m[3], (int) $m[1]), 422, 'Check dates');
+
+        return CarbonImmutable::createFromFormat('!Y-m-d', $value, 'Asia/Dhaka');
+    }
+
+    /** @param array<string,mixed> $input
+     * @return array<string,mixed> */
+    public static function report(array $input): array
+    {
+        [$start, $end, $from, $to] = self::window($input);
+        $source = $input['source'] ?? '';
+        abort_unless(in_array($source, self::SOURCES, true), 422, 'Check source');
+        $totals = self::EMPTY;
+        // Only orders with a verified event in the window can change a flow.
+        $orders = DB::table('orders as o')->where('o.status', 'dispatched')
+            ->whereExists(fn ($q) => $q->selectRaw('1')->from('financial_events as f')->whereColumn('f.order_id', 'o.id')
+                ->where('f.created_at', '>=', $start)->where('f.created_at', '<', $end));
+        if ($source !== '') {
+            $orders->where('o.source', $source);
+        }
+        foreach ($orders->select('o.*')->lazyById(100, 'o.id', 'id') as $order) {
+            $totals = self::accumulate($totals, Ledger::read($order)->timeline(), $start, $end);
+        }
+        ['sales' => $sales, 'cash' => $cash, 'units' => $units, 'delivered' => $delivered, 'acceptances' => $acceptances] = $totals;
+        $cohort = DB::table('orders')->where('created_at', '>=', $start)->where('created_at', '<', $end)
+            ->when($source !== '', fn ($q) => $q->where('source', $source))
+            ->groupBy('source', 'status')->orderBy('source')->orderBy('status')
+            ->selectRaw('source, status, COUNT(*) as count')->get()
+            ->map(fn ($row) => ['source' => $row->source, 'status' => $row->status, 'count' => (int) $row->count])->all();
+        $refundDue = (int) Ledger::queue()->join('orders as o', 'o.id', 'f.order_id')
+            ->when($source !== '', fn ($q) => $q->where('o.source', $source))->sum('f.refund_due');
+
+        return ['from' => $from, 'to' => $to, 'source' => $source, 'sales' => $sales, 'cash' => $cash,
+            'delivered_orders' => $delivered, 'accepted_shipments' => $acceptances, 'cohort' => $cohort,
+            'ranking' => self::rank($units), 'as_of' => now('Asia/Dhaka')->format('Y-m-d H:i'), 'refund_due' => $refundDue];
+    }
+
+    public const EMPTY = ['sales' => ['accepted' => 0, 'reductions' => 0, 'net' => 0, 'fees' => 0],
+        'cash' => ['direct' => 0, 'courier' => 0, 'refunds' => 0, 'reversals' => 0], 'units' => [], 'delivered' => 0, 'acceptances' => 0];
+
+    /**
+     * Add one order's replayed timeline: each event contributes the signed
+     * change it made, on its own timestamp. Earlier periods are never restated.
+     *
+     * @param  array{sales:array<string,int>,cash:array<string,int>,units:array<int,int>,delivered:int,acceptances:int}  $totals
+     * @param  list<array{entry:int,kind:string,at:string,amount:?int,courier:bool,merchandise:int,fees:int,units:array<int,int>}>  $timeline
+     * @return array{sales:array<string,int>,cash:array<string,int>,units:array<int,int>,delivered:int,acceptances:int}
+     */
+    public static function accumulate(array $totals, array $timeline, CarbonImmutable $start, CarbonImmutable $end): array
+    {
+        $before = ['merchandise' => 0, 'fees' => 0, 'units' => []];
+        $delivered = false;
+        foreach ($timeline as $event) {
+            $at = CarbonImmutable::parse($event['at'], 'UTC');
+            if ($at >= $start && $at < $end) {
+                $delta = $event['merchandise'] - $before['merchandise'];
+                if ($delta > 0) {
+                    $totals['sales']['accepted'] += $delta;
+                    $totals['acceptances']++;
+                    $delivered = true;
+                } else {
+                    $totals['sales']['reductions'] -= $delta;
+                }
+                $totals['sales']['fees'] += $event['fees'] - $before['fees'];
+                foreach (array_keys($event['units'] + $before['units']) as $sku) {
+                    $totals['units'][$sku] = ($totals['units'][$sku] ?? 0) + ($event['units'][$sku] ?? 0) - ($before['units'][$sku] ?? 0);
+                }
+                $bucket = match ($event['kind']) {
+                    'receipt', 'collection' => $event['courier'] ? 'courier' : 'direct',
+                    'refund' => 'refunds',
+                    'reverse' => 'reversals',
+                    default => null,
+                };
+                if ($bucket !== null) {
+                    $totals['cash'][$bucket] += (int) $event['amount'];
+                }
+            }
+            $before = $event;
+        }
+        $totals['delivered'] += (int) $delivered;
+        $totals['sales']['net'] = $totals['sales']['accepted'] - $totals['sales']['reductions'];
+
+        return $totals;
+    }
+
+    /** @param array<int,int> $units net accepted units by SKU
+     * @return array{best:list<array<string,mixed>>,least:list<array<string,mixed>>} */
+    private static function rank(array $units): array
+    {
+        $products = [];
+        $rows = DB::table('skus as s')->join('products as p', 'p.id', 's.product_id')->leftJoin('editions as e', 'e.id', 'p.published')
+            ->orderBy('p.id')->get(['s.id as sku', 'p.id', 'p.archived', 'p.published', 'p.draft', 'e.content']);
+        foreach ($rows as $row) {
+            $data = json_decode($row->content ?? $row->draft, true, flags: JSON_THROW_ON_ERROR);
+            $products[$row->id] ??= ['product' => (int) $row->id, 'name' => (string) ($data['name'] ?? ''), 'units' => 0,
+                'listed' => $row->published !== null && ! $row->archived, 'archived' => (bool) $row->archived];
+            $products[$row->id]['units'] += $units[$row->sku] ?? 0;
+        }
+        $active = array_values(array_filter($products, fn ($p) => $p['units'] !== 0 || $p['listed']));
+        $order = fn (int $direction) => function (array $a, array $b) use ($direction): int {
+            return [$direction * $b['units'], $a['name'], $a['product']] <=> [$direction * $a['units'], $b['name'], $b['product']];
+        };
+        $best = $active;
+        usort($best, $order(1));
+        $least = $active;
+        usort($least, $order(-1));
+
+        return ['best' => array_slice($best, 0, 5), 'least' => array_slice($least, 0, 5)];
+    }
+
+    /** @param array<string,mixed> $report */
+    public static function csv(array $report): string
+    {
+        $rows = [['Inverno insights', $report['from'].' to '.$report['to'].' (Asia/Dhaka, inclusive)'],
+            ['Source', $report['source'] === '' ? 'All' : $report['source']],
+            ['Metric', 'Value (BDT poisha unless stated)']];
+        foreach (['accepted' => 'Accepted merchandise', 'reductions' => 'Finalized returns and corrections',
+            'net' => 'Net merchandise sales', 'fees' => 'Customer delivery charges (separate)'] as $key => $label) {
+            $rows[] = [$label, $report['sales'][$key]];
+        }
+        foreach (['direct' => 'Direct receipts', 'courier' => 'Courier-reported collections', 'refunds' => 'Completed refunds',
+            'reversals' => 'Payment reversals'] as $key => $label) {
+            $rows[] = [$label, $report['cash'][$key]];
+        }
+        $rows[] = ['Delivered orders (count)', $report['delivered_orders']];
+        $rows[] = ['Accepted shipments incl. replacements (count)', $report['accepted_shipments']];
+        $rows[] = ['Refund due as of '.$report['as_of'].' (snapshot)', $report['refund_due']];
+        $rows[] = ['Rank', 'Product', 'Product ID', 'Net accepted units'];
+        foreach (['best' => 'Best', 'least' => 'Least'] as $key => $label) {
+            foreach ($report['ranking'][$key] as $i => $p) {
+                $rows[] = [$label.' '.($i + 1), $p['name'], $p['product'], $p['units']];
+            }
+        }
+
+        return "\u{FEFF}".implode("\r\n", array_map(fn (array $row) => implode(',', array_map(self::cell(...), $row)), $rows))."\r\n";
+    }
+
+    // Spreadsheet-safe: text that could start a formula, even after leading
+    // whitespace or control characters, is forced to literal text.
+    public static function cell(string|int $value): string
+    {
+        if (is_int($value)) {
+            return (string) $value;
+        }
+        if (preg_match('/\A[\s\x00-\x1F\x7F]*[=+\-@]|\A[\t\r]/u', $value)) {
+            $value = "'".$value;
+        }
+
+        return '"'.str_replace('"', '""', $value).'"';
+    }
+}

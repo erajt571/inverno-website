@@ -11,16 +11,19 @@ use App\Models\User;
 use App\Orders\Channel;
 use App\Orders\Checkout;
 use App\Orders\GuestAccess;
+use App\Orders\Insights;
 use App\Orders\Lifecycle;
 use App\Orders\PendingOrders;
 use App\Orders\Requote;
 use App\Orders\StudioRead;
+use App\Orders\StudioSettings;
 use App\Orders\Zone;
 use App\Pricing\Offers;
 use DomainException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
 final class CommerceController
@@ -32,7 +35,7 @@ final class CommerceController
         return hex2bin($value);
     }
 
-    public function handle(Request $request, Lifecycle $workflow, string $task): JsonResponse
+    public function handle(Request $request, Lifecycle $workflow, string $task): JsonResponse|Response
     {
         $user = $request->user();
         abort_unless($user instanceof User, 403);
@@ -46,6 +49,26 @@ final class CommerceController
 
                     return (new StudioRead)->page($input);
                 }, 3));
+            }
+            if ($task === 'export') {
+                // Aggregate figures only: no contacts, proofs or guest links.
+                $report = DB::transaction(function () use ($owner, $input) {
+                    $owner->authorize();
+
+                    return Insights::report($input);
+                }, 3);
+
+                return response(Insights::csv($report), 200, ['Content-Type' => 'text/csv; charset=UTF-8',
+                    'Content-Disposition' => 'attachment; filename="inverno-insights-'.$report['from'].'-'.$report['to'].'.csv"',
+                    'Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff']);
+            }
+            if ($task === 'alert') {
+                DB::transaction(function () use ($owner, $input) {
+                    $owner->authorize();
+                    StudioRead::markRead($input['alert'] ?? null, $input['fingerprint'] ?? null);
+                }, 3);
+
+                return response()->json(['read' => true]);
             }
             if ($task === 'offer' || $task === 'sample' || $task === 'compatibility') {
                 abort_unless(app()->environment('testing') && DB::connection()->getDatabaseName() === 'inverno_testing'
@@ -79,6 +102,9 @@ final class CommerceController
                 return response()->json(['rows' => $workflow->batch($owner, $action, $rows, $task === 'check')]);
             }
             $key = $this->key($request->json('key'));
+            if ($task === 'settings') {
+                return response()->json(['settings' => StudioSettings::change($owner, $key, $input)]);
+            }
             if ($task === 'settle') {
                 return response()->json(Settlement::record($owner, $key, $input));
             }

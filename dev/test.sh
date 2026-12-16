@@ -5,7 +5,7 @@ test ! -f .env
 test ! -f bootstrap/cache/config.php
 export APP_KEY="$(php -r 'echo "base64:".base64_encode(random_bytes(32));')"
 # Two synthetic lookup key versions for the P5A generation and rotation tests.
-export LOOKUP_KEYS="1:base64:$(php -r 'echo base64_encode(random_bytes(32));'),2:base64:$(php -r 'echo base64_encode(random_bytes(32));')"
+export LOOKUP_KEYS="$(php -r 'echo require "tests/lookupKeys.php";')"
 mkdir -p storage/framework/views storage/logs bootstrap/cache
 npm run typecheck
 npm run build

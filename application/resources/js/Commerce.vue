@@ -10,6 +10,8 @@ import Editor from './desk/Editor.vue'
 import StockList from './desk/StockList.vue'
 import Count from './desk/Count.vue'
 import Settlements, { type RedxPage } from './desk/Settlements.vue'
+import Insights, { type Report } from './desk/Insights.vue'
+import Settings, { type Reminders } from './desk/Settings.vue'
 import {
   dirty,
   busy,
@@ -81,13 +83,19 @@ type Page = {
   item: Item
   choices: Stock[]
   stock: Stock[]
+  insights: Report
+  settings: Reminders
+  settlementDays: number
+  reminders: { pending: number; confirmed: number; low: number }
+  alerts: { alert: string; count: number; fingerprint: string; read: boolean }[]
 }
 const data = ref<Page>(),
   screen = ref(''),
   loading = ref(true),
   revision = ref(0)
 const stockQuery = ref('')
-const filters = ref({ state: '', source: '', day: '', page: 1, search: '' })
+const lowOnly = ref(false)
+const filters = ref({ state: '', source: '', day: '', page: 1, search: '', overdue: false })
 const active = computed(() =>
   ['stock', 'item'].includes(screen.value)
     ? 'stock'
@@ -95,7 +103,9 @@ const active = computed(() =>
       ? 'payments'
       : ['home','offers'].includes(screen.value)
         ? 'home'
-        : 'orders',
+        : ['insights', 'settings'].includes(screen.value)
+          ? screen.value
+          : 'orders',
 )
 const originList = ref(''),
   stockList = ref('/stock')
@@ -120,9 +130,11 @@ async function load(message = '') {
     f.source = params.get('source') || ''
     f.day = params.get('day') || ''
     f.page = Number(params.get('page')) || 1
+    f.overdue = params.get('overdue') === '1' && ['pending', 'confirmed'].includes(f.state)
     originList.value = location.pathname + location.search
   }
   if (path === 'stock') stockList.value = location.pathname + location.search
+  lowOnly.value = path === 'stock' && params.get('show') === 'low'
   error.value = ''
   notice.value = message
   loading.value = true
@@ -135,6 +147,10 @@ async function load(message = '') {
         ? { page: Number(params.get('page')) || 1 }
         : {}),
       ...(path === 'orders' ? filters.value : {}),
+      ...(path === 'stock' && params.get('show') === 'low' ? { filter: 'low' } : {}),
+      ...(path === 'insights'
+        ? Object.fromEntries([...params].filter(([k]) => ['period', 'from', 'to', 'source'].includes(k)))
+        : {}),
     })
     if (ticket !== sequence) return
     data.value = response
@@ -187,6 +203,19 @@ function go(url: string, message = '') {
   window.scrollTo(0, 0)
   void load(message)
 }
+// Seen state only: the queues and their counts stay until the work is done.
+async function markSeen() {
+  busy.value = true
+  try {
+    for (const a of data.value?.alerts.filter((x) => !x.read) || [])
+      await request('alert', { alert: a.alert, fingerprint: a.fingerprint })
+    refresh()
+  } catch {
+    warn('Couldn’t update reminders. Please retry.')
+  } finally {
+    busy.value = false
+  }
+}
 function refresh() {
   go(location.pathname + location.search)
 }
@@ -200,7 +229,7 @@ function follow(e: MouseEvent) {
     e.button ||
     a.target ||
     a.origin !== location.origin ||
-    !/^\/(home|orders|order|edit|item|stock|payments|deliveries|cases|settlements|offers)(\/|$)/.test(
+    !/^\/(home|orders|order|edit|item|stock|payments|deliveries|cases|settlements|offers|insights|settings)(\/|$)/.test(
       a.pathname,
     )
   )
@@ -222,6 +251,7 @@ function filter(page = 1) {
   if (f.day) params.set('day', f.day)
   if (f.source) params.set('source', f.source)
   if (f.state) params.set('state', f.state)
+  if (f.overdue && ['pending', 'confirmed'].includes(f.state)) params.set('overdue', '1')
   if (page > 1) params.set('page', String(page))
   go('/orders' + (params.size ? '?' + params : ''))
 }
@@ -309,6 +339,28 @@ onMounted(() => {
               <section>
                 <h2>To do</h2>
                 <div class="card stack">
+                  <a
+                    v-for="[name, url, title, sub] in [
+                      ['pending', '/orders?state=pending&overdue=1', 'New orders waiting', 'Over ' + data.settings.pending_hours + 'h · review, nothing is cancelled'],
+                      ['confirmed', '/orders?state=confirmed&overdue=1', 'Confirmed, not packed', 'Over ' + data.settings.confirmed_hours + 'h'],
+                      ['low', '/stock?show=low', 'Low stock', data.settings.low_stock + ' or fewer available'],
+                    ].filter(([n]) => data!.reminders[n as 'pending'])"
+                    :key="name"
+                    :href="url"
+                    class="strip"
+                    ><span
+                      >{{ title }}<em>{{ sub }}</em></span
+                    ><b>{{ data.reminders[name as 'pending'] }}</b>
+                    <i v-if="data.alerts.some((a) => a.alert === name && !a.read)" class="new">New</i> ↗</a
+                  >
+                  <button
+                    v-if="data.alerts.some((a) => !a.read)"
+                    type="button"
+                    class="secondary"
+                    @click="markSeen"
+                  >
+                    Mark reminders seen
+                  </button>
                   <a v-if="data.cases" href="/cases" class="strip"
                     ><span
                       >Returns &amp; exchanges<em
@@ -368,6 +420,8 @@ onMounted(() => {
                 <a href="/website">Website · Manage products</a>
                 <a href="/offers" class="strip">Promotions ↗</a>
                 <a href="/payments" class="strip">Payments ↗</a>
+                <a href="/insights" class="strip">Insights ↗</a>
+                <a href="/settings" class="strip">Reminder settings ↗</a>
               </section>
               <section>
                 <div class="split">
@@ -604,6 +658,16 @@ onMounted(() => {
             v-model:query="stockQuery"
           />
           <Count v-if="screen === 'item'" :item="data.item" @go="go" />
+          <p v-if="screen === 'stock' && lowOnly">
+            Showing low stock only · <a href="/stock?show=all">Show all stock</a>
+          </p>
+          <Insights v-if="screen === 'insights'" :report="data.insights" @go="go" />
+          <Settings
+            v-if="screen === 'settings'"
+            :settings="data.settings"
+            :days="data.settlementDays"
+            @go="go"
+          />
         </fieldset>
       </div>
     </main>

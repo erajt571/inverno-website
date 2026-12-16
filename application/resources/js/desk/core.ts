@@ -804,6 +804,23 @@ export async function request<T>(
     )
   return json
 }
+// Owner-only aggregate CSV; the browser saves it, nothing is cached.
+export async function download(task: string, data: unknown) {
+  const response = await fetch('/desk/' + task, {
+    method: 'POST',
+    headers: { 'X-CSRF-TOKEN': csrf, 'Content-Type': 'application/json', Accept: 'text/csv' },
+    body: JSON.stringify({ data, key: key() }),
+    cache: 'no-store',
+    redirect: 'error',
+    signal: AbortSignal.timeout(60000),
+  })
+  if (!response.ok) throw new Error()
+  const name = /filename="([^"]+)"/.exec(response.headers.get('Content-Disposition') || '')?.[1] || 'inverno-insights.csv'
+  const url = URL.createObjectURL(await response.blob())
+  const a = Object.assign(document.createElement('a'), { href: url, download: name })
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
 export function warn(message: string) {
   error.value = message
   void nextTick(() => document.getElementById('deskError')?.focus())

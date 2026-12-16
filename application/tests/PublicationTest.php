@@ -14,6 +14,8 @@ use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Testing\TestResponse;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Process\Process;
@@ -420,6 +422,9 @@ final class PublicationTest extends OwnerTestCase
         $this->get(self::SHOP.'/sitemap.xml')->assertDontSee('/checkout')->assertDontSee('/order')->assertDontSee('/receipt');
     }
 
+    // Keep the real oversized payload independent of prior HTTP tests' heap usage.
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     public function test_unauthorized_csrf_and_unsafe_photos(): void
     {
         $this->visit('/website')->assertUnauthorized();

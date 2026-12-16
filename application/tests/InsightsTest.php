@@ -44,9 +44,13 @@ final class InsightsTest extends OrderTestCase
         return $this->send(['action' => 'case', 'case_no' => $no ?: null, 'step' => $step, 'payload' => $payload]);
     }
 
-    private function delivered(int $price, int $quantity): void
+    private function delivered(int $price, int $quantity, ?int $accepted = null, bool $promotion = false, ?int $gross = null): void
     {
+        $accepted ??= $quantity;
         $this->sku = $this->piece($price, 5);
+        if ($promotion) {
+            OfferFixture::publish($this->manual, $this->sku, [], 1);
+        }
         $this->items = [['sku' => $this->sku, 'quantity' => $quantity]];
         $quote = $this->orders->quote($this->web, $this->items, Zone::Inside);
         $this->ref = $this->orders->submit($this->web, random_bytes(32), $this->body($quote), Zone::Inside)->reference;
@@ -56,8 +60,8 @@ final class InsightsTest extends OrderTestCase
         $this->send(['action' => 'pack', 'version' => 2, 'checked' => true, 'verified' => null]);
         $this->send(['action' => 'dispatch', 'version' => 3, 'tracking' => 'P4F', 'handed_over' => true, 'exact_agreed' => true, 'verified' => null]);
         $this->send(['action' => 'outcome', 'day' => now('Asia/Dhaka')->toDateString(), 'fee' => 8000, 'agreed' => true,
-            'lines' => [['line' => $this->line, 'accepted' => $quantity, 'returning' => 0, 'missing' => 0]]]);
-        $this->send(['action' => 'collection', 'amount' => $price * $quantity + 8000]);
+            'lines' => [['line' => $this->line, 'accepted' => $accepted, 'returning' => $quantity - $accepted, 'missing' => 0]]]);
+        $this->send(['action' => 'collection', 'amount' => $gross ?? $price * $accepted + 8000]);
     }
 
     /** @return array<string,mixed> */
@@ -233,5 +237,95 @@ final class InsightsTest extends OrderTestCase
         self::assertFalse($this->alert($read(['screen' => 'home']), 'pending')['read']);
         $this->denied(422, fn () => StudioRead::markRead('cash', $alert['fingerprint']));
         $this->denied(422, fn () => $read(['screen' => 'stock', 'filter' => 'all']));
+    }
+
+    /** @return array{sales:array<string,int>,cash:array<string,int>,units:array<int,int>,delivered:int,acceptances:int} */
+    private function totals(): array
+    {
+        $timeline = Ledger::read(DB::table('orders')->find($this->id))->timeline();
+        // Payments, refunds and reversals never move merchandise, fees or units.
+        foreach ($timeline as $i => $event) {
+            if ($i && in_array($event['kind'], ['receipt', 'refund', 'reverse'], true)) {
+                self::assertSame([$timeline[$i - 1]['merchandise'], $timeline[$i - 1]['fees'], $timeline[$i - 1]['units']],
+                    [$event['merchandise'], $event['fees'], $event['units']]);
+            }
+        }
+
+        return Insights::accumulate(Insights::EMPTY, $timeline, CarbonImmutable::now()->subDay(), CarbonImmutable::now()->addDay());
+    }
+
+    /** @param array<string,mixed> $payload */
+    private function finalizedReturn(string $source, string $reason, int $qty, array $payload = []): int
+    {
+        $date = now('Asia/Dhaka')->format('Y-m-d\TH:i');
+        $case = $this->step(0, 'request', ['source' => $source, 'reason' => $reason, 'items' => [['line' => $this->line, 'quantity' => $qty]],
+            'received_at' => $date, 'requested_at' => $date])['entry'];
+        $this->step($case, 'approve', $payload + ['fee' => 0, 'agreed' => true]);
+
+        return $case;
+    }
+
+    public function test_partial_acceptance_counts_only_accepted_units_and_refused_return_is_not_a_reduction(): void
+    {
+        // 3 x Tk400 shipped, 2 accepted, 1 refused at the door: Tk800 + Tk80 fee.
+        $this->delivered(40000, 3, 2);
+        $case = $this->finalizedReturn('returning', 'refused', 1);
+        $this->step($case, 'inspect', ['approved' => true, 'received' => true, 'items' => [['line' => $this->line, 'sellable' => 1, 'damaged' => 0, 'lost' => 0]]]);
+        $t = $this->totals();
+        self::assertSame(['accepted' => 80000, 'reductions' => 0, 'net' => 80000, 'fees' => 8000], $t['sales']);
+        self::assertSame([2, 1, 1, 88000], [$t['units'][$this->sku], $t['acceptances'], $t['delivered'], $t['cash']['courier']]);
+    }
+
+    public function test_accepted_replacement_counts_once_after_its_own_outcome_with_its_fee(): void
+    {
+        // Tk1200 + Tk80 delivered; exchanged for a Tk1000 piece with a Tk80 replacement fee.
+        $this->delivered(120000, 1);
+        $original = $this->sku;
+        $replacement = $this->piece(100000, 3);
+        $case = $this->finalizedReturn('accepted', 'fit', 1, ['sku' => $replacement, 'quantity' => 1, 'price' => 100000, 'fee' => 8000]);
+        $this->step($case, 'receive', ['items' => [['line' => $this->line, 'quantity' => 1]]]);
+        $this->step($case, 'inspect', ['received' => false, 'approved' => true, 'items' => [['line' => $this->line, 'sellable' => 1, 'damaged' => 0, 'lost' => 0]]]);
+        // Reserved, not delivered: the original credit is final, the replacement is not yet a sale.
+        $reserved = $this->totals();
+        self::assertSame(['accepted' => 120000, 'reductions' => 120000, 'net' => 0, 'fees' => 8000], $reserved['sales']);
+        self::assertSame([0, 0], [$reserved['units'][$original], $reserved['units'][$replacement] ?? 0]);
+        $refund = ['action' => 'refund', 'amount' => 11999, 'method' => 'cash', 'exact_agreed' => true, 'case_no' => $case];
+        $this->send($refund);
+        $this->send(['amount' => 1] + $refund);
+        $this->step($case, 'pack');
+        $parcel = $this->step($case, 'dispatch', ['tracking' => 'P4F-R', 'cod' => 0, 'handed_over' => true])['entry'];
+        self::assertSame(0, $this->totals()['sales']['net'], 'In flight replacement is not a sale');
+        $this->step($case, 'outcome', ['fee' => 8000, 'day' => now('Asia/Dhaka')->toDateString(), 'lines' => [['line' => $parcel, 'accepted' => 1, 'returning' => 0, 'missing' => 0]]]);
+        $this->step($case, 'collection', ['amount' => 0]);
+        $this->step($case, 'resolve');
+        $t = $this->totals();
+        self::assertSame(['accepted' => 220000, 'reductions' => 120000, 'net' => 100000, 'fees' => 16000], $t['sales']);
+        self::assertSame([0, 1, 2, 1], [$t['units'][$original], $t['units'][$replacement], $t['acceptances'], $t['delivered']]);
+        self::assertSame(['direct' => 0, 'courier' => 128000, 'refunds' => 12000, 'reversals' => 0], $t['cash']);
+        // Reporting is read only: the ledger replays to the same customer balance.
+        self::assertSame(116000, Ledger::read(DB::table('orders')->find($this->id))->studio()['total']);
+    }
+
+    public function test_d4_retained_promotion_credit_is_the_discounted_unit_net(): void
+    {
+        // 3 x Tk1200 with a Tk1 fixed promotion on one unit; 2 accepted (Tk2399), 1 refused.
+        $this->delivered(120000, 3, 2, true, 247900);
+        $case = $this->finalizedReturn('accepted', 'mind', 1, ['treatment' => 'original_net']);
+        $this->step($case, 'inspect', ['approved' => true, 'received' => true, 'items' => [['line' => $this->line, 'sellable' => 1, 'damaged' => 0, 'lost' => 0]]]);
+        $t = $this->totals();
+        self::assertSame(['accepted' => 239900, 'reductions' => 119900, 'net' => 120000, 'fees' => 8000], $t['sales']);
+        self::assertSame(1, $t['units'][$this->sku]);
+    }
+
+    public function test_product_views_are_disabled_and_synthetic_dedup_counts_views_not_people(): void
+    {
+        self::assertFalse(Insights::viewsEnabled());
+        $today = now('Asia/Dhaka')->toDateString();
+        self::assertSame(['enabled' => false, 'count' => null], $this->insights($today, $today)['views']);
+        $e = fn (string $session, string $at, array $extra = []) => ['session' => $session, 'product' => 7, 'at' => $at] + $extra;
+        self::assertSame(3, Insights::syntheticViews([
+            $e('a', '2026-12-01 10:00:00'), $e('a', '2026-12-01 10:29:59'), $e('a', '2026-12-01 10:30:00'),
+            $e('b', '2026-12-01 10:05:00'), $e('c', '2026-12-01 10:06:00', ['owner' => true]), $e('d', '2026-12-01 10:07:00', ['bot' => true]),
+        ]));
     }
 }

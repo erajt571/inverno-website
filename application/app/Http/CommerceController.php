@@ -168,6 +168,25 @@ final class CommerceController
         }
     }
 
+    // Requires a passkey assertion within five minutes (OwnerOnly:fresh).
+    public function business(Request $request): Response
+    {
+        $user = $request->user();
+        abort_unless($user instanceof User, 403);
+        $owner = Channel::instagram($user, $request->session()->get('epoch'));
+        $input = $request->json('data');
+        abort_unless(is_array($input), 422);
+        $csv = DB::transaction(function () use ($owner, $input) {
+            $owner->authorize();
+
+            return Insights::business($input);
+        }, 3);
+
+        return response($csv, 200, ['Content-Type' => 'text/csv; charset=UTF-8',
+            'Content-Disposition' => 'attachment; filename="inverno-business-export.csv"',
+            'Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff']);
+    }
+
     public function link(Request $request): JsonResponse
     {
         $input = $request->json('data');

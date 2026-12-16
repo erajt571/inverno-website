@@ -37,6 +37,7 @@ Route::middleware([StudioRequest::class, Middleware::class])->group(function ():
         Route::get('/photos/{asset}/{file}', PhotoController::class)->name('studio.photo');
         Route::post('/logout', [AccessController::class, 'logout']);
     });
+    Route::post('/desk/business', [CommerceController::class, 'business'])->middleware([OwnerOnly::class.':fresh', 'throttle:6,1,business']);
     Route::post('/desk/link', [CommerceController::class, 'link'])->middleware([OwnerOnly::class.':fresh', 'throttle:6,1,link']);
     Route::middleware([OwnerOnly::class.':fresh', 'throttle:6,1'])->group(function (): void {
 

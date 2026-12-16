@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { money, busy, warn, download } from './core'
+import { money, busy, warn, download, verify } from './core'
 
 export type Ranked = { product: number; name: string; units: number; listed: boolean; archived: boolean }
 export type Report = {
@@ -15,6 +15,7 @@ export type Report = {
   refund_due: number
   cohort: { source: string; status: string; count: number }[]
   ranking: { best: Ranked[]; least: Ranked[] }
+  views: { enabled: boolean; count: number | null }
 }
 const { report } = defineProps<{ report: Report }>()
 const emit = defineEmits<{ go: [url: string] }>()
@@ -45,6 +46,18 @@ async function exportCsv() {
     busy.value = false
   }
 }
+// Per-order figures need a passkey check within the last five minutes.
+async function exportBusiness() {
+  busy.value = true
+  try {
+    await verify()
+    await download('business', Object.fromEntries(query()))
+  } catch {
+    warn('Couldn’t verify or prepare the business export. Please retry.')
+  } finally {
+    busy.value = false
+  }
+}
 const sign = (v: number) => (v < 0 ? '−' + money(-v) : money(v))
 </script>
 <template>
@@ -53,7 +66,10 @@ const sign = (v: number) => (v < 0 ? '−' + money(-v) : money(v))
       <small>{{ report.from }} – {{ report.to }} · Dhaka time</small>
       <h1>Insights</h1>
     </div>
-    <button type="button" class="secondary" @click="exportCsv">Download CSV</button>
+    <span>
+      <button type="button" class="secondary" @click="exportCsv">Download CSV</button>
+      <button type="button" class="secondary" @click="exportBusiness">Business export (passkey)</button>
+    </span>
   </div>
   <form class="card filters" @submit.prevent="show">
     <label
@@ -108,6 +124,9 @@ const sign = (v: number) => (v < 0 ? '−' + money(-v) : money(v))
       </ol>
     </section>
   </div>
+  <p class="strip">
+    <span>Product views<em>Off until a privacy review is approved; no visitor tracking</em></span><b>—</b>
+  </p>
   <section aria-labelledby="cohort">
     <h2 id="cohort">Orders placed in this period</h2>
     <ul class="card stack">

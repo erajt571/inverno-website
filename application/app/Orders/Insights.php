@@ -71,7 +71,78 @@ final class Insights
 
         return ['from' => $from, 'to' => $to, 'source' => $source, 'sales' => $sales, 'cash' => $cash,
             'delivered_orders' => $delivered, 'accepted_shipments' => $acceptances, 'cohort' => $cohort,
-            'ranking' => self::rank($units), 'as_of' => now('Asia/Dhaka')->format('Y-m-d H:i'), 'refund_due' => $refundDue];
+            'ranking' => self::rank($units), 'as_of' => now('Asia/Dhaka')->format('Y-m-d H:i'), 'refund_due' => $refundDue,
+            'views' => ['enabled' => self::viewsEnabled(), 'count' => null]];
+    }
+
+    // Product detail views stay off until an approved privacy assessment. There
+    // is no capture route; only synthetic test events reach the counter.
+    public static function viewsEnabled(): bool
+    {
+        return false;
+    }
+
+    /**
+     * Views, not people: one per browser session and product per 30 minutes.
+     * Owner previews and declared bots are excluded. No IP, URL or fingerprint.
+     *
+     * @param  list<array{session:string,product:int,at:string,owner?:bool,bot?:bool}>  $events
+     */
+    public static function syntheticViews(array $events): int
+    {
+        usort($events, fn ($a, $b) => [$a['at'], $a['session'], $a['product']] <=> [$b['at'], $b['session'], $b['product']]);
+        $last = [];
+        $views = 0;
+        foreach ($events as $e) {
+            if (($e['owner'] ?? false) || ($e['bot'] ?? false)) {
+                continue;
+            }
+            $at = CarbonImmutable::parse($e['at'], 'UTC');
+            $key = $e['session']."\n".$e['product'];
+            if (! isset($last[$key]) || $at->gte($last[$key]->addMinutes(30))) {
+                $last[$key] = $at;
+                $views++;
+            }
+        }
+
+        return $views;
+    }
+
+    /**
+     * Structured business export: one row per order with a verified event in
+     * the window, stable numeric IDs and a data dictionary. Contacts, order
+     * references, proofs, tracking and guest links are never included.
+     *
+     * @param  array<string,mixed>  $input
+     */
+    public static function business(array $input): string
+    {
+        [$start, $end, $from, $to] = self::window($input);
+        $source = $input['source'] ?? '';
+        abort_unless(in_array($source, self::SOURCES, true), 422, 'Check source');
+        $rows = [['Inverno business export', $from.' to '.$to.' (Asia/Dhaka, inclusive)'],
+            ['Field', 'Meaning'],
+            ['order_id', 'Stable internal order ID'], ['source', 'website or instagram, inherited from the order'],
+            ['status', 'Order status as of export'], ['created_dhaka', 'Order placed (Asia/Dhaka)'],
+            ['accepted', 'Merchandise accepted in window, poisha'], ['reductions', 'Finalized returns and signed corrections in window, poisha'],
+            ['net', 'accepted minus reductions'], ['delivery_charges', 'Customer delivery charges in window, separate from sales'],
+            ['direct', 'Direct receipts'], ['courier', 'Courier-reported collections (REDX receivable until payout)'],
+            ['refunds', 'Completed refunds'], ['reversals', 'Payment reversals'],
+            [],
+            ['order_id', 'source', 'status', 'created_dhaka', 'accepted', 'reductions', 'net', 'delivery_charges', 'direct', 'courier', 'refunds', 'reversals']];
+        $orders = DB::table('orders as o')->where('o.status', 'dispatched')
+            ->whereExists(fn ($q) => $q->selectRaw('1')->from('financial_events as f')->whereColumn('f.order_id', 'o.id')
+                ->where('f.created_at', '>=', $start)->where('f.created_at', '<', $end))
+            ->when($source !== '', fn ($q) => $q->where('o.source', $source));
+        foreach ($orders->select('o.*')->lazyById(100, 'o.id', 'id') as $order) {
+            $t = self::accumulate(self::EMPTY, Ledger::read($order)->timeline(), $start, $end);
+            $rows[] = [(int) $order->id, (string) $order->source, (string) $order->status,
+                CarbonImmutable::parse($order->created_at, 'UTC')->setTimezone('Asia/Dhaka')->format('Y-m-d H:i'),
+                $t['sales']['accepted'], $t['sales']['reductions'], $t['sales']['net'], $t['sales']['fees'],
+                $t['cash']['direct'], $t['cash']['courier'], $t['cash']['refunds'], $t['cash']['reversals']];
+        }
+
+        return "\u{FEFF}".implode("\r\n", array_map(fn (array $row) => implode(',', array_map(self::cell(...), $row)), $rows))."\r\n";
     }
 
     public const EMPTY = ['sales' => ['accepted' => 0, 'reductions' => 0, 'net' => 0, 'fees' => 0],

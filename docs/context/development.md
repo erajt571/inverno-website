@@ -940,3 +940,9 @@ Planning snapshot: 24090caf5a45637e0b3fef2cefd8afb89d5d0a4e
 Foundation 49816972010 at 74848516c6a1733d2334c9988cd94b11ad5a78e3 passed secret detection and the upgrade groups, then hit PHP's 128 MiB limit allocating the existing 8 MiB + 1 rejected photo test after 176 tests. Paused reporting work (local Insights.php, Insights.vue and InsightsTest.php edits, two focused tests passed). Staged a test-only process isolation fix retaining the same limit, payload and assertions. Populated 026 to 027 synthetic upgrade separately proved unchanged ready bytes, integer pointer, attempt, private preview and no public permission. Synthetic FFmpeg run still 12/953. Full retest and follow-up push pending. No acceptance or production changes.
 
 Planning snapshot: dd6ce613f37fe856e8f86363871fa6f3de8d3f86
+
+## 2026-12-16 — P4R checkpoint 1 verified
+
+PR #10 and remote head 5c169106328bb28b4e330fe8b52ec63eb380b135 supersede 7484851 with test process isolation only. Same 128 MiB limit, same rejected photo payload, no detection changes. Fresh pinned local migration/rollback/reapply, upgrade and application groups 1/9 + 1/14 + 1/76 + 264/31105 = 267 tests / 31,204 assertions. Separate FFmpeg 12/953. Foundation 49819094100 success on this exact SHA including secret control and both Chrome steps. Continuing checkpoint 2 with the three previously disclosed local reporting files. No merge or activation, independent review pending.
+
+Planning snapshot: fff352abf353dda1332a93f6fad2768388815ef6

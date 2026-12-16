@@ -31,7 +31,10 @@ final class SiteController
         return DB::table('studio_films')->latest('updated_at')->get()->map(function ($film) {
             $files = json_decode($film->files ?? '[]', true, flags: JSON_THROW_ON_ERROR);
 
-            return ['id' => $film->id, 'status' => $film->status, 'clip' => $files[480]['digest'] ?? null, 'time' => $film->updated_at];
+            $decision = Film::decision($film->id);
+
+            return ['id' => $film->id, 'decision' => $decision->id ?? 0, 'approved' => (bool) ($decision->approved ?? false),
+                'attempt' => $film->attempt, 'status' => $film->status, 'clip' => $files[480]['digest'] ?? null, 'time' => $film->updated_at];
         })->all();
     }
 
@@ -67,14 +70,47 @@ final class SiteController
 
         return MediaStore::exclusive(function () use ($raw, $request, $owner) {
             $id = hash('sha256', $raw);
+            $owner->preflightFilm($request, $id);
             abort_if(DB::table('studio_films')->count() >= 40 && ! DB::table('studio_films')->where('id', $id)->exists(), 413);
+            $path = MediaStore::path($id);
+            clearstatcache(true, $path);
+            $new = ! file_exists($path);
+            $connection = DB::connection()->getPdo();
             MediaStore::put($raw);
+            $mayCommit = false;
+            try {
+                return $owner->run($request, 'film', $id, function ($op) use ($id, $raw, $request, &$mayCommit) {
+                    Film::enqueue($id, strlen($raw), $op, $request->session()->get('epoch'));
+                    $mayCommit = true;
 
-            return $owner->run($request, 'film', $id, function ($op) use ($id, $raw, $request) {
-                Film::enqueue($id, strlen($raw), $op, $request->session()->get('epoch'));
+                    return compact('id');
+                });
+            } catch (\Throwable $error) {
+                // A completed callback could have reached COMMIT. Leave any uncertainty for quarantine.
+                if ($new && ! $mayCommit && DB::transactionLevel() === 0 && DB::connection()->getPdo() === $connection
+                    && ! $connection->inTransaction() && ! DB::table('media_files')->where('digest', $id)->exists()
+                    && ! DB::table('media')->where('source_hash', $id)->exists()
+                    && ! DB::table('studio_films')->where('id', $id)->orWhere('files', 'like', '%'.$id.'%')->exists()
+                    && MediaStore::intact($id, strlen($raw))) {
+                    unlink($path);
+                }
+                throw $error;
+            }
+        });
+    }
 
-                return compact('id');
-            });
+    public function rights(Request $request, OwnerWrite $owner): JsonResponse
+    {
+        $id = $request->json('id');
+        $previous = $request->json('previous');
+        $approved = $request->json('approved');
+        abort_unless(is_string($id) && preg_match('/\A[a-f0-9]{64}\z/', $id)
+            && is_int($previous) && is_bool($approved) && $request->json('confirmed') === true, 422);
+
+        return $owner->run($request, 'rights', $request->getContent(), function ($op) use ($id, $previous, $approved, $request) {
+            Film::decide($id, $previous, $approved, $op, $request->session()->get('epoch'));
+
+            return compact('id');
         });
     }
 
@@ -83,9 +119,12 @@ final class SiteController
         $id = $request->json('id');
         abort_unless(is_string($id) && preg_match('/\\A[a-f0-9]{64}\\z/', $id), 422);
 
-        return $owner->run($request, 'retry', $id, function () use ($id, $request) {
+        abort_unless(is_int($request->json('attempt')), 422);
+
+        return $owner->run($request, 'retry', $request->getContent(), function () use ($id, $request) {
             abort_unless(DB::table('studio_films')->where('id', $id)->where('epoch', $request->session()->get('epoch'))
-                ->where('status', 'failed')->update(['status' => 'queued', 'updated_at' => now()]) === 1, 409);
+                ->where('attempt', $request->json('attempt'))->where('status', 'failed')
+                ->update(['cycle_start' => DB::raw('attempt'), 'status' => 'queued', 'updated_at' => now()]) === 1, 409);
 
             return compact('id');
         });
@@ -94,15 +133,16 @@ final class SiteController
     public function clip(Request $request, string $digest): BinaryFileResponse
     {
         abort_unless(preg_match('/\\A[a-f0-9]{64}\\z/', $digest), 404);
-        $query = DB::table('studio_films')->where('status', 'ready');
-        if (! $request->routeIs('studio.clip')) {
+        $private = $request->routeIs('studio.clip');
+        $query = DB::table('studio_films')->where('status', 'ready')->where('files', 'like', '%'.$digest.'%');
+        if (! $private) {
             $opening = Site::read()['opening'];
             abort_unless($opening['enabled'] && $opening['film'], 404);
             $query->where('id', $opening['film']);
         }
-        foreach ($query->pluck('files') as $json) {
-            foreach (json_decode($json, true, flags: JSON_THROW_ON_ERROR) as $file) {
-                if ($file['digest'] === $digest && MediaStore::intact($digest, $file['length'])) {
+        foreach ($query->pluck('id') as $film) {
+            foreach (Film::playable($film, $private) as $file) {
+                if ($file['digest'] === $digest) {
                     return response()->file(MediaStore::path($digest), ['Content-Type' => 'video/mp4']);
                 }
             }

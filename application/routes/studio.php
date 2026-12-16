@@ -44,6 +44,7 @@ Route::middleware([StudioRequest::class, Middleware::class])->group(function ():
         });
         Route::post('/content', [SiteController::class, 'change'])->middleware('throttle:40,1,content');
         Route::post('/films', [SiteController::class, 'upload'])->name('studio.film.upload')->middleware('throttle:4,1,film');
+        Route::post('/films/rights', [SiteController::class, 'rights'])->middleware('throttle:20,1,rights');
         Route::post('/films/retry', [SiteController::class, 'retry'])->middleware('throttle:4,1,film');
         Route::get('/clips/{digest}.mp4', [SiteController::class, 'clip'])->name('studio.clip');
         Route::get('/website/{id?}', [CatalogueController::class, 'index'])->whereNumber('id');

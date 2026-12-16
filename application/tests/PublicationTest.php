@@ -9,6 +9,7 @@ use App\Catalogue\Site;
 use App\Identity\OwnerAccess;
 use App\Inventory\Inventory;
 use App\Models\User;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -99,16 +100,24 @@ final class PublicationTest extends OwnerTestCase
         $change($save + ['content' => $draft + ['fee' => 1]])->assertUnprocessable();
         $change($save + ['content' => $draft])->assertOk();
         $change(['action' => 'review', 'version' => ++$version])->assertUnprocessable();
-        $clip = null;
-        if (getenv('TEST_FILM_WORKER') === '1') {
-            $source = $this->syntheticClip();
-            $film = $this->send('/films', $source, 'video/mp4')->assertOk()->json('id');
+        $codec = getenv('TEST_FILM_WORKER') === '1';
+        $source = $codec ? $this->syntheticClip() : $this->containerBytes();
+        $film = $this->send('/films', $source, 'video/mp4')->assertOk()->json('id');
+        if ($codec) {
             self::assertTrue(Film::work());
-            $files = Film::verified($film);
-            $clip = '/clips/'.$files[480]['digest'].'.mp4';
-            $draft['opening']['film'] = $film;
-            $this->get(self::SHOP.$clip)->assertNotFound();
+        } else {
+            // Synthetic byte fixtures keep the complete rights journey in codec-free CI.
+            MediaStore::exclusive(function () use ($film) {
+                foreach (Film::WIDTHS as $width) {
+                    $files[$width] = ['digest' => MediaStore::put(random_bytes(256)), 'length' => 256];
+                }
+                DB::table('studio_films')->where('id', $film)->update(['status' => 'ready', 'files' => json_encode($files, JSON_THROW_ON_ERROR)]);
+            });
         }
+        $files = Film::verified($film);
+        $clip = '/clips/'.$files[480]['digest'].'.mp4';
+        $draft['opening']['film'] = $film;
+        $this->get(self::SHOP.$clip)->assertNotFound();
         $draft['opening']['poster'] = $photo;
         $save['version'] = $version;
         $change($save + ['content' => $draft])->assertOk();
@@ -126,6 +135,32 @@ final class PublicationTest extends OwnerTestCase
         $this->get(self::SHOP.'/sitemap.xml')->assertDontSee('aabbccddeeff0011');
         self::assertSame($start, Site::read());
         $publish = ['action' => 'publish', 'version' => $version, 'approved' => true];
+        $this->visit($clip)->assertOk();
+        $this->visit('/content-preview/'.$version)->assertSee($clip);
+        $change($review)->assertUnprocessable();
+        $rights = fn ($approved, $previous, $key = null) => $this->send('/films/rights', json_encode(['id' => $film, 'previous' => $previous, 'approved' => $approved, 'confirmed' => true], JSON_THROW_ON_ERROR), key: $key);
+        $grant = bin2hex(random_bytes(32));
+        $rights(true, 0, $grant)->assertOk();
+        $first = Film::decision($film);
+        self::assertSame([1, 1, $film], [$first->actor, $first->epoch, $first->film]);
+        self::assertNotEmpty($first->created_at);
+        self::assertSame('catalogue.rights', DB::table('operations')->find($first->operation_id)->action);
+        foreach (['update', 'delete'] as $verb) {
+            try {
+                $query = DB::table('film_rights')->where('id', $first->id);
+                $verb === 'update' ? $query->update(['approved' => 0]) : $query->delete();
+                self::fail();
+            } catch (QueryException $e) {
+                self::assertSame('45000', $e->errorInfo[0]);
+            }
+        }
+        $stale = $change($review)->assertOk()->json('proof');
+        $rights(false, $first->id)->assertOk();
+        $rights(true, 0, $grant)->assertOk();
+        $rights(true, 0)->assertConflict();
+        $change($publish + ['proof' => $stale])->assertUnprocessable();
+        $rights(true, Film::decision($film)->id)->assertOk();
+        $change($publish + ['proof' => $stale])->assertConflict();
         $change($publish + ['proof' => 'invented'])->assertConflict();
         $proof = $change($review)->assertOk()->json('proof');
         $this->send('/website', json_encode(['action' => 'publish', 'revision' => 2, 'id' => $id], JSON_THROW_ON_ERROR))->assertOk();
@@ -141,15 +176,13 @@ final class PublicationTest extends OwnerTestCase
         } finally {
             file_put_contents($file, $bytes);
         }
-        if ($clip) {
-            $derivative = MediaStore::path($files[720]['digest']);
-            $before = file_get_contents($derivative);
-            try {
-                file_put_contents($derivative, 'damaged');
-                $change($review)->assertUnprocessable();
-            } finally {
-                file_put_contents($derivative, $before);
-            }
+        $derivative = MediaStore::path($files[720]['digest']);
+        $before = file_get_contents($derivative);
+        try {
+            file_put_contents($derivative, 'damaged');
+            $change($review)->assertUnprocessable();
+        } finally {
+            file_put_contents($derivative, $before);
         }
         $proof = $change($review)->assertOk()->json('proof');
         if ($seed) {
@@ -178,24 +211,39 @@ final class PublicationTest extends OwnerTestCase
         $change($publish)->assertConflict();
         self::assertSame($draft, Site::read());
         $this->get($path)->assertOk();
-        if ($clip) {
-            $this->get(self::SHOP.'/')->assertOk()->assertSee($clip)->assertDontSee($film);
-            $this->get(self::SHOP.$clip, ['Range' => 'bytes=0-99'])->assertStatus(206)->assertHeader('Content-Length', '100')->assertHeader('Content-Type', 'video/mp4');
-            $this->get(self::SHOP.'/clips/'.$film.'.mp4')->assertNotFound();
+        $this->get(self::SHOP.'/')->assertOk()->assertSee($clip)->assertDontSee($film);
+        $this->get(self::SHOP.$clip)->assertOk()->assertHeader('Cache-Control', 'no-store, private');
+        $original = MediaStore::path($film);
+        try {
+            file_put_contents($original, 'corrupt');
+            $this->get(self::SHOP.'/')->assertSee('Static fallback')->assertDontSee($clip);
+            $this->get(self::SHOP.$clip)->assertNotFound();
+        } finally {
+            file_put_contents($original, $source);
         }
+        $this->get(self::SHOP.$clip, ['Range' => 'bytes=0-99'])->assertStatus(206)->assertHeader('Content-Length', '100')->assertHeader('Content-Type', 'video/mp4');
+        $this->get(self::SHOP.'/clips/'.$film.'.mp4')->assertNotFound();
         $this->get(self::SHOP.'/')->assertOk()->assertSee('Test campaign')->assertSee('Static fallback')->assertDontSee('site_editions')->assertDontSee('physical');
         $this->get(self::SHOP.'/edits/aabbccddeeff0011')->assertOk()->assertSee('An edit')->assertSee('Sample knit');
         $this->get(self::SHOP.'/sitemap.xml')->assertSee('/edits/aabbccddeeff0011');
         $archive = json_encode(['action' => 'archive', 'id' => $id, 'revision' => 3], JSON_THROW_ON_ERROR);
         $this->send('/website', $archive)->assertConflict();
         $edition = ++$version;
+        $rights(false, Film::decision($film)->id)->assertOk();
+        $change($publish, $key)->assertOk();
+        $this->get(self::SHOP.'/')->assertSee('Static fallback')->assertDontSee('/clips/');
+        $this->get(self::SHOP.$clip)->assertNotFound();
+        $this->get(self::SHOP.$clip, ['Range' => 'bytes=0-99'])->assertNotFound();
+        $this->visit($clip)->assertOk();
+        $change(['action' => 'restore', 'version' => $version, 'edition' => $edition])->assertUnprocessable();
+        $rights(true, Film::decision($film)->id)->assertOk();
+        $this->get(self::SHOP.$clip)->assertNotFound();
+        self::assertSame($draft, Site::read());
         $change(['action' => 'save', 'version' => $version, 'content' => $start])->assertOk();
         $proof = $change(['action' => 'review', 'version' => ++$version])->assertOk()->json('proof');
         $change(['action' => 'publish', 'version' => $version, 'proof' => $proof, 'approved' => true])->assertOk();
         $this->get($path)->assertNotFound();
-        if ($clip) {
-            $this->get(self::SHOP.$clip)->assertNotFound();
-        }
+        $this->get(self::SHOP.$clip)->assertNotFound();
         $restore = ['action' => 'restore', 'version' => ++$version, 'edition' => $edition];
         $change($restore)->assertOk();
         self::assertSame($draft, Site::read(++$version));
@@ -205,11 +253,80 @@ final class PublicationTest extends OwnerTestCase
         $change(['action' => 'review', 'version' => $version])->assertUnprocessable();
         self::assertSame($counts, $snapshot());
         $change(['action' => 'save', 'version' => $version, 'content' => $start])->assertOk();
+        $worker = new HttpWorker('/films/rights', $this->cookie, $this->csrf, json_encode(['id' => $film,
+            'previous' => Film::decision($film)->id, 'approved' => false, 'confirmed' => true], JSON_THROW_ON_ERROR), 'publishing');
+        $worker->await('operation');
+        (new OwnerAccess)->revokeOthers(1, DB::table('passkeys')->value('id'));
+        $worker->release();
+        self::assertSame(403, $worker->result()['status']);
+        self::assertSame(1, Film::decision($film)->approved);
+        try {
+            (require database_path('migrations/2026_12_16_000027_film_rights.php'))->down();
+            self::fail();
+        } catch (\RuntimeException $error) {
+            self::assertSame('Preserve film history.', $error->getMessage());
+        }
         if ($seed) {
             DB::table('order_policy')->delete();
         }
         $this->expectException(QueryException::class);
         DB::table('site_editions')->where('version', $edition)->delete();
+    }
+
+    private function containerBytes(): string
+    {
+        return pack('N', 32).'ftypisom'.str_repeat("\0", 20).random_bytes(16);
+    }
+
+    public function test_upload_rollback_keeps_existing_objects_and_conflicts_do_not_stage(): void
+    {
+        $this->loginWith($this->device);
+        $raw = $this->containerBytes();
+        $path = MediaStore::path(hash('sha256', $raw));
+        $this->send('/films', $raw, 'video/mp4', 'invalid')->assertUnprocessable();
+        self::assertFileDoesNotExist($path);
+        DB::unprepared("CREATE TRIGGER reject_fixture BEFORE INSERT ON studio_films FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Rollback fixture'");
+        try {
+            $this->send('/films', $raw, 'video/mp4')->assertStatus(500);
+            self::assertFileDoesNotExist($path);
+            MediaStore::exclusive(fn () => MediaStore::put($raw));
+            $this->send('/films', $raw, 'video/mp4')->assertStatus(500);
+            self::assertSame($raw, file_get_contents($path));
+        } finally {
+            DB::unprepared('DROP TRIGGER reject_fixture');
+        }
+        $this->travel(61)->seconds();
+        $key = bin2hex(random_bytes(32));
+        $id = $this->send('/films', $raw, 'video/mp4', $key)->assertOk()->json('id');
+        $this->send('/films', $raw, 'video/mp4', $key)->assertOk()->assertJsonPath('id', $id);
+        $other = $this->containerBytes();
+        $this->send('/films', $other, 'video/mp4', $key)->assertConflict();
+        self::assertFileDoesNotExist(MediaStore::path(hash('sha256', $other)));
+        self::assertTrue(Film::work());
+        $this->travelBack();
+    }
+
+    public function test_three_expired_attempts_stop_until_a_new_authorized_cycle(): void
+    {
+        $this->loginWith($this->device);
+        $id = $this->send('/films', $this->containerBytes(), 'video/mp4')->assertOk()->json('id');
+        $claim = new \ReflectionMethod(Film::class, 'claim');
+        foreach ([1, 2, 3] as $attempt) {
+            self::assertSame($attempt, $claim->invoke(null)->attempt);
+            self::assertNull($claim->invoke(null));
+            $this->travel(11)->minutes();
+        }
+        self::assertTrue(Film::work());
+        self::assertFalse(Film::work());
+        $row = DB::table('studio_films')->find($id);
+        self::assertSame(['failed', 3], [$row->status, $row->attempt]);
+        $retry = fn ($attempt) => $this->send('/films/retry', json_encode(['id' => $id, 'attempt' => $attempt], JSON_THROW_ON_ERROR));
+        $retry(2)->assertConflict();
+        $retry(3)->assertOk();
+        self::assertTrue(Film::work());
+        self::assertSame(4, DB::table('studio_films')->find($id)->attempt);
+        $retry(3)->assertConflict();
+        $this->travelBack();
     }
 
     private function syntheticClip(): string
@@ -227,7 +344,7 @@ final class PublicationTest extends OwnerTestCase
         $id = $this->send('/films', $fake, 'video/mp4')->assertOk()->json('id');
         self::assertTrue(Film::work());
         self::assertSame('failed', DB::table('studio_films')->find($id)->status);
-        $this->send('/films/retry', json_encode(compact('id'), JSON_THROW_ON_ERROR))->assertOk();
+        $this->send('/films/retry', json_encode(['id' => $id, 'attempt' => 1], JSON_THROW_ON_ERROR))->assertOk();
         self::assertTrue(Film::work());
         self::assertSame(2, DB::table('studio_films')->find($id)->attempt);
         $this->get(self::SHOP.'/clips/'.$id.'.mp4')->assertNotFound();
@@ -248,6 +365,26 @@ final class PublicationTest extends OwnerTestCase
             $this->get(self::SHOP.$clip)->assertNotFound();
             $this->visit($clip)->assertOk()->assertHeader('Content-Type', 'video/mp4');
             self::assertContains($id, Film::retained());
+
+            // Lose the lease after the storage precheck, before the final guarded update.
+            $this->travel(125)->seconds();
+            $next = $this->send('/films', $this->syntheticClip(), 'video/mp4')->assertOk()->json('id');
+            config(['database.connections.reclaim' => config('database.connections.mariadb')]);
+            $reclaimed = false;
+            DB::listen(function (QueryExecuted $event) use ($next, &$reclaimed) {
+                if (! $reclaimed && str_contains($event->sql, 'select exists') && str_contains($event->sql, 'studio_films') && in_array($next, $event->bindings, true)) {
+                    $reclaimed = true;
+                    DB::connection('reclaim')->table('studio_films')->where('id', $next)->increment('attempt');
+                }
+            });
+            self::assertTrue(Film::work());
+            self::assertTrue($reclaimed);
+            $lost = DB::table('studio_films')->find($next);
+            self::assertSame([2, 'processing', null], [$lost->attempt, $lost->status, $lost->files]);
+            $this->travel(11)->minutes();
+            self::assertTrue(Film::work());
+            self::assertSame('ready', DB::table('studio_films')->find($next)->status);
+            $this->travelBack();
         }
     }
 
@@ -259,6 +396,8 @@ final class PublicationTest extends OwnerTestCase
         }
         $assets = ['poster' => 'poster.webp', '480' => '480.mp4', '720' => '720.mp4', '1080' => '1080.mp4'];
         $this->view('chapters', compact('slots', 'assets'))->assertSee('id="company"', false);
+        $this->view('chapters', compact('slots', 'assets'))->assertSee('poster.webp')->assertDontSee('.mp4');
+        $this->get(self::SHOP.'/edition/'.str_repeat('a', 64).'.mp4')->assertNotFound();
         foreach ([73, 323, 125] as $missing) {
             $this->view('chapters', ['slots' => array_diff_key($slots, [$missing => true]), 'assets' => $assets])->assertDontSee('id="company"', false);
         }

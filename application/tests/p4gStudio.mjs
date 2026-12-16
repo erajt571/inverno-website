@@ -1,6 +1,7 @@
 // Run from the repository root with P4G_WIDTH=320, 390 or 1366 and tests/p4x1Studio.mjs.
 import assert from 'node:assert/strict'
-export async function journey({page,browser,studioOrigin,shopOrigin,width,viewport,errors,fixture,wireOriginRoute,checkLayout,shotDir}){
+export async function journey({page,browser,studioOrigin,shopOrigin,width,viewport,errors,fixture,wireOriginRoute,checkLayout,shotDir,invoke}){
+  const film=process.env.P4R_FILM==='1'
   const go=async(path)=>{const r=await page.goto(studioOrigin+path); assert.equal(r.status(),200,path)}
   const open=async(label)=>{const node=page.locator('summary',{hasText:label}).first();await node.focus();await node.press('Enter')}
   const button=(name)=>page.getByRole('button',{name,exact:true})
@@ -64,9 +65,25 @@ export async function journey({page,browser,studioOrigin,shopOrigin,width,viewpo
   assert.equal(await page.locator('[role=alert]').evaluate(node=>node===document.activeElement),true)
   await open('Opening campaign')
   await page.getByLabel('Describe the poster and motion').fill('Knit study')
+  if(film){
+    await open('Upload photos')
+    await page.getByLabel(/I have permission/).check()
+    await page.getByLabel('Choose a file').setInputFiles({name:'sample.mp4',mimeType:'video/mp4',buffer:Buffer.from(invoke({fixture:'film'}).clip,'base64')})
+    await visible('Film selected for the opening. Check its status before review.')
+    assert.equal(invoke({fixture:'prepare_film'}).worked,true)
+    await button('Check film status').click()
+    await visible('Private preview only. Visitors see the poster without permission.')
+    await checkLayout(page,'private film')
+  }
   await button('Save draft').click()
   await visible('Draft saved. The public website is unchanged.')
   await button('Review draft').click()
+  if(film){
+    await visible('Confirm permission for this film or choose Still poster only.')
+    await button('Confirm permission to publish').click()
+    await button('Withdraw permission').waitFor()
+    await button('Review draft').click()
+  }
   console.log('Checking review',width)
   await visible('Check before publishing')
   await page.getByText(/Current delivery · Tk 80 inside Dhaka and Tk 120 outside/).waitFor()
@@ -89,6 +106,20 @@ export async function journey({page,browser,studioOrigin,shopOrigin,width,viewpo
   assert.match(html,/In layers/)
   assert.match(html,/sample_store/)
   assert.doesNotMatch(html,/physical|stock_events|site_editions|source_hash|operation_id|content-preview|csrf-token/)
+  if(film){
+    assert.match(html,/data-film480="\/clips\//)
+    assert.equal(await shop.locator('#film').getAttribute('src'),null)
+    await open('Opening campaign')
+    await button('Withdraw permission').click()
+    await button('Confirm permission to publish').waitFor()
+    const fallback=await visit('/')
+    assert.doesNotMatch(fallback,/\/clips\//)
+    assert.match(fallback,/Knit study/)
+    await button('Confirm permission to publish').click()
+    await button('Withdraw permission').waitFor()
+    assert.doesNotMatch(await visit('/'),/\/clips\//)
+    console.log('PASS',width,'synthetic film, approval, reduced motion, withdrawal and poster')
+  }
   await image(shop,'opening')
   await visit('/collections')
   await shop.getByRole('link',{name:'Early winter'}).click()

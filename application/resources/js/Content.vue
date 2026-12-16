@@ -9,7 +9,7 @@ import './catalogue.css'
 
 type Group={key:string; name:string; products:number[]}
 type Slot={enabled:boolean; title:string; caption:string; photo:string|null; alt:string; focus:string; products:number[]; film:string|null; poster:string|null; description:string}
-type Film={id:string;clip:string|null;status:string;time:string}
+type Film={id:string;approved:boolean;decision:number;attempt:number;clip:string|null;status:string;time:string}
 const sections={collections:'Collections',looks:'Shop the look'}
 const slots={opening:'Opening campaign',feature:'Featured story'}
 const pages={about:'About Inverno',contact:'Contact us',help:'Help & FAQs',delivery:'Delivery & payment',exchange:'Returns & exchanges',privacy:'Privacy',terms:'Terms'}
@@ -37,6 +37,8 @@ function incomplete(){
       return 'Choose the opening poster and describe it, even when using a film.'
     if(key==='opening'&&slot.film&&film.value?.status!=='ready')
       return 'Check the opening film status or choose Still poster only.'
+    if(key==='opening'&&slot.film&&!film.value?.approved)
+      return 'Confirm permission for this film or choose Still poster only.'
   }
   return ''
 }
@@ -44,7 +46,7 @@ const url=computed(()=>'/content-preview/'+version.value+target.value)
 const csrf=document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')!.content
 const key=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,'0')).join('')
 const film=computed(()=>films.value.find(f=>f.id===draft.value.opening.film))
-const status:Record<string,string>={queued:'Waiting for the media worker',processing:'Preparing three sizes',failed:'Could not prepare this film. Retry or choose another clip.',ready:'Ready'}
+const status:Record<string,string>={queued:'Waiting to be prepared',processing:'Preparing three sizes',failed:'Could not prepare this film. Retry or choose another clip.',ready:'Ready'}
 watch(draft,()=>{
   dirty.value=true
   approved.value=false
@@ -113,9 +115,21 @@ const justChanged=new URLSearchParams(location.search).get('v')===String(version
 if(justChanged&&live.value!==version.value&&location.hash==='#restored')feedback.value='Restored to draft. Review it before publishing.'
 if(justChanged&&live.value===version.value&&location.hash==='#published')feedback.value='Website published.'
 history.replaceState(history.state,'',location.pathname)
-async function checkFilms(id?:string){
+async function permission(f:Film){
+  if(busy.value||!confirm(f.approved?'Withdraw permission now? Visitors will see the poster instead.':'I have permission to publish this film on the website.'))return
+  busy.value=true
+  proof.value=''
+  approved.value=false
+  issue.value=feedback.value=''
   try{
-    if(id)await send('/films/retry',JSON.stringify({id}),key())
+    await send('/films/rights',JSON.stringify({id:f.id,previous:f.decision,approved:!f.approved,confirmed:true}),key())
+    await checkFilms()
+  }catch(e){failure(Number(e))}
+  finally{busy.value=false}
+}
+async function checkFilms(retryFilm?:Film){
+  try{
+    if(retryFilm)await send('/films/retry',JSON.stringify({id:retryFilm.id,attempt:retryFilm.attempt}),key())
     const response=await fetch('/films',{headers:{Accept:'application/json'}})
     if(!response.ok)throw response.status
     films.value=await response.json()
@@ -215,8 +229,12 @@ function upload(file?:File){
                 <template v-if="film">
                   <p role="status">{{status[film.status]}}</p>
                   <video v-if="film.clip" controls muted playsinline preload="none" :src="'/clips/'+film.clip+'.mp4'" aria-label="Silent opening film"/>
-                  <button v-else-if="film.status==='failed'" @click="checkFilms(film.id)">Retry preparation</button>
+                  <button v-else-if="film.status==='failed'" @click="checkFilms(film)">Retry preparation</button>
                   <button v-else @click="checkFilms()">Check film status</button>
+                  <template v-if="film.status==='ready'">
+                    <p role="status">{{film.approved?'Permission confirmed. Publish a reviewed draft to show this film.':'Private preview only. Visitors see the poster without permission.'}}</p>
+                    <button :disabled="busy" @click="permission(film)">{{film.approved?'Withdraw permission':'Confirm permission to publish'}}</button>
+                  </template>
                 </template>
               </template>
               <SelectPieces v-model="draft[slot].products" :products="products" :limit="4"/>

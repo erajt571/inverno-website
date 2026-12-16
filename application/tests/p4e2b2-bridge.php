@@ -5,6 +5,7 @@ declare(strict_types=1);
 // Isolated CLI-only test bridge for P4E2B2 synthetic browser verification.
 // Strictly refuses to run outside APP_ENV=testing + inverno_testing + sql.
 use App\Catalogue\Catalogue;
+use App\Catalogue\Film;
 use App\Catalogue\Photograph;
 use App\Catalogue\Piece;
 use App\Finance\Ledger;
@@ -22,6 +23,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Symfony\Component\Process\Process;
 use Tests\StockFixture;
 
 if (PHP_SAPI !== 'cli' || getenv('APP_ENV') !== 'testing') {
@@ -56,6 +58,15 @@ if (isset($input['fixture'])) {
     $applyConfig();
 
     $cmd = $input['fixture'];
+    if ($cmd === 'film') {
+        $make = new Process(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=360x640:rate=24', '-t', '1', '-c:v', 'libx264', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1']);
+        echo json_encode(['clip' => base64_encode($make->mustRun()->getOutput())], JSON_THROW_ON_ERROR);
+        exit;
+    }
+    if ($cmd === 'prepare_film') {
+        echo json_encode(['worked' => Film::work()], JSON_THROW_ON_ERROR);
+        exit;
+    }
     if ($cmd === 'reset') {
         $app->make(ConsoleKernel::class)->call('migrate:fresh', ['--force' => true, '--no-interaction' => true], new BufferedOutput);
         DB::table('order_policy')->delete();
@@ -439,7 +450,7 @@ $app->booted(static function () use ($applyConfig): void {
 
 $url = (string) $input['url'];
 $host = parse_url($url, PHP_URL_HOST) ?: 'studio.inverno.test';
-$request = Request::create($url, (string) $input['method'], [], $input['cookies'] ?? [], [], [], (string) ($input['body'] ?? ''));
+$request = Request::create($url, (string) $input['method'], [], $input['cookies'] ?? [], [], [], isset($input['binary']) ? (string) base64_decode($input['binary'], true) : (string) ($input['body'] ?? ''));
 $request->headers->replace($input['headers'] ?? []);
 $request->headers->set('host', $host);
 

@@ -21,7 +21,7 @@ final class Surface
 
         $response = self::protect($next($request));
         // Only explicitly named, successful, stateless responses may leave the private default.
-        if ($origin === 'https://'.$shop && $request->routeIs('shop.*') && in_array($request->method(), ['GET', 'HEAD'], true)
+        if ($origin === 'https://'.$shop && $request->routeIs('shop.*') && ! $request->routeIs('shop.asset.clip') && in_array($request->method(), ['GET', 'HEAD'], true)
             && $response->isSuccessful() && ! $response->headers->getCookies()) {
             $asset = $request->routeIs('shop.asset.*');
             $response->headers->set('Cache-Control', $asset ? 'public, max-age=31536000, immutable' : 'public, max-age=0, must-revalidate');

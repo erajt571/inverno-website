@@ -26,7 +26,7 @@ const container = process.env.DEV_CONTAINER || 'inverno-p1-dev'
 function invoke(payload) {
   const result = spawnSync(
     'docker',
-    ['exec', '-i', '-e', 'APP_KEY', '-e', 'GUEST_COPY_KEY', container, 'php', 'tests/p4e2b2-bridge.php'],
+    ['exec', '-i', '-w', process.env.DEV_WORKDIR || '/app', '-e', 'APP_KEY', '-e', 'GUEST_COPY_KEY', container, 'php', 'tests/p4e2b2-bridge.php'],
     { input: JSON.stringify({ advanced: false, ...payload }), env, encoding: 'utf8', timeout: 30000 },
   )
   assert.equal(result.status, 0, 'Bridge failed: ' + result.stderr + '\n' + result.stdout)
@@ -82,7 +82,7 @@ async function wireOriginRoute(context, page, allowedOrigin) {
     const response = invoke({
       url: url.href,
       method: req.method(),
-      body: req.postData() || '',
+      ...(url.pathname==='/films' && req.method()==='POST' ? {binary:req.postDataBuffer().toString('base64')} : {body:req.postData() || ''}),
       cookies,
       headers: await req.allHeaders(),
     })
@@ -217,7 +217,7 @@ try {
   assert.equal(invoke({ fixture: 'reset' }).ok, true)
   const enrolCmd = spawnSync(
     'docker',
-    ['exec', '-i', '-e', 'APP_KEY', '-e', 'GUEST_COPY_KEY', container, 'php', 'artisan', 'studio:enrol', '--no-ansi'],
+    ['exec', '-i', '-w', process.env.DEV_WORKDIR || '/app', '-e', 'APP_KEY', '-e', 'GUEST_COPY_KEY', container, 'php', 'artisan', 'studio:enrol', '--no-ansi'],
     { input: 'yes\n', env, encoding: 'utf8', timeout: 15000 },
   )
   assert.equal(enrolCmd.status, 0, enrolCmd.stderr)
@@ -236,7 +236,7 @@ try {
     const {journey}=await import('./p4gStudio.mjs')
     const fixture=invoke({fixture:'seed_storefront'})
     assert.ok(fixture.ok)
-    await journey({page,browser,studioOrigin,shopOrigin,width,viewport,errors,fixture,wireOriginRoute,checkLayout,shotDir})
+    await journey({page,browser,studioOrigin,shopOrigin,width,viewport,errors,fixture,wireOriginRoute,checkLayout,shotDir,invoke})
   } else {
   const seeded = invoke({ fixture: 'seed_products' })
   assert.equal(seeded.ok, true)

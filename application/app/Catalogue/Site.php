@@ -122,7 +122,7 @@ final class Site
     }
 
     /** @param array<string,mixed> $data
-     * @return array<int,int> */
+     * @return array{array<int,int>,?int} */
     private static function ready(array $data): array
     {
         self::shape($data);
@@ -172,11 +172,16 @@ final class Site
                 abort_if($photo->source_hash === EditionLibrary::SILHOUETTE || ! in_array('320.webp', json_decode($photo->formats, true), true), 422);
             }
         }
+        $approval = null;
         if ($data['opening']['enabled'] && $data['opening']['film']) {
-            Film::verified($data['opening']['film']);
+            $film = $data['opening']['film'];
+            Film::verified($film);
+            $decision = Film::decision($film);
+            abort_unless($decision?->approved, 422);
+            $approval = $decision->id;
         }
 
-        return $versions;
+        return [$versions, $approval];
     }
 
     /** @param array<string,mixed> $input
@@ -203,8 +208,8 @@ final class Site
             abort_unless($version > 0 && $version !== $state->published, 409);
             $content = self::read($version);
             $policy = DB::table('order_policy')->where('id', 1)->sharedLock()->first(['version', 'inside', 'outside']);
-            $products = self::ready($content);
-            $proof = hash_hmac('sha256', json_encode(['site-v1', $epoch, $version, $content, $products, $policy], JSON_THROW_ON_ERROR), Crypt::getKey());
+            [$products, $approval] = self::ready($content);
+            $proof = hash_hmac('sha256', json_encode(['site-v2', $epoch, $version, $content, $products, $policy, $approval], JSON_THROW_ON_ERROR), Crypt::getKey());
             if ($action === 'review') {
                 return compact('proof', 'version', 'policy');
             }
@@ -212,7 +217,7 @@ final class Site
         }
         $version++;
         DB::table('site_editions')->insert(['operation_id' => $operation, 'epoch' => $epoch, 'version' => $version, 'action' => $action,
-            'content' => json_encode($content, JSON_THROW_ON_ERROR), 'restored' => $restore, 'created_at' => now()]);
+            'content' => json_encode($content, JSON_THROW_ON_ERROR), 'restored' => $restore, 'film_approval' => $approval ?? null, 'created_at' => now()]);
         if ($action === 'publish') {
             foreach (self::photos($content) as $asset) {
                 DB::table('site_photos')->insert(compact('version', 'asset'));

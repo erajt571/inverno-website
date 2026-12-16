@@ -6,6 +6,7 @@ namespace App\Catalogue;
 
 use App\Identity\OwnerAccess;
 use Illuminate\Support\Facades\DB;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Symfony\Component\Process\Process;
 use Throwable;
 
@@ -45,10 +46,50 @@ final class Film
         $files = json_decode($row->files, true, flags: JSON_THROW_ON_ERROR);
         foreach (self::WIDTHS as $width) {
             $file = $files[$width] ?? null;
-            abort_unless($file && MediaStore::intact($file['digest'], $file['length']), 422);
+            abort_unless(is_array($file) && is_string($file['digest'] ?? null) && $file['digest'] !== $id && is_int($file['length'] ?? null) && MediaStore::intact($file['digest'], $file['length']), 422);
         }
 
+        abort_unless(count($files) === count(self::WIDTHS), 422);
+
         return $files;
+    }
+
+    public static function decision(string $id): ?object
+    {
+        return DB::table('film_rights')->where('film', $id)->latest('id')->first();
+    }
+
+    // OwnerWrite serializes decisions and publication under the current owner lock.
+    public static function decide(string $id, int $previous, bool $approved, string $operation, int $epoch): void
+    {
+        abort_unless(DB::table('studio_films')->where('id', $id)->where('status', 'ready')->lockForUpdate()->first() !== null, 422);
+        $last = self::decision($id);
+        abort_unless(($last->id ?? 0) === $previous && (bool) ($last->approved ?? false) !== $approved, 409);
+        if ($approved) {
+            self::verified($id);
+        }
+        DB::table('film_rights')->insert(['film' => $id, 'operation_id' => $operation, 'actor' => 1,
+            'epoch' => $epoch, 'approved' => $approved, 'created_at' => now()->format('Y-m-d H:i:s.u')]);
+    }
+
+    /** @return array<int,array{digest:string,length:int}> */
+    public static function playable(string $id, bool $private): array
+    {
+        try {
+            $files = self::verified($id);
+        } catch (HttpExceptionInterface|\JsonException|\RuntimeException) {
+            return [];
+        }
+        if ($private) {
+            return $files;
+        }
+        // Recheck the live pointer and latest decision together after hashing.
+        $allowed = DB::table('site_state as s')->join('site_editions as e', 'e.version', 's.published')
+            ->join('film_rights as r', 'r.id', 'e.film_approval')
+            ->where('s.id', 1)->where('r.film', $id)->where('r.approved', true)
+            ->whereRaw('r.id=(SELECT MAX(id) FROM film_rights WHERE film=r.film)')->exists();
+
+        return $allowed ? $files : [];
     }
 
     /** @return list<string> */
@@ -69,27 +110,43 @@ final class Film
     }
 
     // Short database lease only. No stock, owner or media lock while decoding.
-    public static function work(): bool
+    private static function claim(): ?object
     {
-        $row = DB::transaction(function () {
+        return DB::transaction(function () {
             $row = DB::table('studio_films')->where('status', 'queued')
                 ->orWhere(fn ($q) => $q->where('status', 'processing')->where('updated_at', '<', now()->subMinutes(10)))
                 ->orderBy('updated_at')->lockForUpdate()->first();
             if (! $row) {
                 return null;
             }
+            if ($row->attempt - $row->cycle_start >= 3) {
+                DB::table('studio_films')->where('id', $row->id)->update(['status' => 'failed', 'updated_at' => now()]);
+                $row->status = 'failed';
+
+                return $row;
+            }
             DB::table('studio_films')->where('id', $row->id)->update(['attempt' => ++$row->attempt, 'status' => 'processing', 'updated_at' => now()]);
 
             return $row;
         }, 3);
+    }
+
+    public static function work(): bool
+    {
+        $row = self::claim();
+        if ($row?->status === 'failed') {
+            return true;
+        }
         if (! $row) {
             return false;
         }
-        $lease = fn () => DB::table('studio_films')->where('id', $row->id)->where('attempt', $row->attempt)->where('status', 'processing');
+        $lease = fn () => DB::table('studio_films')->where('id', $row->id)->where('attempt', $row->attempt)->where('status', 'processing')->where('updated_at', '>=', now()->subMinutes(10));
         try {
+            abort_unless(DB::table('users')->where('id', 1)->where('epoch', $row->epoch)->exists(), 403);
             abort_unless(MediaStore::intact($row->id, $row->bytes), 422);
             $clips = self::convert(MediaStore::path($row->id));
             MediaStore::exclusive(function () use ($clips, $lease, $row) {
+                abort_unless($lease()->exists(), 409);
                 $files = [];
                 foreach ($clips as $width => $body) {
                     $files[$width] = ['digest' => MediaStore::put($body), 'length' => strlen($body)];

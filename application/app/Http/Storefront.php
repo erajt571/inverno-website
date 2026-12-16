@@ -3,6 +3,7 @@
 namespace App\Http;
 
 use App\Catalogue\EditionLibrary;
+use App\Catalogue\Film;
 use App\Catalogue\Shop;
 use App\Catalogue\Site;
 use App\Orders\DeliveryRates;
@@ -34,14 +35,14 @@ final class Storefront
 
     public function asset(string $file): BinaryFileResponse
     {
-        abort_unless(preg_match('/\A[a-f0-9]{64}\.(woff|mp4|png|webp|txt)\z/', $file, $m) && in_array($file, $this->assets(), true), 404);
+        abort_unless(preg_match('/\A[a-f0-9]{64}\.(woff|png|webp|txt)\z/', $file, $m) && in_array($file, $this->assets(), true), 404);
         if ($file === EditionLibrary::SILHOUETTE.'.webp') {
             abort_unless(DB::table('media as m')->join('edition_media as em', 'em.media_id', '=', 'm.id')->join('products as p', 'p.published', '=', 'em.edition_id')->where('m.source_hash', EditionLibrary::SILHOUETTE)->where('m.rights', 'approved')->exists(), 404);
         }
         $path = storage_path('app/edition/'.$file);
         abort_unless(is_file($path) && hash_file('sha256', $path) === substr($file, 0, 64), 404);
         $type = match ($m[1]) {
-            'woff' => 'font/woff','mp4' => 'video/mp4','txt' => 'text/plain',default => 'image/'.$m[1]
+            'woff' => 'font/woff','txt' => 'text/plain',default => 'image/'.$m[1]
         };
 
         return response()->file($path, ['Content-Type' => $type]);
@@ -87,7 +88,7 @@ final class Storefront
                     continue;
                 }
                 $s['fallback'] = Shop::image($media->get($s['poster'])) + ['alt' => $s['description'], 'focus' => $s['focus']];
-                $s['clips'] = json_decode(DB::table('studio_films')->where('id', $s['film'])->where('status', 'ready')->value('files') ?? '[]', true, flags: JSON_THROW_ON_ERROR);
+                $s['clips'] = $s['film'] ? Film::playable($s['film'], $this->version() !== null) : [];
             }
             $result[$key] = $s;
         }

@@ -291,6 +291,13 @@ function approve() {
         Replacement stock needs attention. Check the count or cancel the unused
         reservation by agreement.
       </p>
+      <p v-if="c.stage === 'financial'">
+        Payment follow-up only. Delivery and inspection are complete.
+        <a v-if="c.due" href="#payments">Record a verified payment ↗</a>
+      </p>
+      <p v-if="c.payment_review" class="risk">
+        <a href="#payments">Check payment evidence before closing ↗</a>
+      </p>
       <p v-if="c.refund" class="risk">
         Refund {{ money(c.refund) }} by {{ when(c.deadline!) }}<br />
         <a href="#payments">Record completed refund ↗</a>
@@ -610,7 +617,7 @@ function approve() {
           @act="act"
         />
       </template>
-      <template v-if="['shipped', 'review'].includes(c.stage)">
+      <template v-if="['shipped', 'review', 'financial'].includes(c.stage)">
         <p v-if="!grossReady">
           {{
             isReplacementReturn
@@ -620,6 +627,7 @@ function approve() {
         </p>
         <button
           v-else-if="
+            !c.payment_review &&
             !c.due &&
             !c.refund &&
             (!c.delivery ||

@@ -1207,7 +1207,10 @@ final class CaseBook
             $units = $status['returning_units'] + $status['missing_units'];
             $c['back'] = $units ? [$c['shipment'] => self::item($c['shipment'], $c['line']['sku_id'], $units)] : [];
             $c['approved_at'] = $now;
-        } elseif ($step === 'collection' && $stage === 'shipped') {
+        } elseif ($step === 'collection' && ($stage === 'shipped' || ($review && $stage === 'financial'))) {
+            // Keep the dedicated REDX review route available without
+            // reviving shipment controls or withdrawing verified ancestry.
+            abort_if($stage === 'financial' && ! isset($p['amount']), 409, 'Outstanding case work');
             $amount = $p['amount'] ?? null;
             abort_unless(($amount === null && ($p['withdraw'] ?? false) === true) || (is_int($amount) && ! isset($p['withdraw'])), 422);
             $parcel = $this->shipments[$number];

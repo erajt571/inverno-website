@@ -15,6 +15,9 @@ final class CorrectionJournal
     /** @var array<int,object> */
     public private(set) array $open = [];
 
+    /** @var array<int,list<object>> */
+    private array $reviews = [];
+
     public private(set) int $version = 0;
 
     /** @var array<int,object> */
@@ -35,6 +38,9 @@ final class CorrectionJournal
             if ($row->prior !== null) {
                 abort_unless($pending && $pending->seq === $row->prior && $pending->amount === $row->amount, 409, 'Check correction history');
                 unset($this->open[$row->original]);
+            }
+            if ($row->decision === 'blocked' || $row->prior !== null) {
+                $this->reviews[$row->original][] = $row;
             }
             if ($row->decision === 'blocked') {
                 abort_if($pending !== null, 409, 'Check correction history');
@@ -87,6 +93,17 @@ final class CorrectionJournal
         abort_unless((array) DB::table('payment_corrections')->where('operation_id', $data['operation_id'])->lockForUpdate()->sole() === $row, 409);
 
         return $row['seq'];
+    }
+
+    /** @return list<array<string,mixed>> */
+    public function history(int $entry): array
+    {
+        return array_map(static function (object $row): array {
+            $checked = json_decode(Crypt::decryptString($row->proof), true, flags: JSON_THROW_ON_ERROR);
+
+            return ['seq' => $row->seq, 'prior' => $row->prior, 'decision' => $row->decision,
+                'amount' => $row->amount, 'reason' => $row->reason, 'created_at' => $row->created_at] + $checked;
+        }, $this->reviews[$entry] ?? []);
     }
 
     public static function pending(): Builder

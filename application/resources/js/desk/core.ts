@@ -230,6 +230,18 @@ export type Payment = {
   kind: 'receipt' | 'refund' | 'reverse'
   amount: number
   available: number
+  active: number
+  reviews: {
+    seq: number
+    prior: number | null
+    decision: 'blocked' | 'applied' | 'cleared'
+    reason: string | null
+    amount: number
+    actual: number
+    proof: string
+    created_at: string
+  }[]
+  review: { seq: number; reason: string; amount: number; proof: string } | null
   original?: number
   method?: string
   proof?: string
@@ -416,6 +428,7 @@ export type ServiceCase = {
   history: { step: string; created_at: string; gross: number | null }[]
   number: number
   stage: string
+  payment_review: boolean
   reason: string
   source: string
   items: ReturnItem[]
@@ -486,6 +499,7 @@ export const stages: Record<string, string> = {
   review: 'Review balance',
   declined: 'Declined',
   cancelled: 'Cancelled',
+  financial: 'Payment follow-up',
   resolved: 'Resolved',
 }
 export type Order = Header & {

@@ -61,6 +61,8 @@ type Page = {
     due: number | null
   }[]
   refunds: number
+  paymentReviews: number
+  reviews: { id: number; reference: string; original: number; amount: number }[]
   tasks: {
     id: number
     reference: string
@@ -138,6 +140,10 @@ async function load(message = '') {
     data.value = response
     revision.value++
     await nextTick()
+    if (/^#(payments|review-\d+)$/.test(location.hash)) {
+      document.getElementById(location.hash.slice(1))?.focus()
+      return
+    }
     if (location.hash === '#cases' && document.getElementById('cases')) {
       document.getElementById('cases')?.focus()
       return
@@ -328,6 +334,10 @@ onMounted(() => {
                     >
                     <b>{{ data.settlements }}</b> ↗
                   </a>
+                  <a v-if="data.paymentReviews" href="/payments" class="strip risk">
+                    <span>Check payment recordings</span>
+                    <b>{{ data.paymentReviews }}</b> ↗
+                  </a>
                   <a v-if="data.refunds" href="/payments" class="strip risk">
                     <span>Refunds due<em>Record completed transfers</em></span>
                     <b>{{ data.refunds }}</b> ↗
@@ -476,6 +486,18 @@ onMounted(() => {
               >
               ↗</a
             >
+            <template v-if="data.reviews.length">
+              <h2>Check payment recordings</h2>
+              <a
+                v-for="row in data.reviews"
+                :key="row.id + '-' + row.original"
+                :href="'/order/' + row.id + '#review-' + row.original"
+                class="strip"
+              >
+                <span><i class="private">{{ short(row) }}</i><em>Check entry {{ row.original }}</em></span>
+                <strong>{{ money(row.amount) }} ↗</strong>
+              </a>
+            </template>
             <h2>Refunds due</h2>
             <a href="/deliveries"
               >Check deliveries &amp; courier collections ↗</a

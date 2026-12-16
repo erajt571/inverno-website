@@ -847,14 +847,15 @@ async function caseChecks() {
   await p.locator('#cases input[type=time]').fill(requested.slice(-5))
   await click('Save request')
   await wait('Return request saved.')
+  const casePath = new URL(p.url()).pathname + '#cases'
   await p.goto(studio + '/cases')
-  await p.getByText('Review request', { exact: true }).click()
+  await p.locator('a[href="' + casePath + '"]').getByText('Review request', { exact: true }).click()
   const area = p.locator('.case')
   await area
     .getByRole('combobox', { name: 'Replacement' })
     .selectOption({ index: 1 })
   await area.getByLabel(/Agreed additional delivery/).fill('80')
-  await area.getByLabel(/Customer agreed/).check()
+  await area.getByLabel(/checked the customer’s rights/).check()
   await shot('approve', true)
   await click('Approve & reserve')
   await area.getByLabel('Sellable', { exact: true }).fill('1')
@@ -887,7 +888,7 @@ async function caseChecks() {
     .waitFor()
   assert.equal(
     await p.getByText('New return or exchange', { exact: true }).count(),
-    0,
+    1, // The accepted replacement remains eligible after resolution.
   )
   await manual(true)
   await p.locator('#nextAction input[type=checkbox]').check()
@@ -910,8 +911,8 @@ async function caseChecks() {
       ),
     )
   await click('Save request')
-  await wait('Inverno covers delivery.')
-  await area.getByLabel(/Customer agreed/).check()
+  await wait('Inverno covers delivery for wrong or defective items.')
+  await area.getByLabel(/checked the customer’s rights/).check()
   await click('Approve return')
   await area.getByLabel('Unfit or damaged').fill('1')
   await area.getByLabel(/I verified these counts/).check()
@@ -1020,10 +1021,14 @@ async function paymentChecks() {
   await wait('Payment received · ৳100.01 recorded.')
   await p.unroute('**/desk/change')
   await click('Payment history')
-  await click('Correct entry 2')
-  await label('Amount in taka').fill('0.01')
-  await click('Reverse ৳0.01')
-  await wait('Correction · ৳0.01 recorded.')
+  await click('Correct recording')
+  await label('Amount recorded in error').fill('0.01')
+  await label('Total actually received for this entry').fill('100')
+  await label('Private verification reference').fill('Synthetic check')
+  await click('Preview correction')
+  await p.getByLabel(/I verified the error/).check()
+  await click('Confirm correction')
+  await wait('Recording corrected. No money moved.')
   await click('Cancel order')
   await wait('Refund due · ৳100')
   const detail = new URL(p.url()).pathname

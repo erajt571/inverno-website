@@ -350,6 +350,167 @@ final class ReplacementReturnIntegrationTest extends OrderTestCase
         self::assertSame(1, CorrectionJournal::pending()->where('order_id', $this->orderId)->count());
     }
 
+    public function test_correction_http_consent_retry_epoch_and_private_status(): void
+    {
+        $this->seedDelivered(advance: 10000);
+        $other = $this->correction(2, 125, 9875);
+        $this->seedDelivered(advance: 10000);
+        $command = ['reference' => $this->ref] + $other;
+        $request = ['key' => bin2hex(random_bytes(32)), 'data' => $command];
+        self::assertContains($this->postDesk('preview', $request, false)->status(), [401, 403, 419]);
+        $this->loginWith($this->device);
+        $this->postDesk('change', $request)->assertStatus(409);
+        unset($command['fingerprint']);
+        $preview = $this->postDesk('preview', ['data' => $command])->assertOk();
+        self::assertSame(128000, $preview->json('before.net'));
+        self::assertSame(127875, $preview->json('after.net'));
+        self::assertSame(125, $preview->json('after.due'));
+        $command['fingerprint'] = $preview->json('fingerprint');
+        foreach ([['fingerprint' => str_repeat('0', 64)], ['proof' => 'OTHER'], ['amount' => 1, 'actual' => 9999], ['revision' => 2]] as $invalid) {
+            $this->postDesk('change', ['data' => $invalid + $command] + $request)->assertStatus(409);
+        }
+        $request['data'] = $command;
+        $counts = fn () => array_map(fn ($table) => DB::table($table)->count(), [
+            'operations', 'payment_corrections', 'financial_events', 'parcel_reports', 'redx_snapshots', 'case_tasks', 'outbox',
+        ]);
+        $result = $this->postDesk('change', $request)->assertOk()->json();
+        $after = $counts();
+        self::assertSame($result, $this->postDesk('change', $request)->assertOk()->json());
+        self::assertSame($after, $counts());
+        $this->postDesk('change', ['key' => bin2hex(random_bytes(32))] + $request)->assertStatus(409);
+        $guest = GuestAccess::status($this->guestSession);
+        self::assertSame(125, $guest['balance']['due']);
+        foreach (['PRIVATE-CHECK', 'proof', 'payment_review', 'original', 'case_no', 'operation_id', 'correction_version'] as $private) {
+            self::assertStringNotContainsString($private, json_encode($guest, JSON_THROW_ON_ERROR));
+        }
+        DB::table('users')->where('id', 1)->update(['epoch' => 2]);
+        try {
+            self::assertContains($this->postDesk('change', $request)->status(), [401, 403]);
+            $this->denied(403, fn () => (new Lifecycle)->perform($this->manual, hex2bin($request['key']), $command));
+        } finally {
+            DB::table('users')->where('id', 1)->update(['epoch' => 1]);
+        }
+    }
+
+    public function test_correction_rollback_open_review_resolution_and_idempotent_clear(): void
+    {
+        $this->seedDelivered(advance: 128000);
+        $this->completeFirstExchange();
+        $parent = $this->studio()['cases'][0]['number'];
+        $refund = $this->studio()['history'][0]['entry'];
+        $command = $this->correction($refund, 100, 11900);
+        $counts = fn () => array_map(fn ($table) => DB::table($table)->count(), [
+            'operations', 'payment_corrections', 'financial_events', 'parcel_reports', 'redx_snapshots', 'case_tasks', 'outbox',
+        ]);
+        $before = $counts();
+        DB::unprepared("CREATE TRIGGER abort_correction BEFORE INSERT ON outbox FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='rollback'");
+        try {
+            $this->send($command);
+            self::fail('Expected forced rollback');
+        } catch (QueryException $e) {
+            self::assertSame('45000', $e->errorInfo[0]);
+        } finally {
+            DB::statement('DROP TRIGGER abort_correction');
+        }
+        self::assertSame($before, $counts());
+        $this->send($command);
+        $this->send(['action' => 'refund', 'case_no' => $parent, 'amount' => 100, 'method' => 'bank']);
+        $key = random_bytes(32);
+        $blocked = $this->correction($refund, 1, 11900, 'verified transfer');
+        $result = $this->send($blocked, $key);
+        $saved = $counts();
+        self::assertSame($result, $this->send($blocked, $key));
+        self::assertSame($saved, $counts());
+        self::assertTrue($this->studio()['cases'][0]['payment_review']);
+        $this->denied(409, fn () => $this->step($parent, 'resolve'));
+        $clear = ['action' => 'clear_review', 'review' => $result['review'], 'proof' => 'Statement B'] + $blocked;
+        unset($clear['fingerprint']);
+        $this->denied(409, fn () => $this->send(['actual' => 0] + $clear));
+        $key = random_bytes(32);
+        $cleared = $this->send($clear, $key);
+        $saved = $counts();
+        self::assertSame($cleared, $this->send($clear, $key));
+        self::assertSame($saved, $counts());
+        self::assertFalse($this->studio()['cases'][0]['payment_review']);
+        $this->denied(409, fn () => $this->send($clear));
+        $this->step($parent, 'resolve');
+        self::assertSame(['applied', 'blocked', 'cleared'], DB::table('payment_corrections')->where('order_id', $this->orderId)->orderBy('seq')->pluck('decision')->all());
+    }
+
+    public function test_correction_two_connections_last_slice_competing_refund_receipt_and_settlement(): void
+    {
+        $this->seedDelivered(advance: 10000);
+        $last = $this->correction(2, 10000, 0);
+        self::assertSame(['409', 'committed'], $this->race($last, $last));
+        self::assertSame(10000, $this->studio()['due']);
+        foreach (['receipt', 'refund'] as $action) {
+            $this->seedDelivered(gross: 128000, advance: 10000);
+            $other = ['action' => $action, 'method' => 'cash', 'amount' => 10000,
+                'finance' => $this->version, 'verified' => true, 'version' => 4, 'revision' => 1, 'reference' => $this->ref];
+            if ($action === 'receipt') {
+                $other['reason'] = 'late';
+            }
+            self::assertSame(['409', 'committed'], $this->race($this->correction(2, 10000, 0), $other));
+            self::assertContains($this->studio()['net'], [128000, 148000]);
+        }
+
+        $this->seedDelivered(advance: 10000);
+        $first = ['key' => $this->orderId.'-3', 'finance' => $this->version, 'amount' => 70000];
+        $this->seedDelivered(advance: 10000);
+        $second = ['key' => $this->orderId.'-3', 'finance' => $this->version, 'amount' => 50000];
+        $batch = ['kind' => 'batch', 'version' => RedxBook::read()->version, 'net' => 119000, 'fee' => 1000, 'lines' => [$first, $second]];
+        Settlement::record($this->manual, random_bytes(32), $batch);
+        $before = RedxBook::read()->batches;
+        $this->send($this->correction(2, 100, 9900));
+        self::assertSame($before, RedxBook::read()->batches);
+        $row = fn () => array_column(SettlementQueue::page()['shipments'], null, 'key')[$second['key']];
+        self::assertSame(68000, $row()['remaining']);
+        $settle = ['action' => 'settle', 'data' => ['kind' => 'batch', 'version' => RedxBook::read()->version,
+            'net' => 68000, 'fee' => 0, 'lines' => [['amount' => 68000, 'finance' => $this->version] + $second]]];
+        $statuses = $this->race($this->correction(2, 9900, 0), $settle);
+        self::assertContains($statuses, [['409', 'committed'], ['committed', 'committed']]);
+        self::assertSame(10000, $this->studio()['due']);
+        self::assertSame($statuses[0] === '409' ? 68000 : 0, $row()['remaining']);
+    }
+
+    public function test_correction_unrelated_surplus_and_seal_tampering(): void
+    {
+        $this->seedDelivered(advance: 128000);
+        $this->completeFirstExchange();
+        $entry = $this->studio()['history'][0]['entry'];
+        $this->send($this->correction($entry, 250, 11750));
+        $case = $this->studio()['cases'][0];
+        $this->send(['action' => 'receipt', 'method' => 'bank', 'reason' => 'late', 'amount' => 500]);
+        self::assertSame(500, $this->studio()['ordinaryRefund']);
+        self::assertSame($case, $this->studio()['cases'][0]);
+        $this->send(['action' => 'refund', 'amount' => 500, 'method' => 'bkash', 'exact_agreed' => true]);
+        self::assertSame($case['deadline'], $this->studio()['since']);
+        self::assertSame(250, $this->studio()['refund']);
+        $this->send($this->correction($entry, 50, 11700));
+        self::assertSame(300, $this->studio()['refund']);
+        self::assertSame($case['deadline'], $this->studio()['since']);
+
+        // A structurally plausible row inserted with no authentic seal cannot
+        // become part of a trusted replay, even with an in-progress operation.
+        DB::beginTransaction();
+        try {
+            $op = bin2hex(random_bytes(32));
+            DB::table('operations')->insert(['id' => $op, 'action' => 'order.change', 'request_digest' => str_repeat('a', 64)]);
+            $copy = (array) DB::table('payment_corrections')->where('order_id', $this->orderId)->orderByDesc('seq')->first();
+            $copy['seq']++;
+            $copy['anchor']++;
+            $copy['operation_id'] = $op;
+            $copy['decision'] = 'blocked';
+            $copy['reason'] = 'forged';
+            $copy['event_hash'] = null;
+            DB::table('payment_corrections')->insert($copy);
+            $this->denied(409, fn () => $this->studio());
+        } finally {
+            DB::rollBack();
+        }
+        self::assertSame(300, $this->studio()['refund']);
+    }
+
     public function test_end_to_end_mandatory_golden_return_subsequent_exchange_stock_and_guest_status(): void
     {
         // Confirm default-disabled advanced promotions guard remains intact!
@@ -584,11 +745,25 @@ final class ReplacementReturnIntegrationTest extends OrderTestCase
         $this->step($child2, 'pack');
         $rep2Ship = $this->step($child2, 'dispatch', ['tracking' => 'REP2-TRACK', 'handed_over' => true, 'cod' => 35000])['entry'];
         self::assertSame([1, 0, 1], $this->counts($rep2Sku));
+        $flight = $this->physicalHistory();
+        $this->send($this->correction(2, 1, 20036, 'in-flight replacement COD'));
+        self::assertSame($flight, $this->physicalHistory());
+        self::assertSame(35000, $this->studio()['due']);
         $this->step($child2, 'outcome', [
             'day' => $this->today(), 'fee' => 0, 'agreed' => true,
             'lines' => [['line' => $rep2Ship, 'accepted' => 1, 'returning' => 0, 'missing' => 0]],
         ]);
         $this->step($child2, 'collection', ['amount' => 35000]);
+        $this->send($this->correction(2, 1, 20036));
+        self::assertSame(1, $this->studio()['due']);
+        self::assertSame(1, $this->studio()['cases'][2]['due']);
+        $this->send(['action' => 'receipt', 'method' => 'cash', 'reason' => 'late', 'amount' => 1]);
+        $this->step($child2, 'resolve');
+        $this->send($this->correction(2, 100, 19936));
+        self::assertSame('financial', $this->studio()['cases'][2]['stage']);
+        self::assertSame('resolved', $this->studio()['cases'][0]['stage']);
+        self::assertSame(100, $this->studio()['cases'][2]['due']);
+        $this->send(['action' => 'receipt', 'method' => 'bank', 'reason' => 'late', 'amount' => 100]);
         $this->step($child2, 'resolve');
 
         // Verify REDX receivables & settlement conservation across original (107,963), rep1 (0), rep2 (35,000)!
@@ -631,7 +806,16 @@ final class ReplacementReturnIntegrationTest extends OrderTestCase
         $this->denied(422, fn () => $this->send(['action' => 'refund', 'case_no' => $child3, 'amount' => 67501, 'method' => 'bank']));
         $this->send(['action' => 'refund', 'case_no' => $child3, 'amount' => 67501, 'method' => 'bank', 'exact_agreed' => true]);
         self::assertSame(67499, $this->studio()['refund']);
-        $this->send(['action' => 'refund', 'case_no' => $child3, 'amount' => 67499, 'method' => 'bank', 'exact_agreed' => true]);
+        $grandDeadline = $this->studio()['since'];
+        $lastRefund = $this->send(['action' => 'refund', 'case_no' => $child3, 'amount' => 67499, 'method' => 'bank', 'exact_agreed' => true]);
+        $this->step($child3, 'resolve');
+
+        $matches = RedxBook::read()->batches;
+        $this->send($this->correction($lastRefund['entry'], 123, 67376));
+        self::assertSame([16000, 16123, 123, $grandDeadline], [$this->studio()['total'], $this->studio()['net'], $this->studio()['refund'], $this->studio()['since']]);
+        self::assertSame($matches, RedxBook::read()->batches);
+        self::assertSame(array_column($receivables, 'sources'), array_column(Ledger::read($order)->receivables(), 'sources'));
+        $this->send(['action' => 'refund', 'case_no' => $child3, 'amount' => 123, 'method' => 'bank', 'exact_agreed' => true]);
         $this->step($child3, 'resolve');
 
         // Receivables remain exact (no duplicated shipment/receivable/settlement!).

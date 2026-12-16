@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Orders;
 
 use App\Catalogue\Piece;
+use App\Finance\CorrectionJournal;
 use App\Finance\Ledger;
 use App\Finance\SettlementQueue;
 use App\Inventory\Inventory;
@@ -64,7 +65,7 @@ final class StudioRead
             ->selectRaw('status, COUNT(*) as count')->pluck('count', 'status');
         $stock = $this->stock();
 
-        return ['settlements' => SettlementQueue::page(true)['urgent'], 'counts' => $queues, 'cases' => $this->openCases()->count(), 'deliveries' => $this->pendingDeliveries()->count(), 'refunds' => Ledger::queue()->count(), 'issues' => count(array_filter($stock, fn ($v) => $v['issue'])),
+        return ['paymentReviews' => CorrectionJournal::pending()->count(), 'settlements' => SettlementQueue::page(true)['urgent'], 'counts' => $queues, 'cases' => $this->openCases()->count(), 'deliveries' => $this->pendingDeliveries()->count(), 'refunds' => Ledger::queue()->count(), 'issues' => count(array_filter($stock, fn ($v) => $v['issue'])),
             'unknown' => count(array_filter($stock, fn ($v) => ! $v['blocked'] && ! $v['balance'] && $v['active'])),
             'recent' => $this->orders(['state' => 'pending'], home: true)['rows']];
     }
@@ -122,7 +123,12 @@ final class StudioRead
             ->orderBy('f.due_since')->orderBy('o.id')->offset(($page - 1) * 20)->limit(21)
             ->get(['o.id', 'o.reference', 'o.status', 'f.due_since', 'f.refund_due']);
 
-        return ['tasks' => $rows->take(20)->values(), 'more' => $rows->count() > 20, 'page' => $page];
+        $reviews = CorrectionJournal::pending()->join('orders as o', 'o.id', 'b.order_id')
+            ->orderBy('b.created_at')->orderBy('o.id')->orderBy('b.seq')->offset(($page - 1) * 20)->limit(21)
+            ->get(['o.id', 'o.reference', 'b.original', 'b.amount']);
+
+        return ['reviews' => $reviews->take(20)->values(), 'tasks' => $rows->take(20)->values(),
+            'more' => $rows->count() > 20 || $reviews->count() > 20, 'page' => $page];
     }
 
     /** @param array<string,mixed> $filters

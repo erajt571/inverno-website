@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, nextTick } from 'vue'
+import Correction from './Correction.vue'
 import { decimal } from '../bag'
 import {
   command,
@@ -36,6 +37,8 @@ const titles = {
 }
 const action = ref<Payment['kind']>()
 const target = ref<Payment>()
+const clearing = ref(false)
+const reviews = computed(() => balance.history.filter(row => row.review))
 const amount = ref(''),
   method = ref(''),
   proof = ref(''),
@@ -44,7 +47,6 @@ const field = ref<HTMLInputElement>()
 const value = computed(() => poisha(amount.value) ?? 0)
 const limit = computed(
   () =>
-    target.value?.available ??
     (action.value === 'refund' ? refundable.value : Number.MAX_SAFE_INTEGER),
 )
 const fractional = computed(
@@ -52,7 +54,7 @@ const fractional = computed(
     action.value === 'refund' &&
     !!(refundable.value % 100 || value.value % 100),
 )
-function open(kind?: Payment['kind'], event?: Payment, number = 0) {
+function open(kind?: Payment['kind'], event?: Payment, number = 0, clear = false) {
   if (
     kind &&
     dirty.value &&
@@ -62,23 +64,26 @@ function open(kind?: Payment['kind'], event?: Payment, number = 0) {
   caseNo.value = number
   action.value = kind
   target.value = event
+  clearing.value = clear
   amount.value =
     kind === 'refund'
       ? decimal(refundable.value)
-      : event
-        ? decimal(event.available)
-        : ''
+      : ''
   method.value = proof.value = ''
   agreed.value = false
   dirty.value = !!kind
   emit('editing', !!kind)
-  if (kind) void nextTick(() => field.value?.focus())
+  if (kind) void nextTick(() => {
+    if (event) document.querySelector<HTMLElement>('#payments form')?.scrollIntoView()
+    else field.value?.focus()
+  })
 }
 function record() {
   const kind = action.value
   if (
     locked.value ||
     !kind ||
+    kind === 'reverse' ||
     !value.value ||
     value.value > limit.value ||
     (fractional.value && !agreed.value)
@@ -89,12 +94,8 @@ function record() {
     amount: value.value,
     verified: true,
     ...(kind === 'refund' && caseNo.value ? { case_no: caseNo.value } : {}),
-    ...(balance.delivery && kind !== 'refund'
-      ? { reason: kind === 'receipt' ? 'late' : 'correction' }
-      : {}),
-    ...(target.value
-      ? { original: target.value.entry }
-      : { method: method.value }),
+    ...(balance.delivery && kind === 'receipt' ? { reason: 'late' } : {}),
+    method: method.value,
     ...(proof.value ? { proof: proof.value } : {}),
     ...(fractional.value ? { exact_agreed: agreed.value } : {}),
   }
@@ -134,6 +135,14 @@ function record() {
       <strong>{{ money(balance.due) }}</strong>
     </div>
     <template v-if="!action">
+      <article v-for="row in reviews" :key="row.entry" class="paymentRow"
+        tabindex="-1" :id="'review-' + row.entry">
+        <strong>Check entry {{ row.entry }} · {{ titles[row.kind] }} {{ money(row.amount) }}</strong>
+        <p class="risk">{{ row.review!.reason }}</p>
+        <p class="private">Reference · {{ row.review!.proof }}</p>
+        <button v-if="row.active" @click="open('reverse', row)">Correct recording</button>
+        <button @click="open('reverse', row, 0, true)">Verify and keep recording</button>
+      </article>
       <button
         v-for="c in balance.cases.filter((c) => c.refund)"
         :key="c.number"
@@ -163,24 +172,33 @@ function record() {
             {{ methods[row.method as keyof typeof methods] }}
             <span class="private">{{ row.proof }}</span>
           </p>
-          <p v-else>Against entry {{ row.original }}</p>
+          <p v-else>Against entry {{ row.original }} <span class="private">{{ row.proof }}</span></p>
+          <p v-if="row.method && row.active !== row.amount">Active · {{ money(row.active) }}</p>
+          <details v-if="row.reviews.length">
+            <summary>Review history</summary>
+            <p v-for="item in row.reviews" :key="item.seq">
+              {{ when(item.created_at) }} ·
+              {{ item.decision === 'blocked' ? 'Flagged' : item.decision === 'applied' ? 'Corrected' : 'Kept' }}
+              · {{ money(item.amount) }}
+              <br />Verified transfer {{ money(item.actual) }}
+              <span class="private">{{ item.proof }}</span>
+              <br v-if="item.reason" />{{ item.reason }}
+            </p>
+          </details>
           <small>Entry {{ row.entry }}</small>
-          <button v-if="row.available" @click="open('reverse', row)">
-            Correct entry {{ row.entry }}
+          <button v-if="row.active && !row.review" @click="open('reverse', row)">
+            Correct recording
           </button>
         </div>
       </details>
     </template>
+    <Correction v-else-if="target" :order="order" :target="target" :clearing="clearing"
+      @cancel="open()" @done="emit('go', '/order/' + order.id + '#payments', $event)" />
     <form v-else @submit.prevent="record" autocomplete="off">
       <p v-if="linked">
         Case {{ linked.number }} · Due by {{ when(linked.deadline!) }}
       </p>
-      <p v-if="target">
-        Correct entry {{ target.entry }} · {{ titles[target.kind] }}
-        {{ money(target.amount) }}. Reverse only the amount recorded in error.
-        No money moves.
-      </p>
-      <p v-else>
+      <p>
         {{
           action === 'receipt'
             ? 'Only direct payments you verified. Exclude requests and courier collections.'
@@ -189,11 +207,7 @@ function record() {
       </p>
       <label v-if="balance.delivery && action !== 'refund'">
         <input type="checkbox" required />
-        {{
-          target
-            ? 'I verified the original entry was wrong.'
-            : 'I verified this direct payment separately from courier cash.'
-        }}
+        I verified this direct payment separately from courier cash.
       </label>
       <label
         >Amount in taka
@@ -218,7 +232,7 @@ function record() {
       >
         This will increase the refund due by {{ money(value - balance.due) }}.
       </p>
-      <template v-if="!target">
+      <template v-if="action !== 'reverse'">
         <label
           >Method
           <select required v-model="method">
@@ -245,11 +259,7 @@ function record() {
       </label>
       <button class="primary full" :disabled="!value || value > limit">
         {{
-          target
-            ? 'Reverse'
-            : action === 'receipt'
-              ? 'I received'
-              : 'I refunded'
+          action === 'receipt' ? 'I received' : 'I refunded'
         }}
         {{ value ? money(value) : '' }}
       </button>

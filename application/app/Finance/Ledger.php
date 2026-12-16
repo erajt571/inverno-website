@@ -463,8 +463,17 @@ final class Ledger
     {
         $history = [];
         foreach ($this->payments as $row) {
+            $review = $this->corrections->open[$row->entry] ?? null;
+            $proof = $row->proof === null ? null : Crypt::decryptString($row->proof);
+            if ($row->kind === 'reverse' && $proof !== null && json_decode($row->allocation, true)['version'] === 6) {
+                $proof = json_decode($proof, true, flags: JSON_THROW_ON_ERROR)['proof'];
+            }
             $history[] = ['entry' => $row->entry, 'kind' => $row->kind, 'amount' => $row->amount, 'method' => $row->method,
-                'proof' => $row->proof === null ? null : Crypt::decryptString($row->proof), 'original' => $row->original,
+                'proof' => $proof, 'original' => $row->original,
+                'reviews' => $this->corrections->history($row->entry),
+                'active' => $row->original === null ? $this->active($row) : 0,
+                'review' => $review ? ['seq' => $review->seq, 'amount' => $review->amount, 'reason' => $review->reason,
+                    'proof' => json_decode(Crypt::decryptString($review->proof), true, flags: JSON_THROW_ON_ERROR)['proof']] : null,
                 'created_at' => $row->created_at, 'revision' => $row->revision,
                 'available' => $this->funds->available($row->entry)];
         }
@@ -474,7 +483,13 @@ final class Ledger
             $delivery = $this->book->outstanding($delivery);
         }
 
-        return $this->summary() + ['cases' => $this->book?->display(false) ?? [],
+        $cases = $this->book?->display(false) ?? [];
+        foreach ($cases as &$case) {
+            $case['payment_review'] = $this->needsReview($case['number']);
+        }
+        unset($case);
+
+        return $this->summary() + ['cases' => $cases,
             'eligible' => $this->book?->eligible() ?? ($delivery ? array_column($delivery['lines'], null, 'line') : []),
             'eligible_replacements' => $this->book ? array_values($this->book->eligibleReplacements()) : [],
             'ordinaryRefund' => $this->book?->refundLimit(0) ?? $this->refund(),
@@ -762,7 +777,7 @@ final class Ledger
             return $result + ['fingerprint' => $fingerprint];
         }
         abort_unless(is_string($input['fingerprint'] ?? null) && hash_equals($fingerprint, $input['fingerprint']), 409, 'Preview the correction again');
-        $seq = $ledger->corrections->append($anchor, $data, $reason ? 'blocked' : 'applied', $reason, $event);
+        $seq = $ledger->corrections->append($anchor, $data, $reason !== null ? 'blocked' : 'applied', $reason, $event);
         if ($event === null) {
             DB::table('outbox')->insert(['operation_id' => $op, 'topic' => 'finance.review']);
 
@@ -792,7 +807,7 @@ final class Ledger
             ->where('action', 'order.change')->whereNull('result')->lockForUpdate()->exists(), 403);
         $channel->ownerEpoch();
         $channel->authorize();
-        abort_if(in_array($input['action'], ['reverse', 'clear_review'], true), 409, 'Preview the correction first');
+        abort_unless(in_array($input['action'], ['receipt', 'refund', 'collection', 'case', 'outcome'], true), 409, 'Preview the correction first');
         $stock = $input['action'] === 'case' ? CaseStock::lock($input) : null;
         $order = DB::table('orders')->where('reference', $input['reference'])->lockForUpdate()->first();
         abort_unless($order && $order->version === $input['version'] && $order->revision === $input['revision'], 409, 'Stale order');
@@ -809,8 +824,7 @@ final class Ledger
             && ($kind === 'case' || $kind === 'outcome' || (is_int($amount) && $amount >= ($kind === 'collection' ? 0 : 1) && $amount <= Funds::MAX)
                 || ($kind === 'collection' && ($input['withdraw'] ?? false) === true && $amount === null))
             && (is_null($proof) || (is_string($proof) && preg_match('/\\A[\\pL\\pN._ \\/-]{1,80}\\z/u', $proof) && trim($proof) !== ''))
-            && ($delivery || ($kind === 'reverse' ? is_int($input['original'] ?? null)
-                : in_array($method, ['bank', 'cash', 'bkash', 'other'], true))), 422, 'Check amount');
+            && ($delivery || in_array($method, ['bank', 'cash', 'bkash', 'other'], true)), 422, 'Check amount');
         $data = ['kind' => $kind, 'amount' => $amount, 'operation_id' => $op,
             'original' => $input['original'] ?? null, 'method' => $method, 'actor' => $channel->actor(),
             'epoch' => $channel->ownerEpoch(), 'proof' => $proof === null ? null : Crypt::encryptString($proof),
@@ -860,6 +874,11 @@ final class Ledger
                             && hash_equals($option['fingerprint'], $submittedFp), 409, 'Review changed terms');
                     }
                 }
+            }
+            if ($kind === 'receipt' && $amount > $ledger->due()) {
+                // Surplus on a new direct transfer is order-level, never
+                // assigned to a previously resolved merchandise return.
+                $details['surplus_source'] = 'direct';
             }
             $review = $input['settlement'] ?? null;
             $collection = $kind === 'collection' || ($kind === 'case' && $details['step'] === 'collection');

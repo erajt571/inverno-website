@@ -1,6 +1,7 @@
 // Synthetic mobile-browser end-to-end verification for P4X1 (Inverno Studio + Private Customer Status).
 // Runs against isolated inverno_testing DB via tests/p4e2b2-bridge.php (never production),
 // keeping commerce.advanced_promotions = false (default-disabled guard).
+import * as corrections from './p4x2Studio.mjs'
 import { chromium } from 'playwright-core'
 import { mkdirSync, existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
@@ -10,7 +11,9 @@ import assert from 'node:assert/strict'
 
 const studioOrigin = 'https://studio.inverno.test'
 const shopOrigin = 'https://shop.inverno.test'
-const shotDir = 'local-only/p4x1/'
+const width = Number(process.env.P4X2_WIDTH || 0)
+const viewport = width === 320 ? { width: 320, height: 640 } : { width: 390, height: 844 }
+const shotDir = width ? 'local-only/p4x2/' : 'local-only/p4x1/'
 mkdirSync(shotDir, { recursive: true })
 
 const appKey = 'base64:' + randomBytes(32).toString('base64')
@@ -45,7 +48,7 @@ async function checkLayout(page, label) {
   }))
   assert.ok(w320.scroll <= w320.inner, `${label} overflow at 320px: ${w320.scroll} > ${w320.inner}`)
 
-  await page.setViewportSize({ width: 390, height: 844 })
+  await page.setViewportSize(viewport)
   await page.waitForTimeout(80)
 }
 
@@ -55,6 +58,7 @@ async function capture(page, name) {
   const fullHeight = await page.evaluate(() => document.documentElement.scrollHeight)
   await page.setViewportSize({ width: vp.width, height: fullHeight })
   await page.waitForTimeout(80)
+  if (width) name = name.replace(/-390$/, '-' + width)
   await page.screenshot({ path: shotDir + name + '.png' })
   await page.setViewportSize(vp)
   await page.waitForTimeout(60)
@@ -103,6 +107,8 @@ async function createAndDeliverOrder(page, customerName, skuA, tracking) {
   await page.getByRole('button', { name: 'Create & confirm · reserve stock' }).click()
   await page.waitForURL(/\/order\/\d+$/)
   const orderId = Number(page.url().split('/').pop())
+  const direct = width && tracking === 'P4X1-ORIG-1'
+  if (direct) await corrections.direct(page)
 
   // Pack, dispatch, outcome (all accepted), verify collection ৳1,280
   await page.locator('#nextAction input[type=checkbox]').check()
@@ -112,8 +118,8 @@ async function createAndDeliverOrder(page, customerName, skuA, tracking) {
   await page.getByRole('button', { name: 'Mark dispatched' }).click()
   await page.getByRole('button', { name: 'Confirm verified outcome' }).click()
   await page.getByText('Delivery outcome saved.').waitFor()
-  await page.getByLabel('Actual gross in taka').fill('1280')
-  await page.getByRole('button', { name: 'Verify collection · ৳1,280' }).click()
+  await page.getByLabel('Actual gross in taka').fill(direct ? '0' : '1280')
+  await page.getByRole('button', { name: direct ? 'Verify collection · ৳0' : 'Verify collection · ৳1,280' }).click()
   await page.getByText('Courier record saved.').waitFor()
 
   return orderId
@@ -182,9 +188,9 @@ const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 
 const errors = []
 
 try {
-  const studioCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true })
+  const studioCtx = await browser.newContext({ viewport, hasTouch: true })
   const page = await studioCtx.newPage()
-  page.setDefaultTimeout(20000)
+  page.setDefaultTimeout(width ? 45000 : 20000)
   page.on('pageerror', (err) => errors.push('studio pageerror: ' + err.message))
   page.on('console', (msg) => {
     if (msg.type() === 'error') errors.push('studio console.error: ' + msg.text())
@@ -233,6 +239,7 @@ try {
   // JOURNEY 1: Subsequent defect return of accepted replacement (resolved parent)
   // =========================================================================
   const order1 = await createAndDeliverOrder(page, 'Nadia Rahman', skuA, 'P4X1-ORIG-1')
+  if (width) await corrections.ordinary(page)
   await completeFirstExchange(page, skuB, 'P4X1-REP1-1', { resolve: true })
 
   // Resolved parent MUST still allow a subsequent return against the accepted replacement!
@@ -282,10 +289,10 @@ try {
 
   // Verify customer-safe guest status page BEFORE recording refund!
   const guestUrl1 = await revealPrivateLink(page)
+  const guestCtx = await browser.newContext({ viewport, hasTouch: true })
   {
-    const guestCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true })
     const guest = await guestCtx.newPage()
-    guest.setDefaultTimeout(20000)
+    guest.setDefaultTimeout(width ? 45000 : 20000)
     guest.on('pageerror', (err) => errors.push('guest1 pageerror: ' + err.message))
     guest.on('console', (msg) => {
       if (msg.type() === 'error') errors.push('guest1 console.error: ' + msg.text())
@@ -304,7 +311,6 @@ try {
       assert.equal(html1.includes(secret), false, 'Private data leaked on customer status (Journey 1): ' + secret)
     }
     await capture(guest, 'p4x1-guest-return-390')
-    await guestCtx.close()
   }
 
   // Complete refund & resolve child case
@@ -315,6 +321,8 @@ try {
   await child1.getByRole('button', { name: 'Resolve case' }).click()
   await page.getByText('Case updated.').waitFor()
   await page.locator('#cases').getByText('All delivered pieces are accounted for.').waitFor()
+  if (width) await corrections.childRefund(page, child1, guestCtx.pages()[0])
+  await guestCtx.close()
   console.log('PASS 1: Journey 1 — Accepted-replacement defect return, open queue, customer status & full conservation (৳1,280 -> ৳760 -> ৳160)')
 
   // =========================================================================
@@ -409,7 +417,7 @@ try {
 
   console.log('PASS 2: Journey 2 — Subsequent exchange (৳1,800 + ৳80), parent dependency lock, chained replacement & customer status')
   assert.deepEqual(errors, [], 'Unexpected browser errors: ' + errors.join('; '))
-  console.log('ALL P4X1 SYNTHETIC MOBILE BROWSER JOURNEYS PASSED (390x844 & 320x640, 0 errors)!')
+  console.log('ALL SYNTHETIC MOBILE BROWSER JOURNEYS PASSED', viewport, '0 errors')
 } finally {
   await browser.close()
 }

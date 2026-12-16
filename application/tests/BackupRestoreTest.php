@@ -232,7 +232,7 @@ final class BackupRestoreTest extends OrderTestCase
         file_put_contents(storage_path('logs/p5a-drill.json'), json_encode(['backup_seconds' => round($backupSeconds, 2),
             'restore_seconds' => $restoreSeconds, 'tables' => count($manifest['tables']), 'rows' => array_sum(array_column($manifest['tables'], 'rows')),
             'media_objects' => count($manifest['media']), 'bytes' => DB::table('ops_backups')->where('id', $manifest['id'])->value('bytes'),
-            'scheduled_interval_hours' => 6, 'worst_case_rpo_hours' => 6], JSON_PRETTY_PRINT));
+            'scheduled_interval_hours' => 6], JSON_PRETTY_PRINT));
 
         // The application against the restored copy.
         config(['database.connections.mariadb.database' => 'inverno_restore']);

@@ -35,7 +35,7 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withSchedule(function (Schedule $schedule): void {
         $schedule->command('ops:prune --apply')->everyFifteenMinutes()->withoutOverlapping(30);
         if (config('operations.backup.enabled') === true) {
-            // Six-hourly copies keep the worst-case loss window well inside the 24-hour target.
+            // Six-hourly copies aim well inside the 24-hour maximum; Status alerts when one is missed.
             $schedule->command('ops:backup')->cron('17 */6 * * *')->withoutOverlapping(360);
         }
         if (config('app.film_worker')) {

@@ -48,7 +48,7 @@ Limitations: key custody, the secret store and the identity proof used by the cu
 | Fencing and controlled resume | Sessions, cache, locks and heartbeats cleared; owner epoch raised; grant cancelled; guest floor raised; paused until `ops:resume` | Writes 503, stale guest epoch 503, Status critical, `ops:resume` confirmation |
 | Post-snapshot reconciliation without duplicates | Operation idempotency plus guest fencing | Replay of a restored order: 403 and no new order; lost order entered once, replay idempotent |
 | Missed cron, lease failure, overlap, disk/quota, clock | Heartbeat thresholds 8 h / 24 h; six-hour lease; free-space floor; backward-clock refusal | `test_overlap_lease_loss_clock_disk_missed_schedule_and_retention_fail_safe` |
-| Synthetic RPO/RTO | Six-hourly schedule (worst-case RPO 6 h); timed restore | `storage/logs/p5a-drill.json`, printed at the end of `dev/test.sh` |
+| Synthetic RPO/RTO | Six-hourly schedule (6 h aim, not a guaranteed RPO; alerts at 8 h and 24 h); timed restore | `storage/logs/p5a-drill.json`, printed at the end of `dev/test.sh` |
 | Staging, least privilege, no automatic deployment | Runbook sections 12–13 | — |
 
 Limitations: synthetic data and a single local MariaDB only. Real host disks, cron, NTP, shared-hosting limits, off-host copy, custodian key storage, legal retention and an actual timed restore on the chosen host need P5B qualification.

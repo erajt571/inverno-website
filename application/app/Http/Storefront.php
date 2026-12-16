@@ -3,7 +3,11 @@
 namespace App\Http;
 
 use App\Catalogue\EditionLibrary;
+use App\Catalogue\Film;
 use App\Catalogue\Shop;
+use App\Catalogue\Site;
+use App\Orders\DeliveryRates;
+use App\Pricing\Offers;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -31,14 +35,14 @@ final class Storefront
 
     public function asset(string $file): BinaryFileResponse
     {
-        abort_unless(preg_match('/\A[a-f0-9]{64}\.(woff|mp4|png|webp|txt)\z/', $file, $m) && in_array($file, $this->assets(), true), 404);
+        abort_unless(preg_match('/\A[a-f0-9]{64}\.(woff|png|webp|txt)\z/', $file, $m) && in_array($file, $this->assets(), true), 404);
         if ($file === EditionLibrary::SILHOUETTE.'.webp') {
             abort_unless(DB::table('media as m')->join('edition_media as em', 'em.media_id', '=', 'm.id')->join('products as p', 'p.published', '=', 'em.edition_id')->where('m.source_hash', EditionLibrary::SILHOUETTE)->where('m.rights', 'approved')->exists(), 404);
         }
         $path = storage_path('app/edition/'.$file);
         abort_unless(is_file($path) && hash_file('sha256', $path) === substr($file, 0, 64), 404);
         $type = match ($m[1]) {
-            'woff' => 'font/woff','mp4' => 'video/mp4','txt' => 'text/plain',default => 'image/'.$m[1]
+            'woff' => 'font/woff','txt' => 'text/plain',default => 'image/'.$m[1]
         };
 
         return response()->file($path, ['Content-Type' => $type]);
@@ -47,13 +51,69 @@ final class Storefront
     /** @param array<string,mixed> $data */
     private function page(string $title, string $path, array $data = []): View
     {
-        return view('store', $data + ['title' => $title.' · Inverno Apparels', 'canonical' => config('app.url').$path,
-            'assets' => $this->assets(), 'preview' => false, 'home' => false, 'items' => [], 'slots' => [], 'filters' => [], 'options' => []]);
+        $version = $this->version();
+
+        return view('store', $data + ['prefix' => $version ? '/content-preview/'.$version : '', 'site' => $data['site'] ?? Site::read($version), 'preview' => $version !== null, 'title' => $title.' · Inverno Apparels', 'canonical' => config('app.url').$path,
+            'assets' => $this->assets(), 'home' => false, 'items' => [], 'slots' => [], 'filters' => [], 'options' => []]);
     }
 
-    public function listing(Request $request, ?string $collection = null): View
+    private function version(): ?int
     {
+        return request()->routeIs('studio.site.*') ? (int) request()->route('version') : null;
+    }
+
+    /** @param array<string,mixed> $site
+     * @param list<array<string,mixed>> $all
+     * @return array<string,mixed> */
+    private function chapters(array $site, array $all): array
+    {
+        $byId = array_column($all, null, 'id');
+        $select = fn ($group) => array_values(array_filter(array_map(fn ($id) => $byId[$id] ?? null, $group['products'])));
+        $result = ['looks' => []];
+        foreach ($site['looks'] as $look) {
+            if ($items = $select($look)) {
+                $result['looks'][] = ['name' => $look['name'], 'items' => $items];
+            }
+        }
+        $media = DB::table('media')->whereIn('id', Site::photos($site))->where('rights', 'approved')->get()->keyBy('id');
+        foreach (Site::SLOTS as $key) {
+            $s = $site[$key];
+            if (! $s['enabled'] || ! $media->has($s['photo']) || ! $select($s)) {
+                continue;
+            }
+            $s['items'] = $select($s);
+            $s['still'] = Shop::image($media->get($s['photo'])) + ['alt' => $s['alt'], 'focus' => $s['focus']];
+            if ($key === 'opening') {
+                if (! $media->has($s['poster'])) {
+                    continue;
+                }
+                $s['fallback'] = Shop::image($media->get($s['poster'])) + ['alt' => $s['description'], 'focus' => $s['focus']];
+                $s['clips'] = $s['film'] ? Film::playable($s['film'], $this->version() !== null) : [];
+            }
+            $result[$key] = $s;
+        }
+
+        return $result;
+    }
+
+    public function listing(Request $request): View
+    {
+        $collection = $request->route('collection');
+        $version = $this->version();
+        $site = Site::read($version);
         $all = $this->shop->pieces();
+        if ($version) {
+            foreach ($all as &$entry) {
+                $entry['url'] = '/content-preview/'.$version.$entry['url'];
+            }
+            unset($entry);
+        }
+        $edit = null;
+        if ($request->routeIs('shop.edit', 'studio.site.edit')) {
+            $edit = array_column($site['collections'], null, 'key')[$request->route('key')] ?? abort(404);
+            $byId = array_column($all, null, 'id');
+            $all = array_values(array_filter(array_map(fn ($id) => $byId[$id] ?? null, $edit['products'])));
+        }
         $filters = array_filter($request->only(['q', 'kind', 'category', 'colour', 'size', 'available', 'sort']), fn ($v) => $v !== null && $v !== '');
         foreach ($filters as $v) {
             abort_unless(is_string($v) && mb_strlen($v) <= 100, 400);
@@ -83,9 +143,10 @@ final class Storefront
             abort_unless(isset($collections[$collection]), 404);
             $filters['collectionSlug'] = $collection;
         }
-        $home = $request->routeIs('shop.home');
+        $home = $request->routeIs('shop.home', 'studio.site.home');
+        $chapters = $home ? $this->chapters($site, $all) : [];
         $items = array_filter($all, fn ($p) => $this->shop->matches($p, $filters));
-        if ($request->routeIs('shop.sale')) {
+        if ($request->routeIs('shop.sale', 'studio.site.sale')) {
             $items = [];
         }
         if (in_array($filters['sort'] ?? '', ['low', 'high'], true)) {
@@ -96,18 +157,33 @@ final class Storefront
             $position = fn ($p) => min([999, ...array_map(fn ($photo) => $rank[$photo['ref']] ?? 999, $p['gallery'])]);
             uasort($items, fn ($a, $b) => $position($a) <=> $position($b));
         }
-        $title = $collections[$collection] ?? match ($request->route()->getName()) {
+        $title = $edit['name'] ?? $collections[$collection] ?? match (str_replace('studio.site.', 'shop.', $request->route()->getName())) {
             'shop.home' => 'Line of sight','shop.sale' => 'Sale','shop.collections' => 'Collections',default => 'Shop all'
         };
+        $offerIndex = $items !== [] ? Offers::publicOffersIndex($items) : [];
+        foreach ($items as &$listedItem) {
+            $listedItem['offers'] = $offerIndex[(int) ($listedItem['id'] ?? 0)] ?? [];
+        }
+        unset($listedItem);
 
-        return $this->page($title, $request->getPathInfo(), compact('home', 'items', 'options', 'filters', 'slots', 'collections') + ['heading' => $title]);
+        return $this->page($title, $request->getPathInfo(), compact('home', 'site', 'chapters', 'edit', 'items', 'options', 'filters', 'slots', 'collections') + ['heading' => $title]);
     }
 
-    public function product(Request $request, string $slug): View
+    public function product(Request $request): View
     {
+        $slug = $request->route('slug');
         $item = $this->shop->pieces($slug)[0] ?? abort(404);
 
-        return $this->detail($request, $item, false);
+        return $this->detail($request, $item, $this->version() !== null);
+    }
+
+    public function previewCard(int $id): View
+    {
+        $piece = $this->shop->pieces(preview: $id)[0] ?? abort(404);
+        abort_unless($piece['gallery'], 422);
+        $piece['url'] = '/preview/'.$id;
+
+        return $this->page($piece['name'], '/preview/'.$id.'/card', ['preview' => true, 'heading' => 'Shop all', 'items' => [$piece], 'edit' => null, 'cardOnly' => true]);
     }
 
     public function preview(Request $request, int $id): View
@@ -151,19 +227,25 @@ final class Storefront
             $chart[$part]['rows'][$label][$size] = $row['value'] ?? '—';
         }
 
+        $item['offers'] = $preview && ! $this->version() ? [] : (Offers::publicOffersIndex([$item])[(int) ($item['id'] ?? 0)] ?? []);
+
         return $this->page($item['name'], $item['url'], compact('item', 'preview', 'colour', 'colours', 'first', 'chart'));
     }
 
-    public function service(string $topic): View
+    public function service(Request $request): View
     {
+        $topic = $request->route('topic');
         $label = ['about' => 'About Inverno', 'contact' => 'Contact us', 'delivery' => 'Delivery & payment', 'exchange' => 'Returns & exchanges', 'privacy' => 'Privacy', 'terms' => 'Terms', 'track' => 'Track an order', 'help' => 'Help & FAQs'][$topic] ?? abort(404);
 
-        return $this->page($label, '/care/'.$topic, compact('label', 'topic'));
+        return $this->page($label, '/care/'.$topic, compact('label', 'topic') + ['rates' => $topic === 'delivery' ? DeliveryRates::current() : null]);
     }
 
     public function sitemap(): Response
     {
         $urls = ['/', '/shop', '/collections', '/care/about', '/care/contact'];
+        foreach (Site::read()['collections'] as $edit) {
+            $urls[] = '/edits/'.$edit['key'];
+        }
         foreach ($this->shop->pieces() as $p) {
             $urls[] = $p['url'];
             if ($p['collectionSlug']) {

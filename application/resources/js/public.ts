@@ -2,9 +2,11 @@ import './edition.css'
 import './shop.css'
 import './company.css'
 import './shopping.css'
+import './editorial.css'
 import { shopping, panel, updateTools } from './shopping'
 
 type Frame = {
+  focus?: string
   alt: string
   colour?: string
   asset: string
@@ -48,6 +50,9 @@ function swap(node: Element, frame: Frame) {
   hydrate(node)
   const image = node.querySelector('img')!
   node.querySelector('source')!.srcset = frame.set
+  for (const point of ['top','left','right','bottom','center']) {
+    image.classList.toggle('crop-'+point,frame.focus===point)
+  }
   image.src = frame.src
   image.alt = frame.alt || ''
   image.dataset.pic = String(frame.ref)
@@ -438,6 +443,7 @@ function product(root: HTMLElement) {
 let trigger: HTMLElement | null = null,
   scroll = 0,
   sequence = 0
+let closeMenu: (restoreFocus?: boolean) => void = () => {}
 const detail = document.querySelector<HTMLElement>('[data-piece-page]')
 if (detail) product(detail)
 const tools = document.querySelector<HTMLElement>('.tools')
@@ -458,6 +464,7 @@ if (tools) {
   })
 }
 function showPanel(name: string, push = true) {
+  closeMenu(false)
   const ticket = ++sequence
   if (!drawer.open) {
     trigger = document.activeElement as HTMLElement
@@ -482,9 +489,10 @@ function showPanel(name: string, push = true) {
   void panel(content, name, () => ticket === sequence)
 }
 async function openPiece(url: string, push: boolean) {
+  closeMenu(false)
   const ticket = ++sequence
   try {
-    const response = await fetch(url, { credentials: 'omit' })
+    const response = await fetch(url, { credentials: document.body.hasAttribute('data-preview') ? 'same-origin' : 'omit' })
     if (ticket !== sequence) return
     if (!response.ok) throw new Error()
     const content = await response.text()
@@ -549,9 +557,76 @@ window.addEventListener('popstate', () => {
     trigger?.focus({ preventScroll: true })
   })
 })
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && location.hash === '#explore') {
-    location.hash = 'top'
-    byId('menu').focus()
+const menu = document.getElementById('menu')
+const explore = document.getElementById('explore')
+const hideMenu = document.getElementById('hideMenu')
+if (menu && explore && hideMenu) {
+  explore.dataset.enhanced = '1'
+  let priorHash = location.hash === '#explore' ? '' : location.hash
+  const isMenuOpen = () => explore.classList.contains('open')
+  const syncMenu = (open: boolean) => {
+    explore.classList.toggle('open', open)
+    menu.setAttribute('aria-expanded', String(open))
   }
-})
+  const clearExploreHash = () => {
+    if (location.hash === '#explore') {
+      history.replaceState(
+        history.state,
+        '',
+        location.pathname + location.search + priorHash,
+      )
+    }
+  }
+  const openMenu = (moveFocus: boolean) => {
+    if (location.hash !== '#explore') priorHash = location.hash
+    syncMenu(true)
+    if (moveFocus) hideMenu.focus({ preventScroll: true })
+  }
+  closeMenu = (restoreFocus = false) => {
+    if (!isMenuOpen() && location.hash !== '#explore') return
+    syncMenu(false)
+    clearExploreHash()
+    if (restoreFocus) menu.focus({ preventScroll: true })
+  }
+  syncMenu(location.hash === '#explore')
+  menu.addEventListener('click', (e) => {
+    if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button !== 0)
+      return
+    e.preventDefault()
+    if (isMenuOpen()) closeMenu(true)
+    else openMenu(true)
+  })
+  hideMenu.addEventListener('click', (e) => {
+    e.preventDefault()
+    closeMenu(true)
+  })
+  explore.addEventListener('click', (e) => {
+    const link = (e.target as Element).closest('a')
+    if (link && link !== hideMenu) closeMenu(false)
+  })
+  document.addEventListener('click', (e) => {
+    if (
+      isMenuOpen() &&
+      !explore.contains(e.target as Node) &&
+      !menu.contains(e.target as Node)
+    )
+      closeMenu(false)
+  })
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && isMenuOpen() && !drawer.open) {
+      e.preventDefault()
+      closeMenu(true)
+    }
+  })
+  window.addEventListener('hashchange', () => {
+    if (location.hash === '#explore') {
+      openMenu(true)
+    } else {
+      priorHash = location.hash
+      if (isMenuOpen()) syncMenu(false)
+    }
+  })
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted && location.hash !== '#explore') syncMenu(false)
+  })
+}

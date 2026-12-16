@@ -28,8 +28,8 @@ final class Inventory
             ->whereIn('s.sku_id', $ids)->where('s.independent', true)->orderBy('s.sku_id');
         $query->select(['s.sku_id', 's.revision', 'e.physical']);
         if (! $lock) {
-            $query->selectSub(DB::table('reservations')->whereColumn('sku_id', 's.sku_id')
-                ->selectRaw('COALESCE(SUM(quantity), 0)'), 'reserved');
+            $query->selectRaw('(SELECT COALESCE(SUM(quantity),0) FROM reservations WHERE sku_id=s.sku_id)
+                + (SELECT COALESCE(SUM(quantity),0) FROM replacement_holds WHERE sku_id=s.sku_id) AS reserved');
         }
         $rows = ($lock ? $query->lockForUpdate() : $query)->get();
         $reserved = [];
@@ -38,6 +38,10 @@ final class Inventory
                 ->orderBy('sku_id')->orderBy('order_id')->lockForUpdate()->get();
             foreach ($reservations as $reservation) {
                 $reserved[$reservation->sku_id] = ($reserved[$reservation->sku_id] ?? 0) + $reservation->quantity;
+            }
+            foreach (DB::table('replacement_holds')->whereIn('sku_id', $ids)->orderBy('sku_id')->orderBy('order_id')
+                ->orderBy('case_no')->lockForUpdate()->get() as $hold) {
+                $reserved[$hold->sku_id] = ($reserved[$hold->sku_id] ?? 0) + $hold->quantity;
             }
         }
         $result = [];

@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Catalogue\Film;
 use App\Catalogue\MediaStore;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
@@ -21,7 +22,7 @@ final class AuditMedia extends Command
 
                 return self::FAILURE;
             }
-            $known = DB::table('media_files')->distinct()->pluck('digest')->flip();
+            $known = DB::table('media_files')->distinct()->pluck('digest')->merge(Film::retained())->flip();
             $count = 0;
             $root = MediaStore::root();
             foreach (glob($root.'/[a-f0-9][a-f0-9]/*') ?: [] as $file) {

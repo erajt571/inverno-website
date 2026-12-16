@@ -13,9 +13,9 @@ final class Shop
     {
         $query = DB::table('products as p');
         if ($preview !== null) {
-            $query->where('p.id', $preview)->select('p.slug', 'p.draft as content');
+            $query->where('p.id', $preview)->select('p.id', 'p.slug', 'p.draft as content');
         } else {
-            $query->join('editions as e', 'e.id', '=', 'p.published')->select('p.slug', 'e.content')->orderByDesc('p.id');
+            $query->join('editions as e', 'e.id', '=', 'p.published')->select('p.id', 'p.slug', 'e.content')->orderByDesc('p.id');
             if ($slug !== null) {
                 $query->where('p.slug', $slug);
             }
@@ -27,7 +27,7 @@ final class Shop
             $data = json_decode($row->content, true, flags: JSON_THROW_ON_ERROR);
             $assets = array_merge($assets, array_column($data['gallery'], 'asset'));
             $skus = array_merge($skus, array_column($data['variants'], 'id'));
-            $items[] = $data + ['slug' => $row->slug, 'url' => '/products/'.$row->slug];
+            $items[] = $data + ['id' => (int) $row->id, 'slug' => $row->slug, 'url' => '/products/'.$row->slug];
         }
         $media = DB::table('media')->whereIn('id', $assets)->get(['id', 'formats', 'provenance'])->keyBy('id');
         $stocks = Inventory::balances($skus);
@@ -43,13 +43,7 @@ final class Shop
             }
             foreach ($item['gallery'] as &$photo) {
                 $asset = $media->get($photo['asset']);
-                $widths = array_map('intval', array_filter(json_decode($asset->formats, true, flags: JSON_THROW_ON_ERROR), fn ($f) => str_ends_with($f, '.webp')));
-                sort($widths);
-                $base = '/photos/'.$photo['asset'].'/';
-                $photo['base'] = $base;
-                $photo['src'] = $base.max($widths).'.jpg';
-                $photo['set'] = implode(', ', array_map(fn ($w) => $base.$w.'.webp '.$w.'w', $widths));
-                $photo['ref'] = preg_match('/^edition-ii:(\d+)\b/', $asset->provenance, $match) ? (int) $match[1] : null;
+                $photo += self::image($asset);
             }
             $price = $item['price'];
             $item['amount'] = $price === null ? null : sprintf('%d.%02d', intdiv($price, 100), $price % 100);
@@ -57,6 +51,18 @@ final class Shop
         }
 
         return $items;
+    }
+
+    /** @return array<string,mixed> */
+    public static function image(object $asset): array
+    {
+        $widths = array_map('intval', array_filter(json_decode($asset->formats, true, flags: JSON_THROW_ON_ERROR), fn ($f) => str_ends_with($f, '.webp')));
+        sort($widths);
+        $base = '/photos/'.$asset->id.'/';
+
+        return ['base' => $base, 'src' => $base.max($widths).'.jpg',
+            'set' => implode(', ', array_map(fn ($w) => $base.$w.'.webp '.$w.'w', $widths)),
+            'ref' => preg_match('/^edition-ii:(\d+)\b/', $asset->provenance, $match) ? (int) $match[1] : null];
     }
 
     /** @param array<string,mixed> $piece

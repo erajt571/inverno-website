@@ -8,6 +8,7 @@ use SensitiveParameter;
 
 final readonly class Receipt
 {
+    /** @param list<array<string,mixed>> $price */
     public function __construct(
         public string $reference,
         public int $totalMin,
@@ -15,7 +16,7 @@ final readonly class Receipt
         public bool $deliveryAgreed,
         #[SensitiveParameter] private string $token,
         public string $status = 'pending',
-        public ?string $bagRevision = null,
+        public ?string $bagRevision = null, public array $price = [],
     ) {}
 
     public function privateToken(): string

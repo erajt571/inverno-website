@@ -30,7 +30,7 @@ final class GuestRequest
         // No forwarded headers are trusted. Apply the IP limit before allocating
         // any per-visit counters or doing work on orders.
         self::limit('ip', (string) $request->ip(), 120);
-        if ($request->routeIs('guest.bag')) {
+        if ($request->routeIs('guest.bag') && ! $request->headers->has('X-Bag-Quote')) {
             return $next($request);
         }
         $visit = $request->cookie(self::VISIT);

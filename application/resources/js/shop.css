@@ -40,7 +40,8 @@ summary {
   max-height: 80svh;
   overflow: auto;
 }
-.explore:target {
+.explore:not([data-enhanced]):target,
+.explore.open {
   display: grid;
 }
 .explore a {
@@ -102,6 +103,20 @@ summary {
 .frameStrip button {
   min-width: 44px;
 }
+.browse {
+  position: relative;
+}
+.defaultSubmit {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  pointer-events: none;
+}
 .facets {
   align-items: center;
   gap: 16px;
@@ -158,4 +173,44 @@ summary {
   .navleft .direct {
     display: none;
   }
+}
+.cards .card .offerNote {
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  color: var(--wine);
+  margin-top: 2px;
+}
+.productSpread .offerDisclosure {
+  margin: 4px 0 14px;
+  border-block: 1px solid #d4cabf;
+}
+.productSpread .offerDisclosure summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  letter-spacing: 0.02em;
+  color: var(--wine);
+  cursor: pointer;
+}
+.productSpread .offerDisclosure p.note {
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.offerRow {
+  font-size: 13px;
+  color: #5e5049;
+}
+.offerRow span:last-child {
+  white-space: nowrap;
+  flex-shrink: 0;
+  color: var(--wine);
+}
+.offerHint {
+  color: #5e5049;
+  font-size: 13px;
+  border-left: 2px solid #b5a99e;
+  padding-left: 10px;
 }

@@ -6,6 +6,7 @@ use App\Http\CommerceController;
 use App\Http\EnrolController;
 use App\Http\OwnerOnly;
 use App\Http\PhotoController;
+use App\Http\SiteController;
 use App\Http\Storefront;
 use App\Http\StudioRequest;
 use Illuminate\Support\Facades\Route;
@@ -23,12 +24,29 @@ Route::middleware([StudioRequest::class, Middleware::class])->group(function ():
     });
     Route::middleware(OwnerOnly::class)->group(function (): void {
         Route::get('/{screen?}/{id?}', fn () => Inertia::render('Commerce'))
-            ->whereIn('screen', ['home', 'orders', 'order', 'edit', 'stock', 'item'])->whereNumber('id');
+            ->whereIn('screen', ['home', 'orders', 'order', 'edit', 'stock', 'item', 'payments', 'deliveries', 'cases', 'settlements', 'offers', 'insights', 'settings'])->whereNumber('id');
         Route::post('/desk/{task}', [CommerceController::class, 'handle'])
-            ->whereIn('task', ['read', 'preview', 'batch', 'check', 'change', 'count', 'quote', 'pending', 'direct'])->middleware('throttle:120,1,desk');
+            ->whereIn('task', ['read', 'preview', 'batch', 'check', 'change', 'count', 'quote', 'pending', 'direct', 'settle', 'offer', 'sample', 'compatibility', 'export', 'alert', 'settings', 'rates'])->middleware('throttle:120,1,desk');
         Route::get('/session', fn () => Inertia::render('Session', ['authenticated' => true]));
+        Route::get('/preview/{id}/card', [Storefront::class, 'previewCard'])->whereNumber('id');
         Route::get('/preview/{id}', [Storefront::class, 'preview'])->whereNumber('id');
         Route::get('/edition/{file}', [Storefront::class, 'asset']);
+        Route::get('/content', [SiteController::class, 'index']);
+        Route::get('/films', [SiteController::class, 'progress']);
+        Route::prefix('content-preview/{version}')->where(['version' => '[1-9][0-9]{0,14}'])->name('studio.site.')->group(function (): void {
+            Route::get('/', [Storefront::class, 'listing'])->name('home');
+            Route::get('/shop', [Storefront::class, 'listing'])->name('listing');
+            Route::get('/sale', [Storefront::class, 'listing'])->name('sale');
+            Route::get('/collections/{collection?}', [Storefront::class, 'listing'])->name('collections');
+            Route::get('/edits/{key}', [Storefront::class, 'listing'])->name('edit');
+            Route::get('/products/{slug}', [Storefront::class, 'product'])->name('product');
+            Route::get('/care/{topic}', [Storefront::class, 'service'])->name('care');
+        });
+        Route::post('/content', [SiteController::class, 'change'])->middleware('throttle:40,1,content');
+        Route::post('/films', [SiteController::class, 'upload'])->name('studio.film.upload')->middleware('throttle:4,1,film');
+        Route::post('/films/rights', [SiteController::class, 'rights'])->middleware('throttle:20,1,rights');
+        Route::post('/films/retry', [SiteController::class, 'retry'])->middleware('throttle:4,1,film');
+        Route::get('/clips/{digest}.mp4', [SiteController::class, 'clip'])->name('studio.clip');
         Route::get('/website/{id?}', [CatalogueController::class, 'index'])->whereNumber('id');
         Route::post('/website', [CatalogueController::class, 'change']);
         Route::post('/worksheet', [CatalogueController::class, 'worksheet']);
@@ -37,6 +55,7 @@ Route::middleware([StudioRequest::class, Middleware::class])->group(function ():
         Route::get('/photos/{asset}/{file}', PhotoController::class)->name('studio.photo');
         Route::post('/logout', [AccessController::class, 'logout']);
     });
+    Route::post('/desk/business', [CommerceController::class, 'business'])->middleware([OwnerOnly::class.':fresh', 'throttle:6,1,business']);
     Route::post('/desk/link', [CommerceController::class, 'link'])->middleware([OwnerOnly::class.':fresh', 'throttle:6,1,link']);
     Route::middleware([OwnerOnly::class.':fresh', 'throttle:6,1'])->group(function (): void {
 

@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace App\Orders;
 
+use App\Finance\Ledger;
 use App\Identity\GuestSecret;
 use App\Integrity\Operation;
+use App\Pricing\Agreement;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -38,7 +40,7 @@ final readonly class GuestAccess
         $credential = $query->lockForUpdate()->first();
         abort_unless($credential !== null, 403);
 
-        return (object) ((array) $credential + ['reference' => $reference, 'revision' => $order->revision, 'status' => $order->status]);
+        return (object) ((array) $credential + ['reference' => $reference, 'revision' => $order->revision, 'status' => $order->status, 'header' => $order]);
     }
 
     private function token(object $row): string
@@ -62,7 +64,7 @@ final readonly class GuestAccess
             abort_unless(hash_equals($id, $revision->operation_id), 403);
 
             return new Receipt($reference, $revision->total_min, $revision->total_max, (bool) $revision->delivery_agreed,
-                $this->token($row), $confirm ? 'confirmed' : 'pending', $revision->bag_revision);
+                $this->token($row), $confirm ? 'confirmed' : 'pending', $revision->bag_revision, Agreement::display($revision));
         }, 3);
     }
 
@@ -97,10 +99,13 @@ final readonly class GuestAccess
             $tracking = $row->status === 'dispatched' ? DB::table('order_events')->where('order_id', $row->order_id)
                 ->whereNotNull('tracking')->orderByDesc('version')->value('tracking') : null;
 
+            $ledger = $row->header->payment_state === 'none' ? Ledger::read($row->header) : null;
+
             return ['reference' => $row->reference, 'state' => $row->status,
                 'phone' => substr($contact['phone'], -3), 'tracking' => $tracking ? Crypt::decryptString($tracking) : null,
                 'lines' => Snapshot::lines($revision->id), 'min' => $revision->total_min, 'max' => $revision->total_max,
-                'estimated' => ! $revision->delivery_agreed];
+                'estimated' => ! $revision->delivery_agreed, 'price' => Agreement::display($revision),
+                'balance' => $ledger?->summary(), 'delivery' => $ledger?->customerDelivery()];
         }, 3);
     }
 

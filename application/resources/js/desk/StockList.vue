@@ -6,10 +6,12 @@ const params = new URLSearchParams(location.search)
 const q = defineModel<string>('query', { required: true })
 const show = ref(params.get('show') || 'all'),
   product = ref(Number(params.get('product')))
-watch([show, product], () => {
+watch([show, product], (_, [before]) => {
   const url = new URL(location.href)
   url.searchParams.set('show', show.value)
   if (!product.value) url.searchParams.delete('product')
+  // Low stock rows come pre-filtered from the server; reload for any other view.
+  if (before === 'low' || show.value === 'low') return location.assign(url)
   history.replaceState(null, '', url)
 })
 const groups = computed(() => {
@@ -20,6 +22,7 @@ const groups = computed(() => {
       (show.value === 'issues' && !s.issue) ||
       (show.value === 'unknown' && (s.balance || s.blocked || !s.active)) ||
       (show.value === 'all' && !s.active && !s.held)
+      // 'low' rows arrive already filtered by the server predicate.
     )
       continue
     if (
@@ -51,6 +54,7 @@ const groups = computed(() => {
         <option value="all">Current stock</option>
         <option value="issues">Needs attention</option>
         <option value="unknown">First count</option>
+        <option value="low">Low stock</option>
         <option value="history">Include retired</option>
       </select></label
     >

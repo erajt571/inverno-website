@@ -83,6 +83,24 @@ final class StorefrontCommerceTest extends OrderTestCase
         $this->shop('/order', '{"code":"invalid"}')->assertStatus(429);
     }
 
+    public function test_private_coupon_quote_and_committed_replay(): void
+    {
+        OfferFixture::publish($this->manual, $this->sku, ['type' => 'percent', 'value' => 1500, 'coupon' => 'SAMPLE15']);
+        $this->shop('/checkout')->assertOk();
+        $payload = ['items' => $this->items, 'district' => 'Sample', 'area' => 'Example'];
+        $quote = fn ($coupon) => $this->shop('/checkout/quote', json_encode($payload + compact('coupon'), JSON_THROW_ON_ERROR))->assertOk()
+            ->assertDontSee('SAMPLE15')->assertDontSee('sample15')->assertDontSee('capacity')->assertDontSee('available');
+        $quote('')->assertJsonPath('terms.total_min', 127000);
+        $quote('wrong')->assertJsonPath('terms.total_min', 127000);
+        $q = $quote(' sample15 ')->assertJsonPath('terms.total_min', 109100);
+        $body = $this->body($this->orders->quote($this->web, $this->items), ['fingerprint' => $q->json('fingerprint'), 'coupon' => 'SAMPLE15']);
+        $this->shop('/checkout', str_replace('SAMPLE15', 'OTHER', $body))->assertConflict()->assertJsonPath('quote.terms.total_min', 127000);
+        $this->shop('/checkout', $body)->assertNoContent();
+        $this->shop('/checkout', $body)->assertNoContent();
+        $this->shop('/receipt')->assertOk()->assertDontSee('SAMPLE15');
+        self::assertStringNotContainsString('SAMPLE15', DB::table('order_revisions')->orderByDesc('id')->value('pricing'));
+    }
+
     public function test_http_stale_quote_loss_recovery_switch_and_private_status(): void
     {
         $this->shop('/checkout')->assertOk()->assertSee('Delivery');
@@ -239,6 +257,74 @@ final class StorefrontCommerceTest extends OrderTestCase
         $this->jar = [];
         $this->shop('/order');
         $this->shop('/order', '{"code":"invalid"}')->assertForbidden();
+    }
+
+    public function test_private_delivery_shows_only_revised_customer_amounts_and_verification_state(): void
+    {
+        $this->shop('/checkout');
+        $this->items[0]['quantity'] = 2;
+        $q = $this->shop('/checkout/quote', json_encode(['items' => $this->items, 'district' => 'Sample', 'area' => 'Example'], JSON_THROW_ON_ERROR));
+        $body = $this->body($this->orders->quote($this->web, $this->items, Zone::Inside), ['fingerprint' => $q->json('fingerprint')]);
+        $this->shop('/checkout', $body)->assertNoContent();
+        $page = $this->shop('/receipt')->assertOk()->getContent();
+        self::assertSame(1, preg_match('~/order#([a-f0-9]{32}\\.[A-Za-z0-9_-]{43})~', (string) $page, $match));
+        $this->shop('/order', json_encode(['code' => $match[1]], JSON_THROW_ON_ERROR))->assertNoContent();
+        $ref = substr($match[1], 0, 32);
+        $id = DB::table('orders')->where('reference', $ref)->sole()->id;
+        $line = DB::table('order_lines')->where('revision_id', DB::table('order_revisions')->where('order_id', $id)->sole()->id)->sole();
+        $flow = new Lifecycle;
+        $header = ['reference' => $ref, 'revision' => 1];
+        $flow->perform($this->manual, random_bytes(32), $header + ['action' => 'confirm', 'version' => 1]);
+        $flow->perform($this->manual, random_bytes(32), $header + ['action' => 'pack', 'version' => 2, 'checked' => true]);
+        $flow->perform($this->manual, random_bytes(32), $header + ['action' => 'dispatch', 'version' => 3,
+            'handed_over' => true, 'tracking' => 'TEST']);
+        $header += ['version' => 4, 'verified' => true];
+        $flow->perform($this->manual, random_bytes(32), $header + ['action' => 'outcome', 'finance' => 0, 'fee' => 8000,
+            'agreed' => true, 'day' => now('Asia/Dhaka')->toDateString(),
+            'lines' => [['line' => $line->id, 'accepted' => 1, 'returning' => 1, 'missing' => 0]]]);
+        $this->shop('/order/status')->assertOk()->assertSee('Partially delivered')->assertSee('1 returning')
+            ->assertSee('1,270')->assertSee('being verified')->assertDontSee('Remaining on delivery')->assertDontSee('2,460');
+        $flow->perform($this->manual, random_bytes(32), $header + ['action' => 'collection', 'finance' => 1, 'amount' => 127001]);
+        $this->shop('/order/status')->assertSee('Refund due to you')->assertSee('৳0.01')->assertDontSee('being verified')
+            ->assertDontSee('Fixture Guest')->assertDontSee('1700000000')->assertDontSee('Test Lane')
+            ->assertDontSee('operation_id')->assertDontSee('parcel_reports')->assertDontSee($match[1]);
+        $date = now('Asia/Dhaka')->format('Y-m-d\TH:i');
+        $request = $header + ['action' => 'case', 'step' => 'request', 'finance' => 2, 'payload' => ['reason' => 'defect', 'source' => 'accepted',
+            'received_at' => $date, 'requested_at' => $date, 'items' => [['line' => $line->id, 'quantity' => 1]]]];
+        $case = $flow->perform($this->manual, random_bytes(32), $request)['entry'];
+        $flow->perform($this->manual, random_bytes(32), ['case_no' => $case, 'finance' => 3, 'step' => 'approve', 'payload' => ['agreed' => true, 'fee' => 0]] + $request);
+        $flow->perform($this->manual, random_bytes(32), ['case_no' => $case, 'finance' => 4, 'step' => 'inspect', 'payload' => ['received' => true,
+            'approved' => true, 'items' => [['line' => $line->id, 'sellable' => 0, 'damaged' => 1, 'lost' => 0]]]] + $request);
+        $this->shop('/order/status')->assertOk()->assertSee('Returned items')->assertSee('1 received back')
+            ->assertSee('refund due by')->assertSee('৳1,190.01')->assertSee('৳80')
+            ->assertDontSee('defect')->assertDontSee('case_no')->assertDontSee('operation_id')
+            ->assertDontSee('Fixture Guest')->assertDontSee('Test Lane')->assertDontSee($match[1]);
+        $this->shop('/receipt')->assertSee('2,460')->assertDontSee('1,270');
+    }
+
+    public function test_private_balance_omits_payment_identifiers_and_keeps_exact_poisha(): void
+    {
+        $this->shop('/checkout');
+        $q = $this->shop('/checkout/quote', json_encode(['items' => $this->items, 'district' => 'Sample', 'area' => 'Example'], JSON_THROW_ON_ERROR));
+        $body = $this->body($this->orders->quote($this->web, $this->items, Zone::Inside), ['fingerprint' => $q->json('fingerprint')]);
+        $this->shop('/checkout', $body)->assertNoContent();
+        $page = $this->shop('/receipt')->assertOk()->getContent();
+        self::assertSame(1, preg_match('~/order#([a-f0-9]{32}\\.[A-Za-z0-9_-]{43})~', (string) $page, $match));
+        $this->shop('/order', json_encode(['code' => $match[1]], JSON_THROW_ON_ERROR))->assertNoContent();
+        $ref = substr($match[1], 0, 32);
+        $flow = new Lifecycle;
+        $header = ['reference' => $ref, 'revision' => 1, 'version' => 1];
+        $flow->perform($this->manual, random_bytes(32), $header + ['action' => 'receipt', 'amount' => 10001,
+            'verified' => true, 'method' => 'bkash', 'proof' => 'PRIVATE-TEST', 'finance' => 0]);
+        $this->shop('/order/status')->assertOk()->assertSee('100.01')->assertSee('1,169.99')
+            ->assertDontSee('PRIVATE-TEST')->assertDontSee('bkash')->assertDontSee('Fixture Guest')
+            ->assertDontSee('Test Lane')->assertDontSee('1700000000')->assertDontSee($match[1]);
+        $flow->perform($this->manual, random_bytes(32), $header + ['action' => 'cancel', 'finance' => 1]);
+        $this->shop('/order/status')->assertSee('Refund due to you')->assertSee('100.01');
+        $flow->perform($this->manual, random_bytes(32), ['version' => 2, 'action' => 'refund', 'finance' => 1,
+            'verified' => true, 'method' => 'cash', 'amount' => 10000, 'exact_agreed' => true] + $header);
+        $this->shop('/order/status')->assertSee('Refunded')->assertSee('৳0.01')->assertDontSee('cash');
+        $this->shop('/receipt')->assertSee('1,270')->assertDontSee('100.01');
     }
 
     public function test_current_status_and_historical_receipt_after_edit_and_cancel(): void

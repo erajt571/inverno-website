@@ -213,6 +213,18 @@ final class InventoryTest extends OwnerTestCase
     {
         $migration = require database_path('migrations/2026_12_14_000008_inventory.php');
         $fulfillment = require database_path('migrations/2026_12_14_000010_fulfillment.php');
+        $finance = require database_path('migrations/2026_12_14_000014_finance.php');
+        $delivery = require database_path('migrations/2026_12_14_000015_delivery.php');
+        $cases = require database_path('migrations/2026_12_15_000016_after_sales.php');
+        $pricing = require database_path('migrations/2026_12_15_000018_pricing.php');
+        $replacement = require database_path('migrations/2026_12_16_000022_replacement_returns.php');
+        $corrections = require database_path('migrations/2026_12_16_000023_payment_corrections.php');
+        $corrections->down();
+        $replacement->down();
+        $pricing->down();
+        $cases->down();
+        $delivery->down();
+        $finance->down();
         $fulfillment->down();
         DB::table('stock_events')->truncate();
         DB::table('verified_stock')->delete();
@@ -231,6 +243,12 @@ final class InventoryTest extends OwnerTestCase
             DB::table('verified_stock')->delete();
             $migration->up();
             $fulfillment->up();
+            $finance->up();
+            $delivery->up();
+            $cases->up();
+            $pricing->up();
+            $replacement->up();
+            $corrections->up();
         }
         $this->record($this->opening());
         try {

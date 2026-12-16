@@ -15,7 +15,7 @@
 <a href="/" class="brand">@isset($assets['logo'])<img src="/edition/{{ $assets['logo'] }}" alt="Inverno Apparels">@else INVERNO @endisset</a>
 <a class="right navb" href="/care/help" rel="noreferrer">Help</a></header>
 @php
-    $money = static fn($v) => '৳'.number_format(intdiv($v,100));
+    $money = static fn($v) => '৳'.preg_replace('/\B(?=(\d{3})+(?!\d))/', ',', (string) intdiv($v,100)).($v % 100 ? sprintf('.%02d', $v % 100) : '');
     $range = static fn($a,$b) => $money($a).($a===$b?'':' – '.$money($b));
 @endphp
 <main class="folio">
@@ -37,7 +37,8 @@
 @endif
 </label>
 @endforeach
-<p class="note wide">Pay on delivery. Coupons are currently unavailable.</p>
+<label class="wide">Coupon (optional)<input name="coupon" id="coupon" autocomplete="off" autocapitalize="characters" maxlength="32" pattern="[A-Za-z0-9_\-]{1,32}" /></label>
+<p class="note wide">Pay on delivery.</p>
 </div>
 <aside class="summary" id="review">
 <h2>Your <i>pieces.</i></h2>
@@ -47,6 +48,8 @@
 <input type="hidden" name="quantity" value="{{ $items[0]['quantity'] }}">
 <input type="hidden" name="fingerprint" value="{{ $quote->fingerprint }}">
 @foreach($quote->lines as $line) @include('order-line') @endforeach
+@include('savings',['offers'=>$priceList ?? $quote->price->jsonSerialize(),'pending'=>true])
+@foreach($guidance ?? [] as $hint)<p class="note offerHint">{{ $hint }}</p>@endforeach
 <div class="sumRow"><span>Delivery</span><span>{{ $range($quote->terms['fee_min'],$quote->terms['fee_max']) }}</span></div>
 <div class="sumRow total"><span>{{ $quote->terms['delivery_agreed']?'Total':'Estimated total' }}</span><span>{{ $range($quote->terms['total_min'],$quote->terms['total_max']) }}</span></div>
 <p class="note">{{ $quote->terms['terms'] }}</p>
@@ -65,6 +68,7 @@
 <h1>Thank <i>you.</i></h1>
 <p>We’ve received your request. This receipt shows what you submitted. Open your private link for the current order and amount.</p>
 <p class="reference" data-bag="{{ $receipt->bagRevision }}">Reference &nbsp; {{ $receipt->reference }}</p>
+@include('savings',['offers'=>$receipt->price,'pending'=>true])
 <div class="sumRow total"><span>{{ $receipt->deliveryAgreed?'Original total':'Original estimate' }}</span><span>{{ $range($receipt->totalMin,$receipt->totalMax) }}</span></div>
 <p class="note">Save your private link now. This browser can recover the receipt for up to one day, or until you start another order.</p>
 @if(!$receipt->deliveryAgreed)<p class="note">Delivery was estimated at submission.</p>@endif
@@ -85,13 +89,77 @@
 <button class="primary">View order ↗</button></form>
 @elseif($screen==='status')
 <span class="eyebrow">Private &nbsp; / &nbsp; Order status</span>
+@php($resolved = $delivery && $delivery['state'] !== 'pending')
+@if($resolved)
+<h1><i>{{ ['delivered'=>'Delivered', 'partial'=>'Partially delivered', 'failed'=>'Delivery unsuccessful'][$delivery['state']] }}.</i></h1>
+<p>{{ $delivery['day'] }} · {{ $delivery['state']==='failed'?'No pieces accepted.':'Original delivery details are shown below.' }}</p>
+@else
 <h1><i>{{ ucfirst($state) }}.</i></h1>
 <p>{{ ['pending'=>'Awaiting confirmation. Stock isn’t reserved yet.', 'confirmed'=>'Your order is confirmed.', 'packed'=>'Packed and awaiting handover.', 'dispatched'=>'Your parcel has been handed to the courier.', 'cancelled'=>'Your order has been cancelled.'][$state] }}</p>
+@endif
 <p class="reference">Reference &nbsp; {{ $reference }}<br>Mobile &nbsp; ••• {{ $phone }}</p>
 @if($tracking!==null)<p>Tracking number &nbsp; <strong>{{ $tracking }}</strong></p>@endif
+@if($resolved)
+@foreach($lines as $i => $line)
+@php($part = $delivery['lines'][$i])
+<div class="sumRow"><span>{{ $line['name'] }} · {{ $part['accepted'] }} accepted
+<small>{{ implode(' · ',array_filter([$line['colour'],$line['size']])) }}</small>
+@if($part['returning'])<small>{{ $part['returning'] }} returning</small>@endif
+@if(!empty($part['accounted']))<small>{{ $part['accounted'] }} accounted for</small>@endif
+@if($part['missing'])<small>{{ $part['missing'] }} under review</small>@endif
+</span><span>{{ $money($part['net']) }}</span></div>
+@endforeach
+<div class="sumRow"><span>Agreed delivery</span><span>{{ $money($delivery['fee']) }}</span></div>
+@foreach($delivery['cases'] as $case)
+<section>
+<p><strong>{{ !empty($case['for_replacement']) ? ($case['replacement'] ? 'Exchange of replacement' : 'Return of replacement') : ($case['replacement'] ? 'Exchange' : 'Return') }}</strong> · {{ $case['quantity'] }} {{ $case['quantity'] === 1 ? 'piece' : 'pieces' }} · {{ ['requested'=>'Requested','approved'=>'Approved','reserved'=>'Replacement reserved','packed'=>'Replacement packed','review'=>'Under review','financial'=>'Payment follow-up','resolved'=>'Resolved','cancelled'=>'Cancelled','declined'=>'Declined','shipped'=>'Replacement sent'][$case['stage']] }}</p>
+@if(!empty($case['for_replacement']) && !empty($case['item_name']))<p>Returned piece · {{ $case['item_name'] }}</p>@endif
+@if($case['received'])<p>{{ $case['received'] }} received back</p>@endif
+@if($case['credit'])<div class="sumRow"><span>Returned items</span><span>−{{ $money($case['credit']) }}</span></div>@endif
+@if($case['charge'])<div class="sumRow"><span>Agreed {{ $case['replacement'] ? 'replacement and delivery' : 'delivery' }}</span><span>{{ $money($case['charge']) }}</span></div>@endif
+@if($case['replacement'])<p>{{ $case['replacement'] }}</p>@endif
+@if($case['tracking'])<p>Replacement tracking · {{ $case['tracking'] }}<br>{{ ['pending'=>'With courier','delivered'=>'Delivered','partial'=>'Partially delivered','failed'=>'Delivery unsuccessful'][$case['outcome']] }}</p>@endif
+@if($case['deadline'])<p>{{ $money($case['refund']) }} refund due by {{ \Carbon\CarbonImmutable::parse($case['deadline'],'UTC')->setTimezone('Asia/Dhaka')->format('j M Y, g:i a') }} (Dhaka)</p>@endif
+</section>
+@endforeach
+<div class="sumRow total"><span>Current total</span><span>{{ $money($delivery['total']) }}</span></div>
+@php($hasOriginalPromo = $price && array_filter($price, static fn($v) => !empty($v['campaign']) || ($v['discount'] ?? 0) > 0 || ($v['delivery'] ?? 0) > 0))
+@if($hasOriginalPromo)
+<details class="originalTerms">
+<summary>Original agreed terms</summary>
 @foreach($lines as $line) @include('order-line') @endforeach
-@if($state==='cancelled')<p><strong>No payment due.</strong> No stock is held.</p>@endif
+@include('savings',['offers'=>$price,'pending'=>false])
+@php($origFees = array_column($price,'fee'))
+<div class="sumRow"><span>Original delivery</span><span>{{ $range(min($origFees),max($origFees)) }}</span></div>
+<div class="sumRow"><span>Original agreed total</span><span>{{ $range($min,$max) }}</span></div>
+</details>
+@endif
+@else
+@foreach($lines as $line) @include('order-line') @endforeach
+@include('savings',['offers'=>$price,'pending'=>$state==='pending'])
+@if($price)
+@php($fees = array_column($price,'fee'))
+<div class="sumRow"><span>Delivery</span><span>{{ $range(min($fees),max($fees)) }}</span></div>
+@endif
+@if($state==='cancelled')<p><strong>{{ !empty($balance['refund']) ? 'No payment due from you.' : 'No payment due.' }}</strong> No stock is held.</p>@endif
 <div class="sumRow total"><span>{{ $state==='cancelled'?'Previous ':'' }}{{ $estimated?'Estimated total':'Total' }}</span><span>{{ $range($min,$max) }}</span></div>
+@endif
+@if($balance === null)
+<p>Payment details are under review.</p>
+@else
+@if($balance['paid'])<div class="sumRow"><span>Payment received</span><span>{{ $money($balance['paid']) }}</span></div>@endif
+@if($balance['returned'])<div class="sumRow"><span>Refunded</span><span>{{ $money($balance['returned']) }}</span></div>@endif
+@if($resolved && !$delivery['verified'])<p>Courier payment is being verified. Please don’t pay again while we check.</p>@endif
+@if($balance['refund'])
+<div class="sumRow total"><span>Refund due to you</span><span>{{ $money($balance['refund']) }}</span></div>
+@elseif($resolved && $delivery['verified'])
+<div class="sumRow total"><span>Balance remaining</span><span>{{ $money($balance['due']) }}</span></div>
+@elseif(!$resolved && $balance['due'] !== null && $state !== 'cancelled')
+<div class="sumRow total"><span>Remaining on delivery</span><span>{{ $money($balance['due']) }}</span></div>
+@elseif($balance['due'] === null)
+<p>We’ll confirm the balance when delivery is agreed.</p>
+@endif
+@endif
 <a class="link" href="/order/status">Refresh status ↻</a>
 @else
 <span class="eyebrow">Inverno Apparels</span>
@@ -105,6 +173,6 @@
 @if(in_array($screen,['receipt','withdrawn']))
 <form id="restart" method="post" action="/checkout/next"><input type="hidden" name="_token" value="{{ $csrf }}"><button class="textAction">Start a different order</button></form>
 @endif
-<footer><a class="link" rel="noreferrer" href="https://www.instagram.com/invernoapparels/">Help on Instagram ↗</a></footer>
+<footer><a class="link" rel="noreferrer" href="https://www.instagram.com/{{ $instagram ?? 'invernoapparels' }}/">Help on Instagram ↗</a></footer>
 </main>
 </body></html>

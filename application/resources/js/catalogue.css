@@ -186,6 +186,11 @@ input[type='checkbox'] {
 .row button {
   margin: 0 0 14px;
 }
+img.top{object-position:top}
+img.bottom{object-position:bottom}
+img.left{object-position:left}
+img.right{object-position:right}
+img.center{object-position:center}
 .photo {
   grid-template-columns: 30% 1fr;
   border-bottom: 1px solid var(--line);

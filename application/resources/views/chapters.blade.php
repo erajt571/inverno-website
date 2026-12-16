@@ -1,11 +1,24 @@
-@if(isset($slots[320],$slots[323],$assets['poster'],$assets[480],$assets[720],$assets[1080]))
-<section class="hero posterOnly"><div class="heropair">
-<div class="heroStill">@include('picture',['photo'=>$slots[320],'sizes'=>'(orientation:landscape) and (max-height:520px) 60vw, (max-width:720px) max(110vw, 77svh), 60vw','eager'=>true])</div>
-<div class="motion"><img class="cover" src="/edition/{{ $assets['poster'] }}" alt="Bolero set in the studio">
-<video id="film" autoplay muted playsinline loop preload="none" aria-label="The Bolero set in the studio, a silent fashion film"
-@foreach([480,720,1080] as $w) data-film{{ $w }}="/edition/{{ $assets[$w] }}" @endforeach></video></div></div>
+@if(isset($chapters['opening']))
+@php($opening=$chapters['opening'])
+<section class="hero posterOnly customOpening"><div class="heropair">
+<div class="heroStill">@include('picture',['photo'=>$opening['still'],'sizes'=>'(max-width:720px) 100vw, 60vw','eager'=>true])</div>
+<div class="motion">@include('picture',['photo'=>$opening['fallback'],'sizes'=>'(max-width:720px) 100vw, 50vw','eager'=>true])
+@if($opening['clips'])
+<video id="film" autoplay muted playsinline loop preload="none" aria-label="{{ $opening['description'] }}"
+@foreach($opening['clips'] as $width=>$clip) data-film{{ $width }}="/clips/{{ $clip['digest'] }}.mp4" @endforeach></video>
+@endif
+</div></div>
+@if($opening['clips'])
 <button type="button" class="audio" id="play" hidden aria-controls="film" aria-label="Play opening film"><svg aria-hidden="true" viewBox="0 0 32 32" fill="currentColor"><path class="pauseMark" d="M11 10h3v12h-3zm7 0h3v12h-3z"/><path class="startMark" d="M12 9l11 7-11 7z"/></svg></button>
 <span role="status" id="filmNote" class="filmNote"></span>
+@endif
+<div class="heroText"><div class="micro">{{ $opening['caption'] }}</div><h1>{{ $opening['title'] }}</h1>
+<a class="link" href="#opening-pieces">Shop the look ↘</a></div></section>
+@include('look',['group'=>['name'=>$opening['title'],'items'=>$opening['items']],'anchor'=>'opening-pieces'])
+@elseif(isset($slots[320],$slots[323],$assets['poster']))
+<section class="hero posterOnly"><div class="heropair">
+<div class="heroStill">@include('picture',['photo'=>$slots[320],'sizes'=>'(orientation:landscape) and (max-height:520px) 60vw, (max-width:720px) max(110vw, 77svh), 60vw','eager'=>true])</div>
+<div class="motion"><img class="cover" src="/edition/{{ $assets['poster'] }}" alt="Bolero set in the studio"></div></div>
 <div class="heroText"><div class="micro">Inverno &nbsp; / &nbsp; A knitwear study</div><h1>Line of <i>sight.</i></h1>
 <div class="looks">@foreach([320,323] as $n)<a class="link" data-quick href="{{ $slots[$n]['url'] }}">{{ $slots[$n]['name'] }} <span>↗</span></a>@endforeach</div></div>
 <div class="credits">Bolero, in motion</div></section>

@@ -29,6 +29,66 @@ final class StudioCommerceTest extends OrderTestCase
         return $this->visit('/desk/'.$task, json_encode(compact('data', 'key') + ['zone' => 'inside'], JSON_THROW_ON_ERROR));
     }
 
+    public function test_offer_preview_signed_publication_and_epoch_replay(): void
+    {
+        $this->visit('/offers')->assertUnauthorized();
+        $this->loginWith($this->device);
+        $draft = $this->desk('offer', ['action' => 'draft', 'rule' => ['type' => 'percent', 'value' => 1500, 'name' => 'Fixture',
+            'coupon' => 'SYNTHETIC-15', 'products' => [$this->product]]])->assertOk()->json();
+        $input = ['items' => $this->items, 'zone' => 'inside'] + $draft;
+        $review = $this->desk('sample', $input)->assertOk()->assertJsonPath('sample.0.total', 109100)->assertDontSee('SYNTHETIC-15');
+        $publish = ['action' => 'publish', 'reviewed' => true, 'fingerprint' => $review->json('fingerprint')] + $input;
+        $this->desk('offer', ['zone' => 'outside'] + $publish)->assertConflict();
+        $key = bin2hex(random_bytes(32));
+        $this->desk('offer', $publish, $key)->assertOk()->assertJsonPath('version', 2);
+        $this->desk('offer', $publish, $key)->assertOk()->assertJsonPath('version', 2);
+        $this->desk('read', ['screen' => 'offers'])->assertJsonPath('offers.0.coupon', true)->assertDontSee('SYNTHETIC-15');
+        $this->desk('quote', ['items' => $this->items, 'coupon' => 'synthetic-15', 'contact' => json_decode($this->body(
+            $this->orders->quote($this->web, $this->items)), true, flags: JSON_THROW_ON_ERROR)['contact']])
+            ->assertOk()->assertJsonPath('terms.total_max', 109100)->assertDontSee('synthetic-15');
+        DB::table('users')->where('id', 1)->increment('epoch');
+        $this->desk('offer', $publish, $key)->assertUnauthorized();
+    }
+
+    public function test_p4f_insights_settings_alerts_and_export_are_owner_only(): void
+    {
+        $this->visit('/insights')->assertUnauthorized();
+        $this->desk('export', ['period' => '7d'])->assertStatus(419); // no session, no CSRF token
+        $this->loginWith($this->device);
+        $this->visit('/insights')->assertOk();
+        $this->visit('/settings')->assertOk();
+        $this->desk('read', ['screen' => 'insights', 'period' => '7d'])->assertOk()->assertJsonStructure(['insights' => ['sales', 'cash', 'ranking', 'cohort']]);
+        $this->desk('read', ['screen' => 'insights', 'period' => 'custom', 'from' => '2026-02-30', 'to' => '2026-03-01'])->assertStatus(422);
+        $csv = $this->desk('export', ['period' => '30d', 'source' => 'website'])->assertOk()->assertHeader('Content-Type', 'text/csv; charset=UTF-8');
+        self::assertTrue($csv->headers->hasCacheControlDirective('no-store') && $csv->headers->hasCacheControlDirective('private'));
+        self::assertStringStartsWith('attachment; filename="inverno-insights-', (string) $csv->headers->get('Content-Disposition'));
+        $settings = $this->desk('read', ['screen' => 'settings'])->assertOk()->json('settings');
+        $change = ['version' => $settings['version'], 'pending_hours' => 24, 'confirmed_hours' => 48, 'low_stock' => 2];
+        $key = bin2hex(random_bytes(32));
+        $this->desk('settings', $change, $key)->assertOk()->assertJsonPath('settings.version', $settings['version'] + 1);
+        $this->desk('settings', $change, $key)->assertOk()->assertJsonPath('settings.version', $settings['version'] + 1);
+        $this->desk('settings', $change)->assertConflict();
+        $this->desk('alert', ['alert' => 'pending', 'fingerprint' => 'x'])->assertStatus(422);
+        $this->desk('alert', ['alert' => 'pending', 'fingerprint' => str_repeat('a', 64)])->assertConflict();
+        $rates = ['version' => 1, 'inside' => 9000, 'outside' => 12500];
+        $this->desk('rates', $rates, $key)->assertOk()->assertJsonPath('version', 2);
+        $this->desk('rates', $rates, $key)->assertOk()->assertJsonPath('version', 2);
+        $this->desk('rates', $rates)->assertConflict();
+        $this->desk('read', ['screen' => 'settings'])->assertJsonPath('rates.inside', 9000);
+        $business = $this->desk('business', ['period' => '30d'])->assertOk()->assertHeader('Content-Type', 'text/csv; charset=UTF-8');
+        self::assertTrue($business->headers->hasCacheControlDirective('no-store'));
+        self::assertStringContainsString('"order_id","Stable internal order ID"', (string) $business->getContent());
+        foreach (DB::table('orders')->pluck('reference') as $reference) {
+            self::assertStringNotContainsString($reference, (string) $business->getContent());
+        }
+        $this->travel(301)->seconds();
+        $this->desk('business', ['period' => '30d'])->assertForbidden();
+        $this->desk('read', ['screen' => 'insights'])->assertOk()->assertJsonPath('insights.views.enabled', false);
+        DB::table('users')->where('id', 1)->increment('epoch');
+        $this->desk('rates', $rates, $key)->assertUnauthorized();
+        $this->desk('settings', ['version' => $settings['version'] + 1] + $change)->assertStatus(419);
+    }
+
     public function test_private_lookup_confirmation_shortage_and_stale_owner(): void
     {
         $body = $this->body($this->orders->quote($this->web, $this->items, Zone::Inside));
@@ -60,6 +120,29 @@ final class StudioCommerceTest extends OrderTestCase
         self::assertContains(['sku' => $this->sku, 'shortage' => null, 'reference' => $ref, 'quantity' => 1], (new Lifecycle)->shortages($this->manual));
         $this->desk('read', ['screen' => 'item', 'id' => $this->sku])->assertOk()->assertJsonPath('item.blocked', true)
             ->assertJsonPath('item.issue', true)->assertJsonPath('item.commitments.0.id', $id)->assertDontSee('pool');
+        DB::table('users')->where('id', 1)->increment('epoch');
+        $this->desk('change', $data, $key)->assertUnauthorized();
+    }
+
+    public function test_owner_only_payment_replay_and_refund_queue(): void
+    {
+        $body = $this->body($this->orders->quote($this->web, $this->items, Zone::Inside));
+        $ref = $this->orders->submit($this->web, random_bytes(32), $body, Zone::Inside)->reference;
+        $id = DB::table('orders')->where('reference', $ref)->value('id');
+        $header = ['reference' => $ref, 'version' => 1, 'revision' => 1];
+        $data = $header + ['action' => 'receipt', 'finance' => 0, 'amount' => 127001, 'verified' => true, 'method' => 'bank', 'proof' => 'TEST-BANK'];
+        $key = bin2hex(random_bytes(32));
+        $this->visit('/payments')->assertUnauthorized();
+        $this->loginWith($this->device);
+        $this->desk('change', $data, $key)->assertOk()->assertJsonPath('refund', 1)->assertDontSee('TEST-BANK');
+        $this->desk('change', $data, $key)->assertOk()->assertJsonPath('entry', 2);
+        $this->desk('change', $data)->assertConflict();
+        $this->desk('change', ['amount' => 123] + $data, $key)->assertConflict();
+        $this->desk('change', $header + ['action' => 'cancel'])->assertConflict();
+        $this->desk('read', ['screen' => 'order', 'id' => $id])->assertJsonPath('order.balance.history.0.proof', 'TEST-BANK');
+        self::assertNotSame('TEST-BANK', DB::table('financial_events')->where('order_id', $id)->where('entry', 2)->sole()->proof);
+        $this->desk('read', ['screen' => 'payments'])->assertJsonFragment(['id' => $id, 'refund_due' => 1])
+            ->assertDontSee('TEST-BANK')->assertDontSee('Fixture Guest');
         DB::table('users')->where('id', 1)->increment('epoch');
         $this->desk('change', $data, $key)->assertUnauthorized();
     }

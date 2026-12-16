@@ -34,7 +34,11 @@ final class CatalogueController
                     'soldOut' => $ids !== [] && array_all($ids, fn ($sku) => ($balances[$sku]->available ?? null) === 0)];
             });
 
-        return Inertia::render('Catalogue', ['products' => $products, 'selected' => $selected ? $catalogue->editor($selected) : null]);
+        return Inertia::render('Catalogue', ['photos' => SiteController::library(), 'templates' => DB::table('editions as e')->join('products as p', 'p.published', 'e.id')->get(['e.content'])->map(function ($row) {
+            $piece = json_decode($row->content, true, flags: JSON_THROW_ON_ERROR);
+
+            return ['name' => $piece['name'], 'chart' => $piece['chart'] ?? [], 'basis' => $piece['basis'] ?? ''];
+        }), 'products' => $products, 'selected' => $selected ? $catalogue->editor($selected) : null]);
     }
 
     public function change(Request $request, Catalogue $catalogue, OwnerWrite $owner): JsonResponse

@@ -2,6 +2,8 @@
 import { computed, ref } from 'vue'
 import {
   type Row,
+  type Amounts,
+  money,
   type Line,
   type Parcel,
   short,
@@ -30,6 +32,7 @@ const action = computed(() =>
       : '',
 )
 type Choice = {
+  balance?: Amounts
   order: Row
   key: string
   lines: Line[]
@@ -42,7 +45,7 @@ type Result = {
   ok: boolean
   reason?: string
   code?: number
-  result?: { lines: Line[] }
+  result?: { lines: Line[]; balance: Amounts }
 }
 const selected = ref<number[]>([]),
   review = ref<Choice[]>([]),
@@ -77,6 +80,7 @@ function ready() {
         const r = response.rows[i]
         return {
           ...row,
+          balance: r.result?.balance,
           lines: r.result?.lines || [],
           reason: r.ok
             ? ''
@@ -200,14 +204,22 @@ function submit() {
               ></span
             >
             <span class="right"
-              ><strong class="pill">{{ row.status }}</strong
+              ><strong class="pill">{{
+                row.delivery_state && row.delivery_state !== 'pending'
+                  ? row.delivery_state
+                  : row.status
+              }}</strong
+              ><em v-if="row.refund_due" class="risk"
+                >Refund {{ money(row.refund_due) }}</em
               ><em
                 >{{
-                  row.status === 'cancelled'
-                    ? 'No payment due · Was '
-                    : row.delivery_agreed
-                      ? ''
-                      : 'Est. '
+                  row.delivery_state && row.delivery_state !== 'pending'
+                    ? 'Original '
+                    : row.status === 'cancelled'
+                      ? 'Was '
+                      : row.delivery_agreed
+                        ? ''
+                        : 'Est. '
                 }}{{ range(row.total_min, row.total_max) }}</em
               ></span
             ></a
@@ -257,7 +269,11 @@ function submit() {
               {{ line.name }} · {{ variant(line) }} × {{ line.quantity }}
             </p></template
           >
-          <Handover v-if="action === 'dispatch'" :parcel="row.parcel" />
+          <Handover
+            v-if="action === 'dispatch' && row.balance"
+            :parcel="row.parcel"
+            :balance="row.balance"
+          />
         </template>
       </section>
     </div>

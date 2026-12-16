@@ -3,6 +3,7 @@
 use App\Http\GuestRequest;
 use App\Http\StudioEntry;
 use App\Http\Surface;
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -19,6 +20,11 @@ return Application::configure(basePath: dirname(__DIR__))
         Route::domain(config('app.shop'))->name('guest.')->middleware([EncryptCookies::class, GuestRequest::class])->group(base_path('routes/guest.php'));
         Route::domain(config('app.shop'))->get('/health', fn () => view('health'));
         Route::domain(config('app.studio'))->middleware('web')->group(base_path('routes/studio.php'));
+    })
+    ->withSchedule(function (Schedule $schedule): void {
+        if (config('app.film_worker')) {
+            $schedule->command('catalogue:film')->everyMinute()->withoutOverlapping(12);
+        }
     })
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->prepend(Surface::class);

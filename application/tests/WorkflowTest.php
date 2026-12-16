@@ -4,12 +4,16 @@ declare(strict_types=1);
 
 namespace Tests;
 
+use App\Finance\RedxBook;
+use App\Finance\Settlement;
 use App\Inventory\Balance;
 use App\Inventory\Inventory;
 use App\Models\User;
 use App\Orders\Lifecycle;
+use App\Orders\Requote;
 use App\Orders\StudioRead;
 use App\Orders\Zone;
+use App\Pricing\Offers;
 use DomainException;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
@@ -106,7 +110,7 @@ final class WorkflowTest extends OrderTestCase
         $peer = new Process([PHP_BINARY, __DIR__.'/lifecycle-worker.php']);
         $peer->setInput(json_encode($second, JSON_THROW_ON_ERROR));
         DB::listen(function (QueryExecuted $event) use ($peer) {
-            if ($peer->isStarted() || ! preg_match('/^insert into .(order_events|stock_events). /', $event->sql)) {
+            if ($peer->isStarted() || ! preg_match('/^insert into .(order_events|stock_events|financial_events|redx_entries). /', $event->sql)) {
                 return;
             }
             $peer->start();
@@ -123,6 +127,209 @@ final class WorkflowTest extends OrderTestCase
         $winner();
         self::assertSame(0, $peer->wait());
         self::assertSame($expected, explode(':', $peer->getOutput())[1]);
+    }
+
+    public function test_expired_offer_pending_agreement_zero_cod_and_rollback(): void
+    {
+        DB::table('order_policy')->update(['inside' => 0]);
+        $offer = OfferFixture::publish($this->manual, $this->sku, ['type' => 'percent', 'value' => 10000,
+            'end' => now('Asia/Dhaka')->addHour()->format('Y-m-d\TH:i')], 1);
+        $body = $this->body($this->orders->quote($this->web, $this->items, Zone::Inside));
+        $key = random_bytes(32);
+        $receipt = $this->orders->submit($this->web, $key, $body, Zone::Inside);
+        self::assertSame(0, $receipt->totalMax);
+        $this->travel(2)->hours();
+        self::assertSame($receipt->reference, $this->orders->submit($this->web, $key, $body, Zone::Inside)->reference);
+        try {
+            $this->orders->submit($this->web, random_bytes(32), $body, Zone::Inside);
+            self::fail('Expired quote accepted');
+        } catch (Requote $changed) {
+            self::assertSame(119000, $changed->current->terms['total_max']);
+        }
+        $ref = $receipt->reference;
+        DB::unprepared("CREATE TRIGGER reject_redemption BEFORE INSERT ON order_events FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture'");
+        try {
+            $this->runCommand($this->command($ref, 'confirm'));
+            self::fail('Expected rollback');
+        } catch (QueryException $e) {
+            self::assertSame('45000', $e->errorInfo[0]);
+        } finally {
+            DB::statement('DROP TRIGGER reject_redemption');
+        }
+        $this->assertBalance(3, 0);
+        self::assertSame(0, Offers::listing()[0]['used']);
+        $this->runCommand($this->command($ref, 'confirm'));
+        $this->runCommand($this->command($ref, 'pack', ['checked' => true]));
+        $this->runCommand($this->dispatch($ref));
+        self::assertSame(0, DB::table('parcels')->where('order_id', $this->order($ref)->id)->value('cod'));
+        self::assertSame(1, Offers::listing()[0]['used']);
+        $this->travelBack();
+    }
+
+    public function test_unrelated_edit_keeps_agreed_units_and_removing_eligibility_releases_capacity(): void
+    {
+        $offer = OfferFixture::publish($this->manual, $this->sku, [], 1);
+        $incoming = $this->piece(80000, 2);
+        $ref = $this->pending();
+        $this->runCommand($this->command($ref, 'confirm'));
+        $other = ['sku' => $incoming, 'quantity' => 1];
+        $this->publish($this->product, 199900);
+        Offers::change($this->manual, random_bytes(32), ['action' => 'end'] + $offer);
+        $this->runCommand($this->edit($ref, ['items' => [$other, ...$this->items]]));
+        $revision = DB::table('order_revisions')->where('order_id', $this->order($ref)->id)->where('revision', 2)->sole();
+        self::assertSame(206900, $revision->total_max);
+        self::assertSame(1, Offers::listing()[0]['used']);
+        $this->runCommand($this->edit($ref, ['items' => [$other]]));
+        $this->assertBalance(3, 0);
+        self::assertSame(0, Offers::listing()[0]['used']);
+    }
+
+    public function test_pricing_guards_reject_corrupted_runs_and_terms_before_stock_commit(): void
+    {
+        OfferFixture::publish($this->manual, $this->sku, [], 1);
+        $body = $this->body($this->orders->quote($this->manual, $this->items, Zone::Inside));
+        $before = DB::table('orders')->count();
+        foreach (["order_revisions FOR EACH ROW SET NEW.pricing=JSON_SET(NEW.pricing,'$.scenarios[0].units[0].price',0)",
+            "financial_events FOR EACH ROW PRECEDES net_terms SET NEW.allocation='{}'"] as $fixture) {
+            DB::unprepared('CREATE TRIGGER corrupt_price BEFORE INSERT ON '.$fixture);
+            try {
+                $this->orders->createConfirmed($this->manual, random_bytes(32), $body, Zone::Inside);
+                self::fail('Damaged pricing accepted');
+            } catch (QueryException $error) {
+                self::assertSame('45000', $error->errorInfo[0]);
+            } finally {
+                DB::statement('DROP TRIGGER corrupt_price');
+            }
+            self::assertSame($before, DB::table('orders')->count());
+            $this->assertBalance(3, 0);
+        }
+    }
+
+    public function test_zone_specific_best_offer_is_sealed_and_preserved_after_pause(): void
+    {
+        OfferFixture::publish($this->manual, $this->sku, ['value' => 9900]);
+        $offer = OfferFixture::publish($this->manual, $this->sku, ['type' => 'delivery', 'value' => 12000]);
+        $ref = $this->pending(Zone::Unknown);
+        $ord = $this->order($ref);
+        $r = DB::table('order_revisions')->where('order_id', $ord->id)->sole();
+        self::assertSame([117100, 119000], [$r->total_min, $r->total_max]);
+        Offers::change($this->manual, random_bytes(32), ['action' => 'pause'] + $offer);
+        $this->runCommand($this->edit($ref, ['zone' => 'outside']));
+        $this->runCommand($this->command($ref, 'confirm'));
+        self::assertSame(119000, DB::table('financial_events')->where('order_id', $ord->id)->where('entry', 2)->value('amount'));
+    }
+
+    public function test_last_offer_slot_serializes_with_stock_and_releases_only_before_dispatch(): void
+    {
+        $offer = OfferFixture::publish($this->manual, $this->sku, [], 1);
+        $a = $this->pending();
+        $b = $this->pending();
+        $direct = $this->body($this->orders->quote($this->manual, $this->items, Zone::Inside));
+        $this->race(fn () => $this->runCommand($this->command($a, 'confirm')), $this->command($b, 'confirm'));
+        $this->assertBalance(3, 1);
+        self::assertSame('pending', $this->order($b)->status);
+        try {
+            $this->orders->createConfirmed($this->manual, random_bytes(32), $direct, Zone::Inside);
+            self::fail('Silent repricing');
+        } catch (Requote $changed) {
+            self::assertSame(127000, $changed->current->terms['total_max']);
+        }
+        $this->runCommand($this->command($a, 'receipt', ['finance' => 0, 'verified' => true, 'amount' => 10001, 'method' => 'cash']));
+        $key = random_bytes(32);
+        $cancel = $this->command($a, 'cancel', ['finance' => 1]);
+        $this->runCommand($cancel, $key);
+        $this->runCommand($cancel, $key);
+        $this->assertBalance(3, 0);
+        $this->runCommand($this->command($b, 'confirm'));
+        $pause = Offers::change($this->manual, random_bytes(32), ['action' => 'pause'] + $offer);
+        $resume = Offers::change($this->manual, random_bytes(32), ['action' => 'resume'] + $pause);
+        $revision = OfferFixture::publish($this->manual, $this->sku, ['value' => 200], null, $resume);
+        self::assertSame(127000, $this->orders->quote($this->web, $this->items, Zone::Inside)->terms['total_max']);
+        $this->runCommand($this->edit($b));
+        self::assertSame(126900, DB::table('order_revisions')->where('order_id', $this->order($b)->id)->where('revision', 2)->value('total_max'));
+        $this->runCommand($this->edit($b, ['items' => [['sku' => $this->sku, 'quantity' => 2]]]));
+        $this->assertBalance(3, 2);
+        self::assertSame(245800, DB::table('order_revisions')->where('order_id', $this->order($b)->id)->where('revision', 3)->value('total_max'));
+        self::assertSame(1, collect(Offers::listing())->firstWhere('campaign', $revision['campaign'])['used']);
+    }
+
+    public function test_competing_batches_cannot_consume_the_same_gross(): void
+    {
+        $ref = $this->packed();
+        $this->runCommand($this->dispatch($ref));
+        $order = $this->order($ref);
+        $this->runCommand($this->command($ref, 'collection', ['finance' => 0, 'verified' => true, 'amount' => 127000]));
+        $data = ['kind' => 'batch', 'version' => RedxBook::read()->version, 'net' => 127000,
+            'lines' => [['key' => $order->id.'-2', 'finance' => 1, 'amount' => 127000]]];
+        $this->race(fn () => Settlement::record($this->manual, random_bytes(32), $data),
+            ['action' => 'settle', 'data' => $data]);
+        self::assertSame([3 => 127000], RedxBook::read()->used[$order->id.'-2']);
+    }
+
+    public function test_competing_return_requests_and_inspections_use_the_order_lock_and_version(): void
+    {
+        $ref = $this->packed();
+        $this->runCommand($this->dispatch($ref));
+        $order = $this->order($ref);
+        $line = DB::table('order_lines')->where('revision_id', DB::table('order_revisions')->where('order_id', $order->id)->sole()->id)->sole()->id;
+        $this->runCommand($this->command($ref, 'outcome', ['verified' => true, 'finance' => 0, 'day' => now('Asia/Dhaka')->toDateString(),
+            'fee' => 8000, 'lines' => [['line' => $line, 'accepted' => 1, 'returning' => 0, 'missing' => 0]]]));
+        $when = now('Asia/Dhaka')->format('Y-m-d\TH:i');
+        $request = $this->command($ref, 'case', ['step' => 'request', 'finance' => 1, 'verified' => true,
+            'payload' => ['source' => 'accepted', 'reason' => 'mind', 'requested_at' => $when, 'received_at' => $when,
+                'items' => [['line' => $line, 'quantity' => 1]]]]);
+        $this->race(fn () => $this->runCommand($request), $request);
+        $this->denied(409, fn () => $this->runCommand(['finance' => 2] + $request));
+        $approve = ['case_no' => 4, 'step' => 'approve', 'payload' => ['fee' => 0, 'agreed' => true], 'finance' => 2] + $request;
+        $this->runCommand($approve);
+        $inspect = ['step' => 'inspect', 'payload' => ['items' => [['line' => $line, 'sellable' => 1, 'damaged' => 0, 'lost' => 0]],
+            'received' => true, 'approved' => true], 'finance' => 3] + $approve;
+        $this->race(fn () => $this->runCommand($inspect), $inspect);
+        $this->assertBalance(3, 0);
+        self::assertSame(1, DB::table('stock_events')->where('sku_id', $this->sku)->where('action', 'restock')->count());
+    }
+
+    public function test_delivery_collection_correction_and_refund_races_share_the_same_serialization(): void
+    {
+        $ref = $this->packed();
+        $this->runCommand($this->dispatch($ref));
+        $order = $this->order($ref);
+        $line = DB::table('order_lines')->where('revision_id', DB::table('order_revisions')->where('order_id', $order->id)->sole()->id)->sole();
+        $outcome = $this->command($ref, 'outcome', ['verified' => true, 'finance' => 0, 'day' => now('Asia/Dhaka')->toDateString(),
+            'fee' => 8000, 'lines' => [['line' => $line->id, 'accepted' => 1, 'returning' => 0, 'missing' => 0]]]);
+        $collection = $this->command($ref, 'collection', ['finance' => 0, 'verified' => true, 'amount' => 130000]);
+        $this->race(fn () => $this->runCommand($outcome), $collection);
+        $collection['finance'] = 1;
+        $late = $this->command($ref, 'receipt', ['method' => 'cash', 'verified' => true, 'reason' => 'late', 'amount' => 500, 'finance' => 1]);
+        $this->race(fn () => $this->runCommand($collection), $late);
+        $correction = ['finance' => 2, 'amount' => 128000, 'previous' => 4, 'reason' => 'correction'] + $collection;
+        $refund = $this->command($ref, 'refund', ['method' => 'bank', 'verified' => true, 'amount' => 1000, 'finance' => 2]);
+        $this->race(fn () => $this->runCommand($correction), $refund);
+        $refund['finance'] = 3;
+        $this->race(fn () => $this->runCommand($refund), $refund);
+        $this->assertBalance(2, 0);
+        self::assertSame(4, DB::table('parcel_reports')->where('order_id', $order->id)->count());
+        self::assertSame(1, DB::table('financial_events')->where('order_id', $order->id)->where('kind', 'refund')->count());
+        self::assertSame(127000, (new StudioRead)->page(['screen' => 'order', 'id' => $order->id])['order']->balance['net']);
+    }
+
+    public function test_payment_races_invalidate_both_financial_and_fulfillment_previews(): void
+    {
+        $ref = $this->packed();
+        $payment = fn (int $finance) => $this->command($ref, 'receipt',
+            ['finance' => $finance, 'amount' => 10000, 'verified' => true, 'method' => 'bank']);
+        $this->race(fn () => $this->runCommand($payment(0)), $payment(0));
+        $edit = $this->command($ref, 'edit', ['items' => $this->items, 'zone' => 'outside', 'finance' => 1]);
+        $edit['fingerprint'] = (new Lifecycle)->preview($this->manual, $edit)['proposal']['fingerprint'];
+        $this->race(fn () => $this->runCommand($payment(1)), $edit + ['agreed' => true]);
+        $this->race(fn () => $this->runCommand($payment(2)), $this->command($ref, 'cancel', ['finance' => 2]));
+        $this->race(fn () => $this->runCommand($payment(3)), $this->dispatch($ref) + ['finance' => 3]);
+        $this->assertBalance(3, 1);
+        $this->race(fn () => $this->runCommand($this->dispatch($ref) + ['finance' => 4]), $payment(4));
+        $this->assertBalance(2, 0);
+        $order = $this->order($ref);
+        self::assertSame(87000, DB::table('parcels')->where('order_id', $order->id)->sole()->cod);
+        self::assertSame(4, DB::table('financial_events')->where('order_id', $order->id)->where('kind', 'receipt')->count());
     }
 
     public function test_competing_confirmations_last_unit_and_atomic_direct_instagram_failure(): void

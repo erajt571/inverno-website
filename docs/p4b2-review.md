@@ -1,0 +1,24 @@
+# P4B2 review guide
+
+P4B2 follows the verified P4B1 checkpoint on draft PR #10. Use synthetic fixtures only. The scope stops before courier settlement and promotions.
+
+## Owner workflow
+
+1. Open an original delivery and choose **Returns & exchanges**. Identify the source quantities, actual receipt or delivery attempt time and request time in Dhaka. A 72-hour flag calls for review. It never denies a claim. Check legal rights before declining or approving an exception.
+2. Review the original credit, the replacement option if requested and the agreed additional delivery charge. Customer preference and discretionary change-of-mind charges require agreement. Wrong items and defects have zero customer delivery charge. Refused recovery is optional. Approval reserves verified replacement stock. Decline or cancel an unused request to release eligibility. A received or consumed quantity stays linked.
+3. Record actual receipt separately or together with inspection. Only inspected sellable pieces increase stock. For a wrong item, verify the actual SKU received. Leave unconfirmed losses pending. Final approval after inspection applies the agreed adjustment and starts the 48-hour refund deadline. Payments lists each outstanding case refund separately. Record money already sent and retain the exact residual. An unused replacement may be released by agreement, preserving the inspection and original credit.
+4. Check and pack a replacement before recording actual handover, tracking and exact COD. Verify its outcome and gross separately. A failed replacement stays open for return or loss accounting. Check the manual courier booking if a later payment or agreement changes its collectible. Resolve only after linked work is complete. A lost response retries the same in-memory request. After closing the tab, verify saved entries before repeating any physical action or transfer.
+
+## Integration boundaries
+
+- The original order, parcel, booked COD, financial history and gross reports stay immutable. The original parcel anchors the stream. Each request and replacement handover has a distinct order-scoped entry number. One case may cover several original lines from one source and one replacement SKU with quantity. Use separate cases for different source groups or replacement SKUs. Multiple cases can be open together.
+- A case event links the operation, report, action, financial entry, validated agreement and stock effects. A replacement has a separate sealed line, tracking history, actual handover, booked COD, quantity outcomes and gross correction chain. Its financial entry amount represents the revised order obligation. Gross totals live in its collection reports and only verified differences change receipts. Future settlement must read the active chain for each shipment.
+- Version 3 records allocation slices per original parcel and case. Each parcel first uses its own verified gross. Remaining money funds outstanding liabilities once, preserving booked credits and tracking live differences. Only accepted units reduce the original obligation on return. B1 already excluded returning and missing units. Future promotion versions must supply actual net unit allocations before using this path.
+- Refunds consume verified surplus and the selected case allowance. The earliest remaining deadline drives the queue. Partial refunds preserve their deadline. Pre-dispatch cancellation remains immediate. Corrections cannot withdraw spent receipts. Original outcome changes and corrections of an existing gross verification fail closed with dependent cases. A first verification remains possible. There is no automatic restock from delivery status.
+- Replacement holds are distinct from P3 reservations and count in the same availability, shortage and stock views. Owner epoch and operation checks precede sorted stock locks, order and financial locks. Replay verifies immutable case task snapshots. Only the live transaction applies stock movements. A stale order or financial version requires review.
+
+## Upgrade and checks
+
+Migration 016 verifies prior MariaDB definitions, preserves source guards, extends allowed event kinds and adds replacement holds and immutable case task history. Use the established offline backup and writer shutdown process. Resume interrupted matching DDL offline. Reconcile unexpected schemas or triggers before continuing. Downgrade refuses after-sales history.
+
+Use the existing isolated upgrade groups and focused AfterSalesTest, WorkflowTest and StorefrontCommerceTest coverage. On a clean P3F loopback fixture with the current build and public/index.php, run `node application/tests/studioCommerce.mjs cases`. This uses a virtual authenticator, synthetic merchandise, loss and throttle injection and masked local captures. Physical-device, legal, host, restore, actual stock, channel and launch gates remain open.

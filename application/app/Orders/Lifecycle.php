@@ -4,8 +4,14 @@ declare(strict_types=1);
 
 namespace App\Orders;
 
+use App\Finance\Ledger;
 use App\Integrity\Operation;
 use App\Inventory\Inventory;
+use App\Pricing\Advanced\OverridePrice;
+use App\Pricing\Advanced\PreservedOverridePrice;
+use App\Pricing\Agreement;
+use App\Pricing\Offers;
+use App\Pricing\Rule;
 use DomainException;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Crypt;
@@ -17,10 +23,17 @@ final class Lifecycle
 {
     private const ACTIONS = [
         'confirm' => [],
-        'edit' => ['items', 'zone', 'contact', 'agreed', 'fingerprint'],
+        'edit' => ['coupon', 'reprice', 'override', 'compare_live_automatic', 'items', 'zone', 'contact', 'agreed', 'fingerprint'],
         'pack' => ['checked'],
         'cancel' => [],
-        'dispatch' => ['handed_over', 'tracking', 'exception', 'exception_verified'],
+        'dispatch' => ['handed_over', 'tracking', 'exception', 'exception_verified', 'exact_agreed'],
+        'receipt' => ['amount', 'method', 'proof', 'verified', 'reason'],
+        'outcome' => ['lines', 'day', 'fee', 'agreed', 'verified', 'reason', 'previous', 'fingerprint'],
+        'collection' => ['amount', 'verified', 'reason', 'previous', 'withdraw', 'settlement'],
+        'refund' => ['amount', 'method', 'proof', 'verified', 'exact_agreed', 'case_no'],
+        'case' => ['step', 'case_no', 'payload', 'verified', 'settlement'],
+        'reverse' => ['amount', 'original', 'verified', 'actual', 'proof', 'fingerprint', 'reason'],
+        'clear_review' => ['amount', 'original', 'verified', 'actual', 'proof', 'review'],
         'correct_tracking' => ['tracking'],
     ];
 
@@ -77,8 +90,30 @@ final class Lifecycle
         abort_unless(is_string($action) && isset(self::ACTIONS[$action])
             && is_string($reference) && preg_match('/\A[a-f0-9]{32}\z/', $reference)
             && is_int($input['version'] ?? null) && is_int($input['revision'] ?? null)
-            && array_diff(array_keys($input), ['action', 'reference', 'revision', 'version'], self::ACTIONS[$action]) === [], 422);
+            && array_diff(array_keys($input), ['action', 'reference', 'revision', 'version', 'finance'], self::ACTIONS[$action]) === [], 422);
 
+        if ($action === 'reverse' || $action === 'clear_review') {
+            abort_unless(($input['reason'] ?? 'correction') === 'correction', 422);
+
+            return Ledger::correction($channel, $input, $op);
+        }
+        if (in_array($action, ['receipt', 'refund', 'outcome', 'collection', 'case'], true)) {
+            if ($op === null) {
+                if ($action === 'outcome') {
+                    return Ledger::previewOutcome($channel, $input);
+                }
+                if ($action === 'case' && ($input['step'] ?? null) === 'approve') {
+                    return Ledger::previewCaseApproval($channel, $input);
+                }
+                abort(422);
+            }
+
+            return Ledger::record($channel, $input, $op);
+        }
+
+        if (in_array($action, ['confirm', 'edit', 'cancel'], true)) {
+            Offers::lock();
+        }
         // Discover immutable lines without holding an order lock across a stock wait.
         $order = DB::table('orders')->where('reference', $reference)->first();
         abort_unless($order && $order->version === $input['version'] && $order->revision === $input['revision'], 409, 'Stale order');
@@ -109,13 +144,25 @@ final class Lifecycle
             $action === 'edit' && in_array($from, ['pending', 'confirmed', 'packed'], true) => $from === 'pending' ? 'pending' : 'confirmed',
             default => abort(409, 'Invalid order state'),
         };
-        // Only the no-receipts path is supported until the verified P4 ledger exists.
+        // The legacy flag remains a hard stop for unrecognized history. Money
+        // lives in its own append-only stream, locked after stock and order.
         abort_if($current->payment_state !== 'none' && $action !== 'correct_tracking', 409, 'Payment review required');
+        $ledger = Ledger::read($current, true);
+        $ledger->current($input['finance'] ?? 0);
+        $exact = ($input['exact_agreed'] ?? false) === true;
+        if ($action === 'dispatch') {
+            $bare = $op === null && ! array_intersect(array_keys($input), self::ACTIONS['dispatch']);
+            $ledger->handover($exact, $bare);
+        }
         $proposal = null;
         $tracking = null;
         $exception = null;
         if ($action === 'edit') {
-            $proposal = Amendment::propose($current, $revision, $lines, $target, $selection, $policy, $input);
+            if (array_key_exists('compare_live_automatic', $input)) {
+                abort_unless($op === null && is_bool($input['compare_live_automatic']), 422);
+            }
+            $proposal = Amendment::propose($current, $revision, $lines, $target, $selection, $policy, $input, $channel);
+            abort_if(! $proposal->terms['delivery_agreed'] && $ledger->summary()['net'] > 0, 409, 'Agree delivery first');
         } elseif ($action === 'confirm') {
             abort_unless($revision->delivery_agreed, 409, 'Agree delivery first');
             if ($op === null) {
@@ -127,6 +174,12 @@ final class Lifecycle
             $allocation->packable();
             abort_unless($revision->delivery_agreed, 409, 'Agree delivery first');
         }
+        $price = Agreement::display($revision, studio: true);
+        if ($next === 'confirmed') {
+            $nextCampaigns = $proposal ? Agreement::priceCampaigns($proposal->price, 0) : Agreement::selectedCampaigns($revision, 0);
+            $heldCampaigns = $from === 'pending' ? [] : Agreement::selectedCampaigns($revision, 0);
+            Offers::availableAll($nextCampaigns, $heldCampaigns);
+        }
         if ($op === null) {
             // A bare preview checks readiness. Supplied final fields must pass the write guards.
             if ($action === 'dispatch' && array_intersect(array_keys($input), self::ACTIONS['dispatch'])) {
@@ -136,10 +189,52 @@ final class Lifecycle
             if ($action === 'pack' && array_key_exists('checked', $input)) {
                 abort_unless($input['checked'] === true, 422, 'Check packed items');
             }
-            $preview = ['reference' => $reference, 'version' => $order->version, 'revision' => $order->revision,
-                'status' => $from, 'lines' => $lines, 'total_min' => $revision->total_min, 'total_max' => $revision->total_max];
+            $preview = ['reference' => $reference, 'version' => $order->version, 'revision' => $order->revision, 'balance' => $ledger->summary(),
+                'status' => $from, 'price' => $price, 'lines' => $lines, 'total_min' => $revision->total_min, 'total_max' => $revision->total_max];
+            $currentOverride = Agreement::overrideSummary($revision);
+            if ($currentOverride !== null) {
+                $preview['override'] = $currentOverride;
+            }
             if ($proposal) {
-                $preview['proposal'] = ['lines' => $proposal->lines, 'terms' => $proposal->terms, 'fingerprint' => $proposal->fingerprint];
+                $proposalData = [
+                    'price' => Agreement::displayPrice($proposal->price, studio: true),
+                    'lines' => $proposal->lines,
+                    'terms' => $proposal->terms,
+                    'fingerprint' => $proposal->fingerprint,
+                    'pricing_basis' => $proposal->basis,
+                ];
+                if ($proposal->price instanceof OverridePrice || $proposal->price instanceof PreservedOverridePrice) {
+                    $proposalData['selection_mode'] = $proposal->price->selectionMode();
+                    $proposalData['override'] = $proposal->price instanceof OverridePrice
+                        ? OverridePrice::studioSummary($proposal->price->data)
+                        : PreservedOverridePrice::studioSummary($proposal->price->data);
+                }
+                if ($current->source === 'instagram' && Offers::overrideEnabled()) {
+                    $revData = Agreement::data($revision);
+                    $proposalCoupon = array_key_exists('coupon', $input) ? Rule::coupon($input['coupon']) : ($revData['coupon'] ?? null);
+                    $proposalData['selection_mode'] ??= 'automatic';
+                    if (! array_key_exists('override', $proposalData)) {
+                        $proposalData['override'] = null;
+                    }
+                    $proposalData['override_options'] = Agreement::studioOverrideOptions(
+                        Agreement::scope($proposal->lines),
+                        $proposal->price->fees(),
+                        $from === 'pending' ? [] : Agreement::selectedCampaigns($revision, 0),
+                        $proposalCoupon,
+                    );
+                }
+                if (($input['compare_live_automatic'] ?? false) === true) {
+                    $revData = Agreement::data($revision);
+                    $proposalCoupon = array_key_exists('coupon', $input) ? Rule::coupon($input['coupon']) : ($revData['coupon'] ?? null);
+                    $proposalData['live_automatic_alternative'] = Agreement::liveAutomaticComparison(
+                        Agreement::scope($proposal->lines),
+                        $proposal->price->fees(),
+                        $from === 'pending' ? [] : Agreement::selectedCampaigns($revision, 0),
+                        $proposalCoupon,
+                        $proposal->price,
+                    );
+                }
+                $preview['proposal'] = $proposalData;
             }
 
             return $preview;
@@ -176,7 +271,10 @@ final class Lifecycle
         ]);
         if ($action === 'dispatch') {
             DB::table('parcels')->insert(['order_id' => $order->id, 'revision' => $number, 'operation_id' => $op,
-                'cod' => $revision->total_max, 'exception' => $exception]);
+                'cod' => $ledger->due(), 'exception' => $exception]);
+        }
+        if (in_array($action, ['edit', 'cancel', 'dispatch'], true)) {
+            Ledger::read(DB::table('orders')->find($order->id), true, $op, $exact);
         }
         DB::table('outbox')->insert(['operation_id' => $op, 'topic' => 'order.'.$action]);
 
@@ -242,6 +340,8 @@ final class Lifecycle
             $channel->authorize();
             $rows = DB::table('reservations as r')->join('orders as o', 'o.id', 'r.order_id')
                 ->orderBy('r.sku_id')->orderBy('r.order_id')->get(['r.sku_id', 'r.quantity', 'o.reference']);
+            $rows = $rows->concat(DB::table('replacement_holds as r')->join('orders as o', 'o.id', 'r.order_id')
+                ->orderBy('r.sku_id')->orderBy('r.order_id')->get(['r.sku_id', 'r.quantity', 'o.reference']));
             $balances = Inventory::balances($rows->pluck('sku_id')->unique()->values()->all());
             $affected = [];
             foreach ($rows as $row) {

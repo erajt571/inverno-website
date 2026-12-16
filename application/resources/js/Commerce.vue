@@ -11,7 +11,7 @@ import StockList from './desk/StockList.vue'
 import Count from './desk/Count.vue'
 import Settlements, { type RedxPage } from './desk/Settlements.vue'
 import Insights, { type Report } from './desk/Insights.vue'
-import Settings, { type Reminders } from './desk/Settings.vue'
+import Settings, { type Reminders, type Rates } from './desk/Settings.vue'
 import {
   dirty,
   busy,
@@ -58,6 +58,7 @@ type Page = {
     cod: number
     gross: number | null
     expected: number | null
+    handed_over_at:string
     returning_units: number
     missing_units: number
     due: number | null
@@ -84,6 +85,10 @@ type Page = {
   choices: Stock[]
   stock: Stock[]
   insights: Report
+  rates: Rates | null
+  today: {date:string; net:number; delivered:number} | null
+  outstanding: number
+  overdueRefunds:number
   settings: Reminders
   settlementDays: number
   reminders: { pending: number; confirmed: number; low: number }
@@ -95,6 +100,7 @@ const data = ref<Page>(),
   revision = ref(0)
 const stockQuery = ref('')
 const lowOnly = ref(false)
+const late = ref(false)
 const filters = ref({ state: '', source: '', day: '', page: 1, search: '', overdue: false })
 const active = computed(() =>
   ['stock', 'item'].includes(screen.value)
@@ -133,6 +139,8 @@ async function load(message = '') {
     f.overdue = params.get('overdue') === '1' && ['pending', 'confirmed'].includes(f.state)
     originList.value = location.pathname + location.search
   }
+  late.value = path==='payments' && params.get('overdue')==='1'
+  if(path === 'stock' && params.has('show')) stockQuery.value=''
   if (path === 'stock') stockList.value = location.pathname + location.search
   lowOnly.value = path === 'stock' && params.get('show') === 'low'
   error.value = ''
@@ -147,9 +155,10 @@ async function load(message = '') {
         ? { page: Number(params.get('page')) || 1 }
         : {}),
       ...(path === 'orders' ? filters.value : {}),
+      ...(late.value ? {overdue:true}:{}),
       ...(path === 'stock' && params.get('show') === 'low' ? { filter: 'low' } : {}),
       ...(path === 'insights'
-        ? Object.fromEntries([...params].filter(([k]) => ['period', 'from', 'to', 'source'].includes(k)))
+        ? { ...Object.fromEntries([...params].filter(([k]) => ['period', 'from', 'to', 'source'].includes(k))),page:Number(params.get('page'))||1 }
         : {}),
     })
     if (ticket !== sequence) return
@@ -209,7 +218,7 @@ async function markSeen() {
   try {
     for (const a of data.value?.alerts.filter((x) => !x.read) || [])
       await request('alert', { alert: a.alert, fingerprint: a.fingerprint })
-    refresh()
+    void load("Reminders marked seen.")
   } catch {
     warn('Couldn’t update reminders. Please retry.')
   } finally {
@@ -339,6 +348,9 @@ onMounted(() => {
               <section>
                 <h2>To do</h2>
                 <div class="card stack">
+                  <a v-if="data.overdueRefunds" href="/payments?overdue=1" class="strip risk">
+                    <span>Overdue refunds</span><b>{{data.overdueRefunds}}</b> ↗
+                  </a>
                   <a
                     v-for="[name, url, title, sub] in [
                       ['pending', '/orders?state=pending&overdue=1', 'New orders waiting', 'Over ' + data.settings.pending_hours + 'h · review, nothing is cancelled'],
@@ -402,7 +414,7 @@ onMounted(() => {
                       >Stock needs attention<em
                         >Review affected orders</em
                       ></span
-                    ><b>{{ data.issues }}</b> ↗</a
+                    ><b>{{ data.issues }}</b><i v-if="data.alerts.some(a=>a.alert==='shortage' && !a.read)">New</i> ↗</a
                   >
                   <a
                     v-for="[state, title, sub] in queues"
@@ -421,7 +433,7 @@ onMounted(() => {
                 <a href="/offers" class="strip">Promotions ↗</a>
                 <a href="/payments" class="strip">Payments ↗</a>
                 <a href="/insights" class="strip">Insights ↗</a>
-                <a href="/settings" class="strip">Reminder settings ↗</a>
+                <a href="/settings" class="strip">Settings ↗</a>
               </section>
               <section>
                 <div class="split">
@@ -429,6 +441,12 @@ onMounted(() => {
                   <a href="/orders?state=pending">See all</a>
                 </div>
                 <Orders :rows="data.recent" compact />
+                <h2 v-if="data.today">Today · {{data.today.date}} Dhaka</h2>
+                <div class="card stack">
+                  <p v-if="!data.today" role="alert">Today’s figures need a financial review.</p>
+                  <a v-else href="/insights?period=today" class="strip"><span>Delivered orders<em>Net sales {{ data.today.net < 0 ? '−'+money(-data.today.net) : money(data.today.net) }}</em></span><b>{{ data.today.delivered }}</b> ↗</a>
+                  <a href="/settlements" class="strip"><span>REDX outstanding now<em>Verified gross awaiting settlement</em></span><b>{{ money(data.outstanding) }}</b> ↗</a>
+                </div>
               </section>
             </div>
           </template>
@@ -486,6 +504,7 @@ onMounted(() => {
                       ? 'Check outcome'
                       : p.state
                   }}
+                  <em>Handed over {{when(p.handed_over_at)}}</em>
                   <em v-if="p.returning_units"
                     >{{ p.returning_units }} returning</em
                   >
@@ -552,7 +571,8 @@ onMounted(() => {
                 <strong>{{ money(row.amount) }} ↗</strong>
               </a>
             </template>
-            <h2>Refunds due</h2>
+            <h2>{{late ? 'Overdue refunds' : 'Refunds due'}}</h2>
+            <a v-if="late" href="/payments">All refunds</a>
             <a href="/deliveries"
               >Check deliveries &amp; courier collections ↗</a
             >
@@ -574,10 +594,10 @@ onMounted(() => {
             <div class="split">
               <a
                 v-if="data.page > 1"
-                :href="'/payments?page=' + (data.page - 1)"
+                :href="(late ? '/payments?overdue=1&page=' : '/payments?page=') + (data.page - 1)"
                 >Previous</a
               >
-              <a v-if="data.more" :href="'/payments?page=' + (data.page + 1)"
+              <a v-if="data.more" :href="(late ? '/payments?overdue=1&page=' : '/payments?page=') + (data.page + 1)"
                 >Next</a
               >
             </div>
@@ -591,6 +611,7 @@ onMounted(() => {
               <a href="/deliveries">Check deliveries ↗</a
               ><a href="/cases">Returns &amp; exchanges ↗</a>
             </div>
+            <a v-if="filters.overdue" href="/orders" class="strip">Showing waiting orders only · Clear filter</a>
             <form class="filters" @submit.prevent="filter()">
               <label
                 >Find an order<input
@@ -664,7 +685,7 @@ onMounted(() => {
           <Insights v-if="screen === 'insights'" :report="data.insights" @go="go" />
           <Settings
             v-if="screen === 'settings'"
-            :settings="data.settings"
+            :settings="data.settings" :rates="data.rates"
             :days="data.settlementDays"
             @go="go"
           />

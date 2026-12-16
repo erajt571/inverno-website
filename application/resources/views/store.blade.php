@@ -49,7 +49,7 @@
 @elseif(isset($topic))
 <section class="detail serviceCopy"><h1>{{ $label }}</h1>
 @if($topic==='about')<p>Inverno Apparels · We Build Comfort</p>
-@elseif($topic==='delivery')<p>Delivery within Dhaka is ৳80 and outside Dhaka ৳120. Please confirm your area with Inverno. Pay on delivery.</p>
+@elseif($topic==='delivery')<p>Delivery within Dhaka is ৳{{ intdiv($rates['inside'] ?? 8000,100) }} and outside Dhaka ৳{{ intdiv($rates['outside'] ?? 12000,100) }}. Please confirm your area with Inverno. Pay on delivery.</p>
 @elseif($topic==='track')<p><a class="link" href="/order">Use your private link ↗</a></p>
 @elseif(in_array($topic,['terms','privacy','exchange']))<p>Contact Inverno for the current policy.</p>
 @else<p>Ask us about a piece, its measurements or an existing order.</p>@endif

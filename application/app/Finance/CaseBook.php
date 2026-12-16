@@ -1284,12 +1284,13 @@ final class CaseBook
      * accepted shipments less finalized accepted-unit credits. Contractual
      * replacement liability counts only after its own accepted outcome.
      *
-     * @return array{merchandise:int,fees:int,units:array<int,int>}
+     * @return array{parcels:int,merchandise:int,fees:int,units:array<int,int>}
      */
     public function recognized(): array
     {
         $fees = $this->delivery->outcome === null ? 0 : (int) $this->delivery->status()['fee'];
         $units = $this->delivery->acceptedSkus();
+        $parcels = (int) (array_sum($units) > 0);
         $merchandise = $this->merchandiseTotal;
         foreach ($this->cases as $number => $c) {
             if (! $c['approved_at']) {
@@ -1306,6 +1307,7 @@ final class CaseBook
             }
             $shipment = $this->shipments[$number] ?? null;
             if ($shipment !== null && $shipment->outcome !== null) {
+                $parcels += (int) (array_sum($shipment->acceptedSkus()) > 0);
                 $merchandise += $shipment->acceptedMerchandise();
                 $fees += (int) $shipment->status()['fee'];
                 foreach ($shipment->acceptedSkus() as $sku => $count) {
@@ -1316,7 +1318,7 @@ final class CaseBook
             }
         }
 
-        return ['merchandise' => $merchandise, 'fees' => $fees, 'units' => array_filter($units)];
+        return ['parcels' => $parcels, 'merchandise' => $merchandise, 'fees' => $fees, 'units' => array_filter($units)];
     }
 
     /** @return array<int,int> */

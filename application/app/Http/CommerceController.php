@@ -10,6 +10,7 @@ use App\Inventory\Inventory;
 use App\Models\User;
 use App\Orders\Channel;
 use App\Orders\Checkout;
+use App\Orders\DeliveryRates;
 use App\Orders\GuestAccess;
 use App\Orders\Insights;
 use App\Orders\Lifecycle;
@@ -102,6 +103,9 @@ final class CommerceController
                 return response()->json(['rows' => $workflow->batch($owner, $action, $rows, $task === 'check')]);
             }
             $key = $this->key($request->json('key'));
+            if ($task === 'rates') {
+                return response()->json(['version' => DeliveryRates::change($owner, $key, $input)]);
+            }
             if ($task === 'settings') {
                 return response()->json(['settings' => StudioSettings::change($owner, $key, $input)]);
             }

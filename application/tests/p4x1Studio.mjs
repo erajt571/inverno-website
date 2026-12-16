@@ -11,9 +11,10 @@ import assert from 'node:assert/strict'
 
 const studioOrigin = 'https://studio.inverno.test'
 const shopOrigin = 'https://shop.inverno.test'
-const width = Number(process.env.P4X2_WIDTH || 0)
-const viewport = width === 320 ? { width: 320, height: 640 } : { width: 390, height: 844 }
-const shotDir = width ? 'local-only/p4x2/' : 'local-only/p4x1/'
+const reporting = Boolean(process.env.P4F_WIDTH)
+const width = Number(process.env.P4F_WIDTH || process.env.P4X2_WIDTH || 0)
+const viewport = width > 390 ? {width,height:900} : width === 320 ? { width: 320, height: 640 } : { width: 390, height: 844 }
+const shotDir = reporting ? 'local-only/p4f/' : width ? 'local-only/p4x2/' : 'local-only/p4x1/'
 mkdirSync(shotDir, { recursive: true })
 
 const appKey = 'base64:' + randomBytes(32).toString('base64')
@@ -236,6 +237,11 @@ try {
   console.log('PASS 0: Studio passkey login & synthetic SKUs ready (advanced_promotions=false)')
 
   // =========================================================================
+  if (reporting) {
+    const {journey} = await import('./p4fStudio.mjs')
+    assert.ok(invoke({fixture:'reminders',sku:skuA}).ok)
+    await journey(page,width,errors)
+  } else {
   // JOURNEY 1: Subsequent defect return of accepted replacement (resolved parent)
   // =========================================================================
   const order1 = await createAndDeliverOrder(page, 'Nadia Rahman', skuA, 'P4X1-ORIG-1')
@@ -418,6 +424,7 @@ try {
   console.log('PASS 2: Journey 2 — Subsequent exchange (৳1,800 + ৳80), parent dependency lock, chained replacement & customer status')
   assert.deepEqual(errors, [], 'Unexpected browser errors: ' + errors.join('; '))
   console.log('ALL SYNTHETIC MOBILE BROWSER JOURNEYS PASSED', viewport, '0 errors')
+  }
 } finally {
   await browser.close()
 }

@@ -39,6 +39,8 @@ async function perform(action: 'assertion' | 'backup' | 'logout' | 'revoke-other
         <button v-if="!authenticated" :disabled="busy" @click="perform('assertion')">Sign in with a passkey</button>
         <template v-else>
             <p>Signed in</p>
+            <p><a href="/insights">Insights &amp; exports</a></p>
+            <p><a href="/settings">Settings</a></p>
             <p><a href="/website">Website · Manage products</a></p>
             <p><a href="/payments">Payments · Refunds due</a></p>
             <button :disabled="busy" @click="perform('logout')">Sign out</button>

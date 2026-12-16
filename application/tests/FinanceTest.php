@@ -7,6 +7,7 @@ namespace Tests;
 use App\Finance\Funds;
 use App\Finance\Ledger;
 use App\Integrity\Operation;
+use App\Orders\Insights;
 use App\Orders\Lifecycle;
 use App\Orders\Zone;
 use DomainException;
@@ -144,7 +145,10 @@ final class FinanceTest extends OrderTestCase
 
     public function test_cancelled_advance_immediate_due_exact_refund_and_reopening(): void
     {
+        $cash = fn () => DB::transaction(fn () => Insights::report(['period' => 'today']))['cash'];
+        $before = $cash();
         $this->send($this->cash(10000, 0));
+        self::assertSame(10000, $cash()['direct'] - $before['direct']);
         $this->send($this->command('cancel', 1));
         $e = $this->event(3);
         self::assertSame($e->created_at, $e->due_since);
@@ -158,6 +162,8 @@ final class FinanceTest extends OrderTestCase
         $queue = fn () => Ledger::queue()->where('f.order_id', $e->order_id);
         self::assertFalse($queue()->exists());
         $this->correct(5, 1, 3, 0);
+        $after = $cash();
+        self::assertSame([10000, 10000, 1], array_map(fn ($k) => $after[$k] - $before[$k], ['direct', 'refunds', 'refund_reversals']));
         self::assertSame($e->created_at, $queue()->sole()->due_since);
         self::assertSame(1, $queue()->sole()->refund_due);
         $this->send($this->cash(1, 4, 'refund') + ['exact_agreed' => true]);

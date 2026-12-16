@@ -25,7 +25,7 @@ Route::middleware([StudioRequest::class, Middleware::class])->group(function ():
         Route::get('/{screen?}/{id?}', fn () => Inertia::render('Commerce'))
             ->whereIn('screen', ['home', 'orders', 'order', 'edit', 'stock', 'item', 'payments', 'deliveries', 'cases', 'settlements', 'offers', 'insights', 'settings'])->whereNumber('id');
         Route::post('/desk/{task}', [CommerceController::class, 'handle'])
-            ->whereIn('task', ['read', 'preview', 'batch', 'check', 'change', 'count', 'quote', 'pending', 'direct', 'settle', 'offer', 'sample', 'compatibility', 'export', 'alert', 'settings'])->middleware('throttle:120,1,desk');
+            ->whereIn('task', ['read', 'preview', 'batch', 'check', 'change', 'count', 'quote', 'pending', 'direct', 'settle', 'offer', 'sample', 'compatibility', 'export', 'alert', 'settings', 'rates'])->middleware('throttle:120,1,desk');
         Route::get('/session', fn () => Inertia::render('Session', ['authenticated' => true]));
         Route::get('/preview/{id}', [Storefront::class, 'preview'])->whereNumber('id');
         Route::get('/edition/{file}', [Storefront::class, 'asset']);

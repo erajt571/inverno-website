@@ -112,6 +112,8 @@ final class SettlementTest extends OrderTestCase
 
     public function test_unmatched_unknown_zero_failed_cost_and_partial_net(): void
     {
+        $movement = fn () => RedxBook::movements(CarbonImmutable::now()->subDay(), CarbonImmutable::now()->addDay());
+        $base = $movement();
         $unknown = $this->ship(null);
         $zero = $this->ship(0, true);
         $line = $this->ship(100000);
@@ -130,6 +132,7 @@ final class SettlementTest extends OrderTestCase
         $this->settle(['id' => $id, 'net' => 90000, 'apply' => 88000, 'costs' => [$cost], 'lines' => [$line]]);
         $book = RedxBook::read();
         self::assertSame($id, $book->deducted[$cost]);
+        self::assertSame([90000, 12000, 0], array_map(fn ($k) => $movement()[$k] - $base[$k], ['bank', 'known', 'estimated']));
         self::assertSame(-2000, $book->batches[$id]['difference']);
         self::assertSame('open', $book->batches[$id]['status']);
         self::assertSame(0, $this->row($line['key'])['remaining']);

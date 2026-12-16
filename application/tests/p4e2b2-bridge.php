@@ -9,6 +9,7 @@ use App\Catalogue\Photograph;
 use App\Catalogue\Piece;
 use App\Finance\Ledger;
 use App\Integrity\Operation;
+use App\Inventory\Inventory;
 use App\Models\User;
 use App\Orders\Channel;
 use App\Orders\Lifecycle;
@@ -61,7 +62,7 @@ if (isset($input['fixture'])) {
         DB::table('order_policy')->insert([
             'id' => 1,
             'version' => 1,
-            'terms' => 'Cash on delivery across Bangladesh. Inside Dhaka ৳80, outside Dhaka ৳120.',
+            'terms' => 'Cash on delivery across Bangladesh. Delivery as quoted.',
         ]);
         echo json_encode(['ok' => true], JSON_THROW_ON_ERROR);
         exit;
@@ -250,7 +251,10 @@ if (isset($input['fixture'])) {
         exit;
     }
 
-    if ($cmd === 'exhaust_offer') {
+    if ($cmd === 'exhaust_offer' || $cmd === 'reminders') {
+        if ($cmd === 'reminders') {
+            DB::statement('SET timestamp = UNIX_TIMESTAMP() - 259200');
+        }
         $sku = (int) $input['sku'];
         $copy = base64_decode(substr($guestKey, 7), true);
         if (! is_string($copy)) {
@@ -273,6 +277,14 @@ if (isset($input['fixture'])) {
             'fingerprint' => $q->fingerprint,
         ], JSON_THROW_ON_ERROR);
         $ref = $orders->createConfirmed($owner, random_bytes(32), $body, Zone::Inside)->reference;
+        if ($cmd === 'reminders') {
+            $orders->submit($owner, random_bytes(32), $body, Zone::Inside);
+            $product = (int) DB::table('skus')->where('id', $sku)->value('product_id');
+            (new Inventory)->record(User::query()->findOrFail(1), $owner->ownerEpoch(), random_bytes(32),
+                ['action' => 'correct', 'sku' => $sku, 'product' => $product, 'product_revision' => 2, 'revision' => 1, 'quantity' => 0]);
+            (new Operation)->run('fixture', 'save', random_bytes(32), 'first count', static fn ($op) => (string) (new Catalogue)->save(
+                ['name' => 'First count sample', 'kind' => 'single', 'variants' => [['size' => 'M', 'colour' => 'Wine']], 'gallery' => [], 'chart' => [], 'price' => 120000], $op));
+        }
         echo json_encode(['ok' => true, 'reference' => $ref], JSON_THROW_ON_ERROR);
         exit;
     }

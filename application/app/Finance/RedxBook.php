@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Finance;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 
@@ -48,6 +49,38 @@ final class RedxBook
         }
 
         return $book;
+    }
+
+    /**
+     * Bank batches can pool orders from both sources. Report store-wide signed
+     * changes by recording time. Linked parcel costs already have their own entry.
+     *
+     * @return array<string,int>
+     */
+    public static function movements(CarbonImmutable $start, CarbonImmutable $end): array
+    {
+        $book = new self(false);
+        $bank = $known = $estimated = $adjustments = 0;
+        foreach (DB::table('redx_entries')->where('created_at', '<', $end)->orderBy('seq')->lazyById(200, 'seq') as $row) {
+            abort_unless(++$book->version === $row->seq, 409, 'Review settlement');
+            $data = json_decode($row->data, true, flags: JSON_THROW_ON_ERROR);
+            $id = $data['id'] ?? 0;
+            $old = $row->kind === 'cost' ? ($book->costs[$id] ?? []) : ($book->batches[$id] ?? []);
+            $book->apply($row->kind, $row->prior, $data);
+            if ($row->created_at < $start->toDateTimeString()) {
+                continue;
+            }
+            if ($row->kind === 'cost') {
+                $known += $data['amount'] - ($old['amount'] ?? 0);
+            } elseif ($row->kind === 'batch') {
+                $bank += $data['net'] - ($old['net'] ?? 0);
+                $known += $data['fee'] - ($old['fee'] ?? 0);
+                $estimated += $data['estimate'] - ($old['estimate'] ?? 0);
+                $adjustments += $data['adjustment'] - ($old['adjustment'] ?? 0);
+            }
+        }
+
+        return compact('bank', 'known', 'estimated', 'adjustments');
     }
 
     /** @param array<string,mixed> $data */

@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace Tests;
 
 use App\Finance\Ledger;
+use App\Orders\DeliveryRates;
 use App\Orders\Insights;
 use App\Orders\Lifecycle;
+use App\Orders\Requote;
 use App\Orders\StudioRead;
 use App\Orders\StudioSettings;
 use App\Orders\Zone;
@@ -103,7 +105,7 @@ final class InsightsTest extends OrderTestCase
         // End to end on the real clock: cash and courier figures are never sales.
         self::assertSame($today, now('Asia/Dhaka')->toDateString(), 'Test crossed Dhaka midnight; rerun.');
         $golden = ['sales' => ['accepted' => 120000, 'reductions' => 40000, 'net' => 80000, 'fees' => 8000],
-            'cash' => ['direct' => 0, 'courier' => 128000, 'refunds' => 40000, 'reversals' => 0], 'delivered' => 1, 'shipments' => 1];
+            'cash' => ['direct' => 0, 'courier' => 128000, 'refunds' => 40000, 'reversals' => 0, 'refund_reversals' => 0], 'delivered' => 1, 'shipments' => 1];
         self::assertSame($golden, $this->change($this->insights($today, $today), $base[0]));
         self::assertSame($golden, $this->change($this->insights($today, $today, 'website'), $base[1]));
         $none = $this->change($this->insights($today, $today, 'instagram'), $base[2]);
@@ -133,6 +135,54 @@ final class InsightsTest extends OrderTestCase
         $all = $period('2026-12-01', '2026-12-03');
         self::assertSame(['accepted' => 120000, 'reductions' => 40000, 'net' => 80000, 'fees' => 8000], $all['sales']);
         self::assertSame(2, $all['units'][$sku]);
+    }
+
+    public function test_rates_change_only_future_quotes_and_preserve_confirmable_agreements(): void
+    {
+        $quote = $this->orders->quote($this->web, $this->items, Zone::Inside);
+        $body = $this->body($quote);
+        $request = random_bytes(32);
+        $receipt = $this->orders->submit($this->web, $request, $body, Zone::Inside);
+        $this->ref = $receipt->reference;
+        $change = ['version' => 1, 'inside' => 9500, 'outside' => 13000];
+        $key = random_bytes(32);
+        $this->denied(403, fn () => DeliveryRates::change($this->web, $key, $change));
+        foreach ([1.5, -100, 9501, '9500'] as $bad) {
+            $this->denied(422, fn () => DeliveryRates::change($this->manual, $key, ['inside' => $bad] + $change));
+        }
+        $saved = DeliveryRates::change($this->manual, $key, $change);
+        self::assertSame(2, $saved);
+        self::assertSame(2, DeliveryRates::change($this->manual, $key, $change));
+        $this->denied(409, fn () => DeliveryRates::change($this->manual, random_bytes(32), $change));
+        self::assertSame(127000, $this->orders->submit($this->web, $request, $body, Zone::Inside)->totalMax);
+        try {
+            $this->orders->submit($this->web, random_bytes(32), $body, Zone::Inside);
+            self::fail('Stale fee accepted');
+        } catch (Requote $e) {
+            self::assertSame(128500, $e->current->terms['total_max']);
+        }
+        $unknown = $this->orders->quote($this->web, $this->items, Zone::Unknown)->terms;
+        self::assertSame([9500, 13000, false], [$unknown['fee_min'], $unknown['fee_max'], $unknown['delivery_agreed']]);
+        self::assertSame(132000, $this->orders->quote($this->manual, $this->items, Zone::Outside)->terms['total_max']);
+        $this->send(['action' => 'confirm', 'version' => 1, 'verified' => null]);
+        $order = DB::table('orders')->where('reference', $this->ref)->sole();
+        self::assertSame(127000, Ledger::read($order)->summary()['total']);
+        self::assertSame(1, DB::table('order_revisions')->where('order_id', $order->id)->value('policy_version'));
+        self::assertSame('Fixture policy', DB::table('order_policy')->value('terms'));
+        $this->expectException(QueryException::class);
+        DB::table('delivery_changes')->delete();
+    }
+
+    public function test_signed_collection_and_outcome_changes_do_not_invent_new_parcels(): void
+    {
+        $this->delivered(40000, 3, 2);
+        $last = DB::table('financial_events')->where('order_id', $this->id);
+        $this->send(['action' => 'outcome', 'previous' => (clone $last)->where('kind', 'outcome')->value('entry'), 'reason' => 'correction', 'agreed' => true,
+            'day' => now('Asia/Dhaka')->toDateString(), 'fee' => 9000, 'lines' => [['line' => $this->line, 'accepted' => 3, 'returning' => 0, 'missing' => 0]]]);
+        $paid = $this->send(['action' => 'collection', 'amount' => 129000, 'previous' => $last->where('kind', 'collection')->value('entry'), 'reason' => 'correction']);
+        $this->send(['action' => 'collection', 'amount' => 128999, 'previous' => $paid['entry'], 'reason' => 'correction']);
+        $t = $this->totals();
+        self::assertSame([120000, 9000, 1, 1, 128999, 0], [$t['sales']['net'], $t['sales']['fees'], $t['delivered'], $t['acceptances'], $t['cash']['courier'], $t['cash']['direct']]);
     }
 
     public function test_windows_are_inclusive_dhaka_days_and_bounded(): void
@@ -301,7 +351,7 @@ final class InsightsTest extends OrderTestCase
         $t = $this->totals();
         self::assertSame(['accepted' => 220000, 'reductions' => 120000, 'net' => 100000, 'fees' => 16000], $t['sales']);
         self::assertSame([0, 1, 2, 1], [$t['units'][$original], $t['units'][$replacement], $t['acceptances'], $t['delivered']]);
-        self::assertSame(['direct' => 0, 'courier' => 128000, 'refunds' => 12000, 'reversals' => 0], $t['cash']);
+        self::assertSame(['direct' => 0, 'courier' => 128000, 'refunds' => 12000, 'reversals' => 0, 'refund_reversals' => 0], $t['cash']);
         // Reporting is read only: the ledger replays to the same customer balance.
         self::assertSame(116000, Ledger::read(DB::table('orders')->find($this->id))->studio()['total']);
     }
@@ -315,6 +365,26 @@ final class InsightsTest extends OrderTestCase
         $t = $this->totals();
         self::assertSame(['accepted' => 239900, 'reductions' => 119900, 'net' => 120000, 'fees' => 8000], $t['sales']);
         self::assertSame(1, $t['units'][$this->sku]);
+    }
+
+    public function test_fully_discounted_delivery_counts_a_parcel_without_merchandise_income(): void
+    {
+        $this->delivered(100, 1, 1, true, 8000);
+        $t = $this->totals();
+        self::assertSame([0, 8000, 1, 1, 1], [$t['sales']['net'], $t['sales']['fees'], $t['units'][$this->sku], $t['acceptances'], $t['delivered']]);
+    }
+
+    public function test_same_sku_exchange_counts_the_second_parcel_and_only_its_incremental_cash(): void
+    {
+        $this->delivered(120000, 1);
+        $case = $this->finalizedReturn('accepted', 'fit', 1, ['sku' => $this->sku, 'quantity' => 1, 'price' => 120000, 'fee' => 8000]);
+        $this->step($case, 'inspect', ['received' => true, 'approved' => true, 'items' => [['line' => $this->line, 'sellable' => 1, 'damaged' => 0, 'lost' => 0]]]);
+        $this->step($case, 'pack');
+        $parcel = $this->step($case, 'dispatch', ['tracking' => 'P4F-S', 'cod' => 8000, 'handed_over' => true])['entry'];
+        $this->step($case, 'outcome', ['fee' => 8000, 'day' => now('Asia/Dhaka')->toDateString(), 'lines' => [['line' => $parcel, 'accepted' => 1, 'returning' => 0, 'missing' => 0]]]);
+        $this->step($case, 'collection', ['amount' => 8000]);
+        $t = $this->totals();
+        self::assertSame([120000, 16000, 1, 2, 1, 136000], [$t['sales']['net'], $t['sales']['fees'], $t['units'][$this->sku], $t['acceptances'], $t['delivered'], $t['cash']['courier']]);
     }
 
     public function test_product_views_are_disabled_and_synthetic_dedup_counts_views_not_people(): void

@@ -49,7 +49,7 @@ final class Ledger
     /** @var array<int,array<int,int>> */
     private array $assigned = [];
 
-    /** @var list<array{entry:int,kind:string,at:string,amount:?int,courier:bool,merchandise:int,fees:int,units:array<int,int>}> */
+    /** @var list<array{entry:int,kind:string,at:string,amount:?int,courier:bool,refundCorrection:bool,parcels:int,merchandise:int,fees:int,units:array<int,int>}> */
     private array $timeline = [];
 
     private function __construct(private readonly int $id)
@@ -81,7 +81,9 @@ final class Ledger
             }
         }
         $ledger->corrections = new CorrectionJournal($order->id, $lock);
+        $kinds = [];
         foreach ($stream as $row) {
+            $kinds[$row->entry] = $row->kind;
             if (in_array($row->kind, ['terms', 'cancel', 'parcel'], true)) {
                 $fact = array_shift($facts);
                 abort_unless($fact !== null, 409, 'Payment review required');
@@ -121,10 +123,12 @@ final class Ledger
             if ($row->kind === 'reverse' && json_decode($row->allocation, true, flags: JSON_THROW_ON_ERROR)['version'] === 6) {
                 $ledger->corrections->verify($expected);
             }
-            $entry = (int) $row->entry;
-            $ledger->timeline[] = ['entry' => $entry, 'kind' => (string) $row->kind, 'at' => (string) $row->created_at,
-                'amount' => $row->amount === null ? null : (int) $row->amount,
-                'courier' => (bool) ($ledger->delivery?->courierCredit($entry) || $ledger->book?->courierCredit($entry))] + $ledger->recognized();
+            // Revised gross totals and replacement obligations are not cash flows.
+            $allocation = json_decode($expected['allocation'], true, flags: JSON_THROW_ON_ERROR);
+            $collection = $row->kind === 'collection' || ($row->kind === 'case' && $allocation['source']['step'] === 'collection');
+            $amount = $collection ? array_sum($allocation['receipts']) : $row->amount;
+            $ledger->timeline[] = ['entry' => (int) $row->entry, 'kind' => $collection ? 'collection' : (string) $row->kind,
+                'at' => (string) $row->created_at, 'amount' => $amount, 'courier' => $collection, 'refundCorrection' => $row->kind === 'reverse' && $kinds[$row->original] === 'refund'] + $ledger->recognized();
         }
         $ledger->corrections->complete();
         if ($append !== null) {
@@ -268,24 +272,29 @@ final class Ledger
     /**
      * Replayed facts after each verified event, for event-dated insights.
      *
-     * @return list<array{entry:int,kind:string,at:string,amount:?int,courier:bool,merchandise:int,fees:int,units:array<int,int>}>
+     * @return list<array{entry:int,kind:string,at:string,amount:?int,courier:bool,refundCorrection:bool,parcels:int,merchandise:int,fees:int,units:array<int,int>}>
      */
     public function timeline(): array
     {
         return $this->timeline;
     }
 
-    /** @return array{merchandise:int,fees:int,units:array<int,int>} */
+    public function reportedDay(): ?string
+    {
+        return $this->delivery?->status()['day'] ?? null;
+    }
+
+    /** @return array{parcels:int,merchandise:int,fees:int,units:array<int,int>} */
     public function recognized(): array
     {
         if ($this->book) {
             return $this->book->recognized();
         }
         if ($this->delivery === null || $this->delivery->outcome === null) {
-            return ['merchandise' => 0, 'fees' => 0, 'units' => []];
+            return ['parcels' => 0, 'merchandise' => 0, 'fees' => 0, 'units' => []];
         }
 
-        return ['merchandise' => $this->delivery->acceptedMerchandise(), 'fees' => (int) $this->delivery->status()['fee'],
+        return ['parcels' => (int) (array_sum($this->delivery->acceptedSkus()) > 0), 'merchandise' => $this->delivery->acceptedMerchandise(), 'fees' => (int) $this->delivery->status()['fee'],
             'units' => array_filter($this->delivery->acceptedSkus())];
     }
 

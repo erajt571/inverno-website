@@ -11,12 +11,12 @@ use Illuminate\Support\Facades\DB;
 final class SettlementQueue
 {
     /** @return array<string,mixed> */
-    public static function page(bool $countOnly = false): array
+    public static function page(bool $countOnly = false, string $source = ''): array
     {
         $book = RedxBook::read();
         $today = CarbonImmutable::now('Asia/Dhaka');
         $shipments = [];
-        $urgent = 0;
+        $urgent = $outstanding = $unverified = $expected = 0;
         // Only the projection attached to the latest immutable report can
         // supply the list. The writer always replays selected orders.
         $orders = DB::table('orders as o')->join('parcel_reports as r', 'r.order_id', 'o.id')
@@ -37,6 +37,13 @@ final class SettlementQueue
                 } elseif ($remaining === null && $row['expected'] > 0 && $row['day']) {
                     $due = CarbonImmutable::parse($row['day'], 'Asia/Dhaka')->addDays($book->days);
                 }
+                if ($source === '' || $order->source === $source) {
+                    $outstanding += $remaining ?? 0;
+                    if ($remaining === null && $row['expected'] > 0) {
+                        $expected += $row['expected'];
+                        $unverified++;
+                    }
+                }
                 $blocked = $book->blocked[$key] ?? null;
                 $overdue = $due && $due <= $today;
                 if ($blocked || $overdue) {
@@ -51,7 +58,9 @@ final class SettlementQueue
             }
         }
         if ($countOnly) {
-            return ['urgent' => $urgent];
+            return compact('urgent', 'outstanding', 'expected', 'unverified') + ['blocked' => count($book->blocked),
+                'open' => count(array_filter($book->batches, fn ($b) => in_array($b['status'], ['open', 'reopened'], true))),
+                'reviewed' => count(array_filter($book->batches, fn ($b) => in_array($b['status'], ['reviewed', 'estimated'], true)))];
         }
         $batches = $costs = [];
         foreach (array_reverse($book->batches, true) as $batch) {

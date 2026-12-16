@@ -69,7 +69,12 @@ final class StudioCommerceTest extends OrderTestCase
         $this->desk('settings', $change, $key)->assertOk()->assertJsonPath('settings.version', $settings['version'] + 1);
         $this->desk('settings', $change)->assertConflict();
         $this->desk('alert', ['alert' => 'pending', 'fingerprint' => 'x'])->assertStatus(422);
-        $this->desk('alert', ['alert' => 'pending', 'fingerprint' => str_repeat('a', 64)])->assertOk()->assertJsonPath('read', true);
+        $this->desk('alert', ['alert' => 'pending', 'fingerprint' => str_repeat('a', 64)])->assertConflict();
+        $rates = ['version' => 1, 'inside' => 9000, 'outside' => 12500];
+        $this->desk('rates', $rates, $key)->assertOk()->assertJsonPath('version', 2);
+        $this->desk('rates', $rates, $key)->assertOk()->assertJsonPath('version', 2);
+        $this->desk('rates', $rates)->assertConflict();
+        $this->desk('read', ['screen' => 'settings'])->assertJsonPath('rates.inside', 9000);
         $business = $this->desk('business', ['period' => '30d'])->assertOk()->assertHeader('Content-Type', 'text/csv; charset=UTF-8');
         self::assertTrue($business->headers->hasCacheControlDirective('no-store'));
         self::assertStringContainsString('"order_id","Stable internal order ID"', (string) $business->getContent());
@@ -80,7 +85,8 @@ final class StudioCommerceTest extends OrderTestCase
         $this->desk('business', ['period' => '30d'])->assertForbidden();
         $this->desk('read', ['screen' => 'insights'])->assertOk()->assertJsonPath('insights.views.enabled', false);
         DB::table('users')->where('id', 1)->increment('epoch');
-        $this->desk('settings', ['version' => $settings['version'] + 1] + $change)->assertUnauthorized();
+        $this->desk('rates', $rates, $key)->assertUnauthorized();
+        $this->desk('settings', ['version' => $settings['version'] + 1] + $change)->assertStatus(419);
     }
 
     public function test_private_lookup_confirmation_shortage_and_stale_owner(): void

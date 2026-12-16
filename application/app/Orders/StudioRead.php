@@ -16,6 +16,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 // Called inside an owner-authorized transaction. Return display fields only,
 // never persist contacts in Inertia history or include search text in a URL.
@@ -37,7 +38,7 @@ final class StudioRead
         return match ($input['screen'] ?? null) {
             'home' => $this->home(),
             'insights' => ['insights' => Insights::report($input)],
-            'settings' => ['settings' => StudioSettings::current(), 'settlementDays' => RedxBook::read()->days],
+            'settings' => ['settings' => StudioSettings::current(), 'rates' => DeliveryRates::current(), 'settlementDays' => RedxBook::read()->days],
             'offers' => [
                 'offers' => Offers::listing(),
                 'choices' => $this->stock(sale: true),
@@ -45,7 +46,7 @@ final class StudioRead
                 'compatibility' => Offers::advancedEnabled() ? Offers::compatibilityListing() : null,
             ],
             'orders' => $this->orders($input),
-            'payments' => $this->refunds($input['page'] ?? 1),
+            'payments' => $this->refunds($input['page'] ?? 1, $input['overdue'] ?? false),
             'settlements' => ['redx' => SettlementQueue::page()],
             'cases' => $this->cases($input['page'] ?? 1),
             'deliveries' => $this->deliveries($input['page'] ?? 1),
@@ -64,23 +65,49 @@ final class StudioRead
     /** @return array<string,mixed> */
     private function home(): array
     {
+        try {
+            $today = Insights::flows(['period' => 'today']);
+        } catch (HttpException $e) {
+            // Never show partial figures. Keep independent operational queues accessible.
+            if ($e->getStatusCode() !== 409) {
+                throw $e;
+            }
+            $today = null;
+        }
+        $payout = SettlementQueue::page(true);
         $queues = DB::table('orders')->whereIn('status', ['pending', 'confirmed', 'packed'])->groupBy('status')
             ->selectRaw('status, COUNT(*) as count')->pluck('count', 'status');
         $stock = $this->stock();
+        $conditions = $this->reminders($stock);
+        $settings = $conditions['settings'];
+        $alerts = $conditions['alerts'];
+        $pending = $conditions['pending'];
+        $confirmed = $conditions['confirmed'];
+        $low = $conditions['low'];
+
+        return ['settings' => $settings, 'alerts' => $alerts,
+            'reminders' => ['pending' => count($pending), 'confirmed' => count($confirmed), 'low' => count($low)],
+            'paymentReviews' => CorrectionJournal::pending()->count(), 'settlements' => $payout['urgent'], 'outstanding' => $payout['outstanding'],
+            'today' => $today === null ? null : ['net' => $today['sales']['net'], 'delivered' => $today['delivered_orders'], 'date' => $today['from']],
+            'overdueRefunds' => Ledger::queue()->where('f.due_since', '<=', now())->count(), 'counts' => $queues, 'cases' => $this->openCases()->count(), 'deliveries' => $this->pendingDeliveries()->count(), 'refunds' => Ledger::queue()->count(), 'issues' => count(array_filter($stock, fn ($v) => $v['issue'])),
+            'unknown' => count(array_filter($stock, fn ($v) => ! $v['blocked'] && ! $v['balance'] && $v['active'])),
+            'recent' => $this->orders(['state' => 'pending'], home: true)['rows']];
+    }
+
+    /** @param list<array<string,mixed>> $stock
+     * @return array<string,mixed> */
+    private function reminders(array $stock): array
+    {
         $settings = StudioSettings::current();
         $pending = $this->overdue(DB::table('orders as o'), 'pending', $settings)->orderBy('o.id')->pluck('o.id')->all();
         $confirmed = $this->overdue(DB::table('orders as o'), 'confirmed', $settings)->orderBy('o.id')->pluck('o.id')->all();
         $low = array_filter($stock, fn ($v) => $this->low($v, $settings['low_stock']));
         $short = array_filter($stock, fn ($v) => $v['issue']);
         $alerts = $this->alerts(['pending' => $pending, 'confirmed' => $confirmed,
-            'low' => array_map(fn ($v) => $v['sku'].':'.$v['balance']->available, array_values($low)),
-            'shortage' => array_map(fn ($v) => $v['sku'].':'.$v['held'], array_values($short))]);
+            'low' => array_map(fn ($v) => $v['sku'].':'.$v['balance']->revision.':'.$v['balance']->available, array_values($low)),
+            'shortage' => array_map(fn ($v) => $v['sku'].':'.$v['held'].':'.($v['balance']->revision ?? 'blocked'), array_values($short))]);
 
-        return ['settings' => $settings, 'alerts' => $alerts,
-            'reminders' => ['pending' => count($pending), 'confirmed' => count($confirmed), 'low' => count($low)],
-            'paymentReviews' => CorrectionJournal::pending()->count(), 'settlements' => SettlementQueue::page(true)['urgent'], 'counts' => $queues, 'cases' => $this->openCases()->count(), 'deliveries' => $this->pendingDeliveries()->count(), 'refunds' => Ledger::queue()->count(), 'issues' => count(array_filter($stock, fn ($v) => $v['issue'])),
-            'unknown' => count(array_filter($stock, fn ($v) => ! $v['blocked'] && ! $v['balance'] && $v['active'])),
-            'recent' => $this->orders(['state' => 'pending'], home: true)['rows']];
+        return compact('alerts', 'settings', 'low', 'pending', 'confirmed');
     }
 
     /** @param array{pending_hours:int,confirmed_hours:int} $settings */
@@ -102,6 +129,25 @@ final class StudioRead
     private function low(array $v, int $threshold): bool
     {
         return $v['active'] && $v['balance'] && ! $v['issue'] && $v['balance']->shortage === 0 && $v['balance']->available <= $threshold;
+    }
+
+    /** @return array<string,int> */
+    public function inventorySummary(): array
+    {
+        $threshold = StudioSettings::current()['low_stock'];
+        $physical = $available = $reserved = $shortage = $low = $unknown = $blocked = 0;
+        foreach ($this->stock() as $v) {
+            $balance = $v['balance'];
+            $reserved += $v['held'];
+            $physical += $balance->physical ?? 0;
+            $available += $v['active'] ? ($balance->available ?? 0) : 0;
+            $low += (int) $this->low($v, $threshold);
+            $unknown += (int) (! $balance && $v['active'] && ! $v['blocked']);
+            $blocked += (int) $v['blocked'];
+            $shortage += $balance->shortage ?? 0;
+        }
+
+        return compact('physical', 'available', 'reserved', 'shortage', 'low', 'unknown', 'blocked');
     }
 
     /** @return list<array<string,mixed>> */
@@ -140,6 +186,9 @@ final class StudioRead
     {
         abort_unless(in_array($alert, ['pending', 'confirmed', 'low', 'shortage'], true)
             && is_string($fingerprint) && preg_match('/\A[a-f0-9]{64}\z/', $fingerprint), 422);
+        $read = new self;
+        $current = array_column($read->reminders($read->stock())['alerts'], 'fingerprint', 'alert');
+        abort_unless(($current[$alert] ?? null) === $fingerprint, 409, 'Reminders changed. Refresh to review.');
         DB::table('alert_reads')->upsert([['alert' => $alert, 'fingerprint' => $fingerprint, 'read_at' => now()]], ['alert'], ['fingerprint', 'read_at']);
     }
 
@@ -182,17 +231,18 @@ final class StudioRead
     {
         abort_unless(is_int($page) && $page > 0 && $page < 10000000, 422);
         $rows = $this->pendingDeliveries()->orderBy('p.handed_over_at')->orderBy('o.id')
-            ->offset(($page - 1) * 20)->limit(21)->get(['o.id', 'o.reference', 'p.cod', 'r.state',
+            ->offset(($page - 1) * 20)->limit(21)->get(['o.id', 'o.reference', 'p.cod', 'p.handed_over_at', 'r.state',
                 'r.returning_units', 'r.missing_units', 'r.gross', 'r.expected', 'r.due']);
 
         return ['parcels' => $rows->take(20)->values(), 'more' => $rows->count() > 20, 'page' => $page];
     }
 
     /** @return array<string,mixed> */
-    private function refunds(mixed $page): array
+    private function refunds(mixed $page, mixed $overdue): array
     {
         abort_unless(is_int($page) && $page > 0 && $page < 10000000, 422);
-        $rows = Ledger::queue()->join('orders as o', 'o.id', 'f.order_id')
+        abort_unless(is_bool($overdue), 422);
+        $rows = Ledger::queue()->when($overdue, fn ($q) => $q->where('f.due_since', '<=', now()))->join('orders as o', 'o.id', 'f.order_id')
             ->orderBy('f.due_since')->orderBy('o.id')->offset(($page - 1) * 20)->limit(21)
             ->get(['o.id', 'o.reference', 'o.status', 'f.due_since', 'f.refund_due']);
 

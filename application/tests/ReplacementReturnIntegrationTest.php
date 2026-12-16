@@ -254,15 +254,23 @@ final class ReplacementReturnIntegrationTest extends OrderTestCase
         ]);
     }
 
+    private function assertRecognition(int $merchandise, int $fees, int $units): void
+    {
+        $facts = Ledger::read(DB::table('orders')->find($this->orderId))->recognized();
+        self::assertSame([$merchandise, $fees, $units], [$facts['merchandise'], $facts['fees'], array_sum($facts['units'])]);
+    }
+
     public function test_correction_golden_a_verified_late_payment_poisha_bounds_and_sql_guards(): void
     {
         $this->seedDelivered(advance: 128000);
         $physical = $this->physicalHistory();
+        $this->assertRecognition(120000, 8000, 1);
         $command = $this->correction(2, 10000, 118000);
         $result = $this->send($command);
         self::assertSame([128000, 118000, 10000, 0], [$result['total'], $result['net'], $result['due'], $result['refund']]);
         $this->send(['action' => 'receipt', 'method' => 'bank', 'amount' => 10000, 'reason' => 'late']);
         self::assertSame(0, $this->studio()['due']);
+        $this->assertRecognition(120000, 8000, 1);
         $this->send($this->correction(2, 117999, 1));
         $this->denied(409, fn () => $this->correction(2, 2, 0));
         $this->send($this->correction(2, 1, 0));
@@ -303,10 +311,12 @@ final class ReplacementReturnIntegrationTest extends OrderTestCase
         $this->step($child, 'resolve');
         $physical = $this->physicalHistory();
         $parent = $this->studio()['cases'][0];
+        $this->assertRecognition(0, 16000, 0);
         DB::statement('SET timestamp = UNIX_TIMESTAMP() + 259200');
         try {
             $result = $this->send($this->correction($refund['entry'], 10000, 90000));
             self::assertSame([16000, 116000, 90000, 26000, 10000], [$result['total'], $result['paid'], $result['returned'], $result['net'], $result['refund']]);
+            $this->assertRecognition(0, 16000, 0);
             $studio = $this->studio();
             self::assertSame($parent, $studio['cases'][0]);
             self::assertSame('financial', $studio['cases'][1]['stage']);

@@ -4,6 +4,7 @@ namespace App\Http;
 
 use App\Catalogue\EditionLibrary;
 use App\Catalogue\Shop;
+use App\Orders\DeliveryRates;
 use App\Pricing\Offers;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\Request;
@@ -166,7 +167,7 @@ final class Storefront
     {
         $label = ['about' => 'About Inverno', 'contact' => 'Contact us', 'delivery' => 'Delivery & payment', 'exchange' => 'Returns & exchanges', 'privacy' => 'Privacy', 'terms' => 'Terms', 'track' => 'Track an order', 'help' => 'Help & FAQs'][$topic] ?? abort(404);
 
-        return $this->page($label, '/care/'.$topic, compact('label', 'topic'));
+        return $this->page($label, '/care/'.$topic, compact('label', 'topic') + ['rates' => $topic === 'delivery' ? DeliveryRates::current() : null]);
     }
 
     public function sitemap(): Response

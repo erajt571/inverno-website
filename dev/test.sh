@@ -15,4 +15,6 @@ set -- --fail-on-warning --fail-on-risky --fail-on-skipped --fail-on-empty-test-
 vendor/bin/phpunit "$@" --group empty-order-history tests
 vendor/bin/phpunit "$@" --group studio-upgrade tests
 vendor/bin/phpunit "$@" --group finance-upgrade tests
-vendor/bin/phpunit "$@" --exclude-group empty-order-history --exclude-group studio-upgrade --exclude-group finance-upgrade tests
+vendor/bin/phpunit "$@" --exclude-group empty-order-history --exclude-group studio-upgrade --exclude-group finance-upgrade --exclude-group p5-operations tests
+# P5A suites run in their own processes: the main group already sits near the pinned 128M limit.
+vendor/bin/phpunit "$@" --group p5-operations tests

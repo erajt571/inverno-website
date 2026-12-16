@@ -19,11 +19,14 @@ use LogicException;
 use Monolog\Level;
 use Monolog\LogRecord;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Process\Process;
 
 // P5A checkpoint A1: abuse resistance, trusted proxies, bounded transient cleanup,
 // privacy-minimized diagnostics, truthful health and outbox lifecycle.
+// Own PHPUnit run after the main group, which already sits near the pinned 128M limit.
+#[Group('p5-operations')]
 final class OperationsSafetyTest extends OwnerTestCase
 {
     private const SHOP = 'https://shop.inverno.test';

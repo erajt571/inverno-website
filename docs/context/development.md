@@ -881,3 +881,12 @@ Planning snapshot: 3222feb025087c9b040c65db34a351c42954c461
 - Exact-head hosted Foundation 49748411470 job 153253562138 success on 1e340d64 including detection control, pinned SQL, Studio Chrome, storefront and teardown. P4F development gate passed after corrections. No outstanding local implementation or known blocking P4F defect. This verdict is independent only for Claude's delta. Proceed under the existing P4G approval.
 
 Planning snapshot: ffc4fd96f5b8eb59a81c27756119ce6a7847d46d
+
+## 2026-12-16 — P4G checkpoint 1 of 2, publication and media contracts (Codex)
+
+- Resumed after usage interruption at live d388c8a and verified P4F remote 1e340d64, Draft #10, Foundation 49748411470 success. Only development changed since owner approval ffc4fd96. Preserved the uncommitted work and finished migration 026 verification and tests. Exclusive writer. Pushed and verified origin/codex/p4-business-operations 2d462ca6d6dedf915988b4a4c150de6b668727fe.
+- Immutable private revisions and published pointer, current product editions and combinations, rights, hashes, fallback, approved copy, signed review bound to policy version and epoch, operation replay, stale refusal, archive interlock, content-only restore. Ordered collections/looks use persistent keys separate from catalogue scopes. No commercial or historical mutation. Private bounded asynchronous MOV/MP4 workflow, ready-only clips, no audio, retention checks and worker notes in docs/p4g-publication.md. Worker opt-in remains off.
+- Reconciled failed pre-interruption tests. Staged originals under file lock before database mutation, supplied the synthetic policy row for the competing-lock test, verified rate limit and duplicate film retry. Migration 026 up, Pint, PHPStan clean, TEST_FILM_WORKER=1 PublicationTest 10 tests / 722 assertions passed with synthetic FFmpeg AVC source, 480/720/1080 conversion and privacy, damaged media, archive, competing product/stock/policy/site locks, stale proof, replay, failed/retried jobs and retained history. Gitleaks passed. No actual media or live data.
+- Still to do in checkpoint 2 under existing authorization: Studio and storefront integration, conditional BxGy copy, responsive journeys, final pinned pipeline and exact hosted Foundation. Physical formats, verified rights, worker and host qualification, legal consistency, launch and independent P4 exit remain gated. No merge, activation, deployment, spend or P5/P6.
+
+Planning snapshot: d388c8a10286719469a312b328e2509de5b23dd8

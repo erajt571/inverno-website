@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Http\Proxies;
 use Illuminate\Session\DatabaseSessionHandler;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Session;
@@ -19,6 +20,7 @@ final class AppServiceProvider extends ServiceProvider
             || config('session.block_store') !== 'database' || config('session.block') !== true) {
             throw new LogicException('Studio requires the shared database cache, limiter and session locks.');
         }
+        Proxies::allowlist();
 
         // Keep encrypted session payload, last activity and owner association only.
         Session::extend('private-database', fn () => new class(DB::connection(), 'sessions', config('session.lifetime'), app()) extends DatabaseSessionHandler

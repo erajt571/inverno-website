@@ -3,7 +3,9 @@
 namespace App\Console\Commands;
 
 use App\Catalogue\Film;
+use App\Operations\Heartbeat;
 use Illuminate\Console\Command;
+use Throwable;
 
 final class PrepareFilm extends Command
 {
@@ -13,7 +15,14 @@ final class PrepareFilm extends Command
 
     public function handle(): int
     {
-        $this->info(Film::work() ? 'Film attempt finished. Check Studio for its result.' : 'No film waiting.');
+        try {
+            $worked = Film::work();
+        } catch (Throwable $e) {
+            Heartbeat::failed('film', 'error');
+            throw $e;
+        }
+        Heartbeat::ok('film');
+        $this->info($worked ? 'Film attempt finished. Check Studio for its result.' : 'No film waiting.');
 
         return self::SUCCESS;
     }

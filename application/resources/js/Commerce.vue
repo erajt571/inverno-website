@@ -89,6 +89,7 @@ type Page = {
   today: {date:string; net:number; delivered:number} | null
   outstanding: number
   overdueRefunds:number
+  service: { state: string; title: string; action: string } | null
   settings: Reminders
   settlementDays: number
   reminders: { pending: number; confirmed: number; low: number }
@@ -348,6 +349,9 @@ onMounted(() => {
               <section>
                 <h2>To do</h2>
                 <div class="card stack">
+                  <p v-if="data.service" class="strip risk" role="status">
+                    <span>{{ data.service.title }}<em>{{ data.service.action }}</em></span>
+                  </p>
                   <a v-if="data.overdueRefunds" href="/payments?overdue=1" class="strip risk">
                     <span>Overdue refunds</span><b>{{data.overdueRefunds}}</b> ↗
                   </a>

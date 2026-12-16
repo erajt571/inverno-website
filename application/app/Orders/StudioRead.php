@@ -10,6 +10,7 @@ use App\Finance\Ledger;
 use App\Finance\RedxBook;
 use App\Finance\SettlementQueue;
 use App\Inventory\Inventory;
+use App\Operations\Status;
 use App\Pricing\Agreement;
 use App\Pricing\Offers;
 use Carbon\CarbonImmutable;
@@ -91,7 +92,7 @@ final class StudioRead
             'today' => $today === null ? null : ['net' => $today['sales']['net'], 'delivered' => $today['delivered_orders'], 'date' => $today['from']],
             'overdueRefunds' => Ledger::queue()->where('f.due_since', '<=', now())->count(), 'counts' => $queues, 'cases' => $this->openCases()->count(), 'deliveries' => $this->pendingDeliveries()->count(), 'refunds' => Ledger::queue()->count(), 'issues' => count(array_filter($stock, fn ($v) => $v['issue'])),
             'unknown' => count(array_filter($stock, fn ($v) => ! $v['blocked'] && ! $v['balance'] && $v['active'])),
-            'recent' => $this->orders(['state' => 'pending'], home: true)['rows']];
+            'recent' => $this->orders(['state' => 'pending'], home: true)['rows'], 'service' => Status::owner()];
     }
 
     /** @param list<array<string,mixed>> $stock

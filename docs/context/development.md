@@ -1328,3 +1328,59 @@ Failed and invalid iterations are retained:
 - No merge, deployment, activation, provider contact, real data, B2 or P6. PR #12 stays draft pending independent B1-R review and an explicit exact-head merge approval.
 
 Planning snapshot: 0b339fc6cd41aacb15292085f57195de957cb8f6
+
+## 2026-12-17 — P5B B2 checkpoint I: P5A residuals and B1-R audit findings corrected; B2 methodology declared (Claude Code Opus, exclusive writer)
+
+- Read context/live d5688f2fce36f6c6e5d1b9aaa4441a1b66a8b18f (protocol ca2dbcb, planning 88d3b2f, development ba08ccb, Studio f400979, architecture bc8774c, integrated audit 4bbd80c, baseline e934e81). Rechecked before publication: unchanged.
+- Approval: the owner-approved "P5B B2 — Consolidated Implementation and P5 Exit Verification" assignment.
+- Refs: draft PR #12, branch codex/p5b-experience. B1-R head ec9975c → checkpoint I head 1de802dab4b8f2ea256455b570ef66fad8a57435 (tree 57f500307ede281daad5021f5a1f04b45d0c6537). PR base main 9215548.
+
+### P5A residuals
+
+- Minor 1: `FirstOwner::issue()` refuses while a restore is unfinished, and `studio:enrol` reports it.
+- Minor 2: archive reads accumulate to the exact length and fail closed on damage.
+- Minor 3: archive handles are released exactly once, before cleanup, and the original failure is kept.
+- Minor 4: restore targets and cleanup enumerate every entry with scandir, normalise aliases, refuse "..", and never follow links. 17 unsafe targets are tested.
+- Note 1: malformed film metadata is an explicit media failure in `catalogue:audit`.
+- Note 2: the runbook now separates repository-derived artifacts, privately custodied prepared sources and imported media.
+- Note 3: `p5-restore-safety` runs standalone (`dev/restore-safety.sh`, its own CI step). Locally: 11 tests, 628 assertions.
+- The packet will include the four migrations that were omitted before.
+
+### B1-R findings
+
+- M-01: every harness writes a provenance record, and `p5bEvidence.mjs` runs them. Task JSON is written per width.
+- M-02: text-shadow, decoration and stroke are suppressed while sampling. Expected, captured and skipped samples are asserted, and minimums below the requirement are recorded. Pre-commit reading: 96 samples, lowest 5th percentile 4.57:1. The minimum is 4.22:1 on "Inverno / A knitwear study" at 1440. It is left to P6 manual follow-up (MD-04), with no design change.
+- M-03: section and width allowlists, coverage, offscreen focus and exemption records are asserted.
+- M-04: `film.php` and `edition.php` exit 1 on bootstrap, connection and fixture failures (`dev/fixture-failures.sh`, in CI).
+- M-05: the documentation is corrected. AUD-05 now has its own test for the confirmed-order invariant.
+- N-01: the drawer has 16 focusable descendants plus the dialog.
+- N-02: wording separates activation from passive autoplay. A Studio error control was added.
+- N-03: lookup keys are passed explicitly, HTTP failures are collected, and the runner stops only the server it started. The 3,528 ms 390 LCP was the first page against a cold server, and is re-measured in checkpoint II.
+
+### Negative controls
+
+- `dev/b2-negative.php`: 14 controls in temporary copies, each failing with its intended message: all 14 pass on the final code (minor1 to minor4, note1, note3, media-film-limit and aud05-prune-releases).
+- `dev/b2-harness-controls.mjs`: 5 contrast-harness controls plus a baseline. Keeping the shadow reproduces B1-R's 5.01 and 4.28.
+- M-03: 6 allowlist controls. N-02: the Studio console-error control.
+
+### Verification
+
+- The first local pinned pipeline failed the new AUD-05 test. It fixed the Home count at 1, and the suite's shared database had 16 overdue confirmed orders. The test is corrected, and the failure is recorded in the review.
+- A second run reused a stale sql container and is not counted. A third, on a fresh database, ran out of memory in the main group, which was already at 122.5 MB in B1-R. The AUD-05 test now runs in its own `p5b-b2` process. The limit is unchanged.
+- Local pinned pipeline on a fresh database: exit 0. 312 tests and 35,306 assertions. Pint 222 files, PHPStan clean, and the audits and fixture-failure checks pass. Peak memory: 122.5 MB in the main group and 126.5 MB in p5-restore-safety, so little headroom.
+- Hosted Foundation at the exact head: Foundation run 50080884634, job 154401006733: success. 312 tests and 33,888 assertions in the pipeline, plus the standalone restore-safety step (11 tests, 628 assertions). The merge tree matches head tree 57f5003.
+- Pint, PHPStan and gitleaks (working tree and committed range): clean. The commit hook and `dev/secrets.sh` covered 3 commits from origin/main, with the synthetic credential rejected (42). The push went out before the range scan finished: its first attempt failed on a Git Bash path rewrite and was rerun clean after the push.
+- Evidence harnesses at the exact head: `p5bEvidence.mjs` ran visual, experience, tasks-390 and tasks-320 at 1de802d: exactHead true, nothing dirty, all exit 0. 45 audits, 99 overlay samples, 0 skipped, lowest 5th percentile 4.57:1 and minimum 4.22:1 (same text). Drawer: 16 focusable descendants at 390 and 1440. No faults. All 7 owner tasks pass at both widths. Visual LCP: 3,152 ms on the first cold page at 390, 180–420 ms for the rest.
+
+### Methodology declared before measurement
+
+- `docs/p5b-performance.md` sections 1–3 and the `dev/bench` harness are committed in this checkpoint, before any benchmark measurement. Budgets: A07, with 30 % headroom.
+- `docs/p6-qualification.md`: the P6 checklist. Nothing in it has been carried out.
+
+### Limits and next step
+
+- No merge, deployment, activation, provider contact, real data, load on shared hosting, live restore, or production capacity or RPO/RTO claim.
+- Host, commercial, legal, rights, custody, device, AUD-01 and launch gates are unchanged. PR #12 stays draft.
+- Next: checkpoint II benchmark on the isolated `inverno-bench` stack.
+
+Planning snapshot: d5688f2fce36f6c6e5d1b9aaa4441a1b66a8b18f

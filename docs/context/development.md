@@ -1384,3 +1384,77 @@ Planning snapshot: 0b339fc6cd41aacb15292085f57195de957cb8f6
 - Next: checkpoint II benchmark on the isolated `inverno-bench` stack.
 
 Planning snapshot: d5688f2fce36f6c6e5d1b9aaa4441a1b66a8b18f
+
+## 2026-12-17 — P5B B2 checkpoint II: SafeLog channel defect fixed; benchmark, lab and resilience measured against the declared budgets (Claude Code Opus, exclusive writer)
+
+- Read context/live e7b709b1b04434a2e9b91531a58656bc6b39445a (protocol ca2dbcb, planning 88d3b2f). Rechecked before publication: unchanged.
+- Approval: the owner-approved "P5B B2 — Consolidated Implementation and P5 Exit Verification" assignment.
+- Refs: draft PR #12, branch codex/p5b-experience.
+  - Checkpoint I head 1de802d.
+  - Pre-measurement corrections 92ca742aa33887a17ce2e8b5b018629d0003c5bd (tree fe2bb53).
+  - Results head ec934c9ab69938f859000301d23c2fb6353cc467 (tree a3402d3).
+  - PR base main 9215548.
+
+### Found before measurement: SafeLog never ran through the log channel
+
+- `SafeLog` did not implement Monolog's `ProcessorInterface`, so Laravel could not build the only log channel. Every log call fell back to the emergency logger, which writes full messages, context and traces to `storage/logs/laravel.log`.
+  - The fixture's copy had reached 47.5 MB. It holds synthetic test output only.
+  - The defect dates from P5A A1 (08df1f2).
+  - Whether real data ever reached such a file is not established, but P5 used synthetic data and no deployment exists.
+- Fix: the processor implements the interface.
+  - New BoundaryTest through the configured channel. It failed before the fix and passes after it.
+  - New negative control: `safelog-channel`.
+- Harness corrections before measurement, at 92ca742: clean cold readings, race and outage pieces through the reviewed publish path, film approval before the first workload, the declared resilience procedures, and results written on failure. Recorded in `docs/p5b-performance.md` 1.8.
+- Hosted Foundation for 92ca742: run 50090163532, job 154433891198, success. Merge tree matches fe2bb53.
+
+### Measured at 92ca742
+
+All on the isolated `inverno-bench` stack: app and database 1 CPU and 1 GiB each, loopback only, synthetic data. The main run recorded `exactHead: true` with nothing dirty. Every run is reported, with none repeated selectively.
+
+- **Server TTFB.** No errors in any workload.
+  - Dynamic p95: W10 68.6 ms, W25 75.4 ms, W50 244.3 ms, 15-minute steady 76.7 ms, burst 234.4 ms, overlap 74.4 ms, clip 83.6 ms. All met with headroom (budget 600 ms).
+  - Cacheable p95 at most 99.1 ms (budget 300 ms).
+  - Highest single responses: 1,142.6 ms (W50) and 1,980.2 ms (burst).
+- **Checkout writes.** Placement p95 444.6 ms, confirmation p95 498.6 ms, overlap placement p95 178.2 ms. All met with headroom (budget 1.5 s).
+- **Races.** 50 rounds for 1–5 simultaneous buyers, all passing, with 110 confirmed and 40 left pending as the unit counts require.
+- **Invariants.** They held after every step, and all 7 negative-control perturbations failed as intended.
+- **Overlap.**
+  - The backup ran during load in 4,663 ms: 702 media objects, 163.0 MB. It verified with the offline key.
+  - The film worker pass was a no-op (no film waiting).
+- **Database restart.** 34 fast 500s over 3.6 s, then no errors in the final 60 s. No manual step was needed.
+- **Database stopped during a checkout: not met as declared.**
+  - No response within 10 s.
+  - The diagnostic probe read `/health` 503 at 15.4 s, `/shop` 500 at 15.4 s and checkout 500 at 30.8 s. Docker name lookups take about 3.9 s each, and there is no connect timeout.
+  - No partial order. The identical retry placed one order (204). The replay answered 204, and stock was unchanged.
+- **Lab** (Edge, no network delay, 5 loads per profile):
+  - Phone LCP max 1,880 ms: met, without headroom.
+  - Desktop LCP max 700 ms.
+  - CLS about 0.
+  - Interaction max: phone 216 ms, not met (one load; median 120 ms). Desktop 72 ms. Desktop ratio 2: 160 ms.
+- **Transfer** at gzip-6:
+  - Phone 510,851 bytes: met, without headroom.
+  - Desktop 370,161 bytes.
+  - Desktop ratio 2: 697,797 bytes, not met. It is mostly the two 1440 opening photographs.
+  - Public JavaScript: 7,633 bytes.
+  - A ratio-3 phone fetches the 720 film cut (1,391,769 bytes), not the 480 cut (705,086 bytes).
+- **Results document.** `docs/p5b-performance.md` section 4. The tables are printed by `dev/bench/report.mjs` from the raw results, which stay local-only.
+
+### Dispositions
+
+- No product code changed in response to the readings.
+- P6 items carried: MD-02 (cut selection and real-image transfer), HO-02 (where stderr goes) and HO-06 (database failure timing, with a connect timeout if the database is remote).
+- The review summary is in `docs/p5b-review.md`.
+
+### Verification of the results commit
+
+- Commit hook gitleaks: clean.
+- `dev/secrets.sh` over the new commit: clean, with the synthetic credential rejected (42). Its first attempt failed on the Git Bash path rewrite again and was rerun with path conversion off before the push.
+- Hosted Foundation for ec934c9: run 50105292619, job 154487433838: success. 313 tests and 33,903 assertions in the pipeline, plus the standalone restore-safety step (11 tests, 628 assertions). The merge tree matches head tree a3402d3.
+
+### Limits and next step
+
+- No merge, deployment, activation, provider contact, real data, shared-host load, live restore, or production capacity or RPO/RTO claim. Portable-lab readings only.
+- All host, device, commercial, legal, rights, custody, AUD-01 and launch gates are unchanged. PR #12 stays draft.
+- Next: checkpoint III, the final integrated regression and P5 exit traceability, then the sanitized audit packet for ec9975c..final.
+
+Planning snapshot: e7b709b1b04434a2e9b91531a58656bc6b39445a

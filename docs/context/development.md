@@ -1193,3 +1193,33 @@ Planning snapshot: 1ca1df299ef552783b39e2026ea50b9911312fc0
 Planning snapshot: c6f3ef3c7a6e7d1edf6b0b0ab43d91175c1105b3
 
 Planning snapshot: c6f3ef3c7a6e7d1edf6b0b0ab43d91175c1105b3
+
+## 2026-12-17 — P5A closed: PR #11 merged at the accepted head (Claude Code Opus)
+
+- **Context:** read at 8c0d071, which records Eraj's explicit approval of the merge. Since 3136268 there have been two planning entries: 42726ca recorded independent acceptance by Gemini and GPT, and 8c0d071 recorded the merge and the P5B B2 cleanup approval. No other document changed.
+- **Pre-merge verification (all matched; no discrepancy):**
+  - PR #11 head 884d7f85e21744b3ac11ff340dc21f3852da68f2 and base e43fa51c7dff7eed858bbefa35f021d669972d7a; main was still at e43fa51.
+  - Head tree 99c886aedd548eebd6010aa6b9a5862f98e5b2f4, the accepted tree.
+  - Foundation run 49993837642 succeeded on that exact head.
+  - No commits on the branch after the head; the PR was mergeable and clean.
+- **Merge:** the PR was marked ready, then merged with a merge commit as for PR #10 (`gh pr merge --merge --match-head-commit 884d7f8`). Merge commit 9215548ed76088e9aad4e0208ba0e7e7ca573490, with parents e43fa51 and 884d7f8. PR #11 is now MERGED (2026-12-17T07:05:28Z).
+- **Post-merge verification:**
+  - main is 9215548. Its tree is 99c886aedd548eebd6010aa6b9a5862f98e5b2f4, identical to the accepted tree, with no diff from 884d7f8.
+  - Foundation triggers only on pull_request, so no run applies to main. The exact-tree evidence of run 49993837642 remains valid, and nothing was re-run.
+- **Preserved:**
+  - **Approved P5B B2 cleanup.** These are Gemini's minor items 1–4 and notes 1–3, done with focused tests and full checkpoint verification before production qualification:
+    - FirstOwner unfinished-restore issue guard;
+    - Archive exact reads and exception-safe handle cleanup;
+    - scandir, empty-path and symlink root safety;
+    - malformed film metadata diagnostic;
+    - prepared-source custody wording;
+    - standalone test fixture.
+
+    Relevant packets must include the omitted migrations.
+  - **External qualification gates:** all still open. These cover the real host restore, filesystem behaviour, custody epoch, devices, legal, rights, stock and launch.
+  - **Continuity protocol v2:** unchanged.
+- **Not done:** no corrections were implemented, P5B was not started, and nothing was procured, deployed, imported or activated. The `codex/p5-readiness` branch was left in place. Stopped after P5A closure, ready for a fresh GPT conversation and the finalized P5B task.
+
+Planning snapshot: 8c0d07166a573a16f47bdf94b4c56c0a6b26b927
+
+Planning snapshot: 8c0d07166a573a16f47bdf94b4c56c0a6b26b927

@@ -35,9 +35,15 @@ final class Archive
             throw new BackupFailure('disk');
         }
         $archive->handle = $handle;
-        $archive->hash = hash_init('sha256');
-        [$archive->state, $header] = sodium_crypto_secretstream_xchacha20poly1305_init_push($key);
-        $archive->write($header);
+        try {
+            $archive->hash = hash_init('sha256');
+            [$archive->state, $header] = sodium_crypto_secretstream_xchacha20poly1305_init_push($key);
+            $archive->write($header);
+        } catch (\Throwable $e) {
+            // The caller never receives this archive, so it cannot discard it: release it here.
+            $archive->discard();
+            throw $e;
+        }
 
         return $archive;
     }

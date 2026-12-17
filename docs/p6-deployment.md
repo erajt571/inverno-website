@@ -1,0 +1,98 @@
+# P6 deployment preparation
+
+Preparation only. Nothing here has been deployed, procured, registered or activated. Each step that changes a live system needs its own explicit approval from the owner at an exact commit. The general recipe is [the P5A runbook, section 12](p5a-operations.md#12-staging-and-deployment-recipe-private-manual). This document adds the release artifact, the host layout and the P6 checks.
+
+Roles: the **business owner** approves and supplies facts. The **technical custodian** (Eraj) holds keys, recovery and backups and runs every host step. The **writer** (Claude Code) prepares tooling and evidence.
+
+## 1. Host names (proposal)
+
+getinverno.com is registered (owner-confirmed, planning 2026-12-18). The charged amount, renewal settings, DNS, TLS and registrar configuration are not yet verified, and brand clearance is not certified. DNS and deployment are not authorised. The host names below are the plan for that domain.
+
+| Name | Use | Setting |
+|---|---|---|
+| `getinverno.com` | Shop, checkout, private status, `/health` | `SHOP_HOST` |
+| `www.getinverno.com` | Redirect to `getinverno.com` at the web server. The application does not answer it | — |
+| `studio.getinverno.com` | Studio and the passkey relying party | `STUDIO_HOST`. Final before the first owner enrolment (PK-01). A later change needs every passkey enrolled again |
+
+DNS for both application names stays DNS-only by default, with TLS at the origin (build baseline B06). A public media name stays reserved for the separate R2 decision. This release does not use one.
+
+## 2. Layout on a shared host
+
+```
+~/inverno/
+  releases/<commit>/     one unpacked artifact per release (read-only once staged)
+  shared/.env            from application/.env.production.example, real values from the secret store
+  shared/storage/        storage/ for every release: private media, logs, framework cache
+  current -> releases/<commit>
+```
+
+The document root for both host names is `~/inverno/current/public`. If the panel cannot point a domain outside `public_html`, replace `public_html` with a link to `~/inverno/current/public`, and first confirm that the host follows links there. `.env`, `storage/`, `BACKUP_PATH` and every release folder stay outside the document root.
+
+`BACKUP_PATH` is a folder on a different disk or mount from the database and media (`ops:probe` reports `backup-device`).
+
+## 3. Build the release artifact
+
+From a clean checkout, at the reviewed commit:
+
+```sh
+sh dev/release.sh <commit>
+```
+
+It builds that commit's committed `application/` folder, never the working tree, in the pinned image (PHP 8.4.28, Node 24.24.0, npm 11.21.3). It installs the locked Composer packages without development packages and runs the platform and security audits, builds the assets, and removes `node_modules`, tests and every `.env` file. The output is `local-only/releases/inverno-<12 hex>.tar.gz` and its `.sha256`. Inside the archive, `RELEASE.json` names the commit, tree, runtime versions and lockfile hashes, and `SHA256SUMS` lists every file. Nothing is uploaded.
+
+## 4. Stage on the host
+
+Copy the archive, its `.sha256` and `dev/install-release.sh` to the host over SSH or SFTP. Then:
+
+```sh
+INVERNO_APPROVED_COMMIT=<commit> sh install-release.sh ~/inverno inverno-<12 hex>.tar.gz
+```
+
+It refuses unless the archive's checksum, every file in `SHA256SUMS` and the commit in `RELEASE.json` match the approved commit. It unpacks into `releases/<commit>`, links the shared `.env` and `storage/`, and runs `php artisan ops:probe` from the new release. The live release is not touched. If `releases/<commit>` already exists, it is reused as it is, without re-verification (an open integrity concern, see the P6 development record).
+
+## 5. Read-only host probe (HO-02, HO-06, RS-04)
+
+```sh
+php artisan ops:probe            # or --json for the evidence file
+php artisan ops:probe --durability
+```
+
+Each line is `ok`, `gap` or `check`. The probe reads PHP, extensions, GD formats, process start, memory and post limits, the connect timeout, the database host lookup time, connect time, database version, the TRIGGER grant, engine and connection limits, free space and the backup disk's device, and the FFmpeg and ffprobe versions. A `check` line is something the CLI cannot see: the web server's PHP, cron, TLS and HTTP/2, where stderr goes, and the plan's limits. It exits 1 while any `gap` remains.
+
+It writes nothing to the database, because its reads run in a `READ ONLY` transaction that is rolled back. It sends nothing anywhere except to the configured database, and it prints no key, password, user, host name, database name or path. Only `--durability` writes. It creates one 4 KiB file in a new folder inside `BACKUP_PATH`, syncs it, renames it, syncs the folder, removes both and reports whether each step worked (RS-04). It is not a load test (HO-04).
+
+## 6. Database settings (HO-06)
+
+- `DB_HOST=localhost`, or an address. The connect timeout does not cover a name lookup. In the B2 bench, a lookup of a stopped service took about 7.7 s per attempt. `ops:probe` reports `db-lookup`.
+- `DB_CONNECT_TIMEOUT=3` (the default, inside the proposed 3–5 s). Without it the driver waits about 30 s per attempt.
+- `FailFastConnector`: after one connect fails as unreachable, the rest of that request fails at once. Without it, Laravel's two retries made one query wait four timeouts, and `/health` took 12.2 s at a 3 s timeout. In the portable test, `/health`, `/shop` and a checkout placement each answer in about 3.1 s (503, 500, 500). The identical placement after recovery then creates exactly one order (`DatabaseOutageTest`).
+- On the host, HO-06 is measured on isolated staging with its own database. Never stop a shared provider database.
+
+## 7. Cron
+
+```
+* * * * * cd $HOME/inverno/current && php artisan schedule:run > /dev/null
+```
+
+Standard output is discarded. Errors still reach the cron mail of the custodian's account. Backups (`BACKUP_ENABLED`), the film worker (`FILM_WORKER`) and retention stay off until their own gates (RS-01, MD-01).
+
+## 8. Deployment, only with approval
+
+In the approved window, in this order:
+
+1. Run `ops:backup`, then verify it off the server with `ops:restore --verify-only` (P5A section 10).
+2. Run `php artisan down` from the current release.
+3. Run `php artisan migrate --force` from the staged release, with the migration user's credentials supplied for that command only.
+4. Set `APP_RELEASE=<commit>` in `shared/.env`. Then run `INVERNO_APPROVED_COMMIT=<commit> sh install-release.sh ~/inverno <archive> --switch`, which repoints `current` in one rename. It refuses, and leaves `current` unchanged, if the probe reports a gap or cannot run (`dev/install-release-test.sh`).
+5. Run `php artisan config:cache` and `php artisan up` from `current`.
+6. Check `/health` (200), `php artisan ops:status` and `php artisan ops:probe`. From outside, run `curl -sS -o /dev/null -w '%{http_version} %{http_code}\n' https://getinverno.com/health`.
+
+Checkout stays closed (`CHECKOUT_ENABLED=false`) until commerce activation (LG-04).
+
+## 9. Rollback
+
+If no migration ran, repoint `current` at the previous release in one rename (`ln -sfn releases/<previous> ~/inverno/current.next && mv -T ~/inverno/current.next ~/inverno/current`). Then set `APP_RELEASE` back and rerun `config:cache`. If a migration ran, follow P5A section 12.4: prefer a forward fix, or restore the pre-deploy backup into a new database. Never run `migrate:rollback` on populated data.
+
+## 10. Still gated
+
+DNS, TLS and registrar verification for the registered domain, host procurement (enquiries sent; replies pending), every G2 item on the host, devices (G3), owner facts and cutover (G4), and legal, payment, rights, activation and launch (G5). See [the checklist](p6-qualification.md).

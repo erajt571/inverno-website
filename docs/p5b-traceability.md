@@ -19,7 +19,7 @@ Each row names the build baseline S13 decision, the accepted phase evidence and 
 | INV-01 | First confirmation reserves | P3E. WorkflowTest `test_competing_confirmations_last_unit_and_atomic_direct_instagram_failure` | B1 T1 |
 | 01-08 | Direct count | P3A–P3C. InventoryTest `test_unknown_zero_audited_changes_and_exact_replay`; StudioCommerceTest `test_verified_count_and_batch_final_checks` | AUD-01 real stock gate |
 | 06-03 | Guest status | P3F. StorefrontCommerceTest `test_current_status_and_historical_receipt_after_edit_and_cancel` | B1 private status after checkout |
-| 04-03 | Delivery estimate starts at owner confirmation (draft 2–3 / 3–5 days, subject to REDX feasibility) | No delivery-time estimate exists in code. P3F WorkflowTest `test_policy_and_fee_move_together_only_on_recalculation` covers the delivery fee only, not timing. | Gate: P6 verified REDX zone and timing. No pass claimed. |
+| 04-03 | Delivery estimate starts at owner confirmation (draft 2–3 / 3–5 days, subject to REDX feasibility) | No delivery-time estimate exists in code. P3F WorkflowTest `test_policy_and_fee_move_together_only_on_recalculation` covers the delivery fee only, not timing. | Gate: P6 OF-04, verified Dhaka and outside-zone map and REDX timing. No pass claimed. |
 | 04-06 | COD and manual bKash gated | AdvancedIntegrationTest `test_synthetic_http_checkout_status_studio_compatibility_and_inactive_public_activation` | Gate: compliant payment channel; personal bKash stays disabled |
 | 04-05 | Verified advance and balance | P4A. FinanceTest `test_split_sources_partial_refund_and_linked_reversals`; StorefrontCommerceTest `test_private_balance_omits_payment_identifiers_and_keeps_exact_poisha` | |
 | 04-08 | Batch settlement | P4C. SettlementTest (all seven tests) | |
@@ -40,8 +40,8 @@ Each row names the build baseline S13 decision, the accepted phase evidence and 
 | OPS-01 | Batch fulfilment | P3E. WorkflowTest `test_mixed_batch_preview_retry_verified_exception_and_owner_revocation` | |
 | INV-02 | Automatic stock history | P3A–P3C. InventoryTest `test_event_failure_rolls_back_pointer_and_operation_and_history_is_immutable` | |
 | 07-05 | Template content | P4G. PublicationTest `test_site_publication_is_reviewed_bound_to_dependencies_and_restores_only_copy`, `test_atomic_publication_and_content_only_restore` | B1 opening published through the reviewed Site path |
-| 01-06 | Advanced promotion | P4E1, P4E2A, P4E2B. AdvancedEvaluatorTest, AdvancedIntegrationTest, StudioAdvancedUiTest | Promotion activation gate |
-| 07-06 | Reports | P4F. InsightsTest (16 tests) | |
+| 01-06 | Advanced promotion | P4E1, P4E2A, P4E2B. AdvancedEvaluatorTest, AdvancedIntegrationTest, StudioAdvancedUiTest | Gate: P6 LG-06, explicit approval before each promotion is activated |
+| 07-06 | Reports | P4F. InsightsTest (16 tests at P4F; 17 at d7dae13, with the B2 AUD-05 test) | |
 | 07-07 | Alerts | P4F. InsightsTest `test_reminder_counts_match_drilldowns_and_alert_read_never_hides_work` | |
 | 02-01 | Navigation | P2, AG-02. `storefrontGuard.mjs` (CI) | B1 keyboard order, skip link, focus |
 | 02-05 | Local bag and favourites | P3D. `commerce.mjs` (local journey, accepted at P3D; it does not run in Foundation and was not rerun in B1 or B1-R); `storefrontGuard.mjs` (Foundation) | B1 named, reachable bag and favourites controls |
@@ -55,7 +55,7 @@ Each row names the build baseline S13 decision, the accepted phase evidence and 
 | 09-03 | Domain research | Planning | Gate: domain undecided |
 | 09-01 | Readiness-based launch | Planning | Gate E10 |
 | 06-05 | Customer SMS deferred | No SMS provider in code | Kept deferred |
-| 07-08 | Backups and exports | P4F, P5A. BackupRestoreTest (nine tests); InsightsTest `test_csv_cells_are_formula_safe_and_aggregate_only` | Gate: real host restore |
+| 07-08 | Backups and exports | P4F, P5A, P6. BackupRestoreTest (nine tests at the P5A acceptance head 884d7f8; 15 at d7dae13; 17 in P6, with the two m-02 fault tests); InsightsTest `test_csv_cells_are_formula_safe_and_aggregate_only` | Gate: real host restore |
 | SEC-01 | Low-hassle secure sign-in | P1, P5A. AccessTest, EnrolmentTest, KeyLifecycleTest | Gate: native passkeys on physical devices |
 | SEC-02 | Verified link replacement | P3F. StorefrontCommerceTest `test_verified_recovery_rotation_revoke_and_expiry` | |
 | 09-06 | Adaptive quality | P2, P4G | B1-R film: zero video requests under reduced motion and Save-Data; poster first. Refused autoplay keeps the poster, control and note and recovers on play; its video request is not restricted. B2 performance. |
@@ -89,9 +89,9 @@ AUD-01 (actual sellable SKU and stock truth) stays a separate gate. Unknown stoc
 | Exact public stock privacy (P3 exit) | StorefrontCommerceTest `test_stock_is_private_and_quantity_is_validated_on_quote_and_submit`; B1 drawer shows status only |
 | P4X1/P4X2 after-sales corrections | ReplacementReturnFoundationTest, ReplacementReturnIntegrationTest; B1 journey reruns |
 | P5A A1–A3 safeguards | OperationsSafetyTest, KeyLifecycleTest, BackupRestoreTest (accepted at 884d7f8) |
-| Owner simplicity, no owner rehearsal | B1 independent task scripts; no owner rehearsal requested |
+| Owner simplicity, no owner rehearsal | B1 independent task scripts; no owner rehearsal requested. Gate: P6 DV-05, an independent tester runs the seven Studio tasks on a real phone |
 | Private log filtering (P5A A1), corrected in B2 | BoundaryTest `test_the_configured_channel_applies_the_filter_and_never_falls_back` and control `safelog-channel`: the configured channel now applies SafeLog ([review](p5b-review.md#b2-checkpoint-ii-finding-the-log-channel-never-applied-safelog)) |
-| A07 performance budgets | Measured on the portable stack in B2 ([results](p5b-performance.md#4-results-measured-at-92ca742)). Three readings were not met: 1440 ratio-2 transfer, the phone-profile interaction maximum, and checkout failure time with the database stopped. All are carried to MD-02 and HO-06. Host readings are HO-04 |
+| A07 performance budgets | Measured on the portable stack in B2 ([results](p5b-performance.md#4-results-measured-at-92ca742)). Three readings were not met: 1440 ratio-2 transfer, the phone-profile interaction maximum, and checkout failure time with the database stopped. All are carried to MD-02 and HO-06. Host readings are HO-04. P6 portable reading for the stopped database: about 3.1 s per request with a 3 s connect timeout, down from 12.2 s ([P6 deployment](p6-deployment.md)); the host reading stays HO-06 |
 
 ## P5 exit summary (B2)
 
@@ -106,7 +106,10 @@ The rows above that say "Gate" are not closed by any P5 evidence. Each one is as
 | Domain (09-03) | G2 host | HO-01 (with the host choice) |
 | Field Core Web Vitals and host performance | G2 host | HO-04, HO-05 |
 | Database failure behaviour and log destination (B2 checkpoint II) | G2 host | HO-02, HO-06 |
-| Phones, Instagram in-app browser, screen readers | G3 devices | DV-01 to DV-04 |
+| Phones, Instagram in-app browser, screen readers, film autoplay where permitted | G3 devices | DV-01 to DV-04 |
+| Owner simplicity: seven Studio tasks by an independent tester | G3 devices | DV-05 |
+| Ten real iPhone files through the media pipeline (B07) | G3 media | MD-05 |
+| Delivery zones and REDX timing (04-03) | G4 owner facts | OF-04 |
 | FFmpeg worker and real-media transfer | G2 host, G3 media | MD-01, MD-02 |
 | Film and image rights | G5 rights | MD-03 |
 | Contrast of the opening frames | G3 media | MD-04 |
@@ -114,5 +117,6 @@ The rows above that say "Gate" are not closed by any P5 evidence. Each one is as
 | Approved legal and policy copy (08-05) | G5 legal | LG-01, LG-02 |
 | Optional push notifications (06-02) | G5 privacy | LG-02 |
 | Commerce activation and launch | G5 activation | LG-04, LG-05 |
+| Promotion activation (01-06) | G5 activation | LG-06 |
 
 P5 adds no requirement. P5A residuals and the B1-R findings are corrected in B2 with a test or harness check and a negative control each ([P5A review](p5a-review.md#p5b-b2-residual-corrections), [P5B review](p5b-review.md#b2-corrections-m-01-to-m-05-n-01-to-n-03)). The checkpoint II defect, SafeLog, is corrected with a test and a control. The three budget readings that were not met are reported, not corrected, and carried to P6. Whether P5 is complete is for independent review and the coordinator to decide. This document does not claim it.

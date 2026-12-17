@@ -132,17 +132,18 @@ final class Backup
         if ((int) $other !== 0) {
             throw new BackupFailure('schema');
         }
-        // information_schema.TRIGGERS silently omits triggers the user lacks TRIGGER on, so a
-        // restricted user would publish a copy without its immutability guards. Refuse instead.
-        $grantee = preg_replace('/\A(.*)@([^@]*)\z/', "'$1'@'$2'", (string) DB::scalar('SELECT CURRENT_USER()'));
-        if ((int) DB::scalar("SELECT (SELECT COUNT(*) FROM information_schema.USER_PRIVILEGES WHERE GRANTEE = ? AND PRIVILEGE_TYPE = 'TRIGGER')
-            + (SELECT COUNT(*) FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE = ? AND DATABASE() LIKE TABLE_SCHEMA AND PRIVILEGE_TYPE = 'TRIGGER')",
-            [$grantee, $grantee]) === 0) {
+        if (! self::triggerGranted()) {
             throw new BackupFailure('grants');
         }
         $archive = Archive::create($path, $key);
-        DB::statement('SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ');
-        DB::unprepared('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
+        try {
+            // Inside the try: a snapshot that fails to start still releases the archive first.
+            DB::statement('SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+            DB::unprepared('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
+        } catch (Throwable $e) {
+            $archive->discard();
+            throw $e;
+        }
         try {
             $snapshot = (string) DB::scalar('SELECT UTC_TIMESTAMP(6)');
             $names = array_column(DB::select("SELECT TABLE_NAME AS name FROM information_schema.TABLES
@@ -181,6 +182,18 @@ final class Backup
         }
 
         return [$snapshot, $tables, $media, $migrations, ['sha256' => $archive->sha256(), 'bytes' => $archive->bytes()]];
+    }
+
+    // information_schema.TRIGGERS silently omits triggers the user lacks TRIGGER on, so a
+    // restricted user would publish a copy without its immutability guards. The backup refuses
+    // instead, and the host probe (ops:probe) reports the same check.
+    public static function triggerGranted(): bool
+    {
+        $grantee = preg_replace('/\A(.*)@([^@]*)\z/', "'$1'@'$2'", (string) DB::scalar('SELECT CURRENT_USER()'));
+
+        return (int) DB::scalar("SELECT (SELECT COUNT(*) FROM information_schema.USER_PRIVILEGES WHERE GRANTEE = ? AND PRIVILEGE_TYPE = 'TRIGGER')
+            + (SELECT COUNT(*) FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE = ? AND DATABASE() LIKE TABLE_SCHEMA AND PRIVILEGE_TYPE = 'TRIGGER')",
+            [$grantee, $grantee]) !== 0;
     }
 
     /**

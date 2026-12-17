@@ -4,6 +4,7 @@ namespace App\Providers;
 
 use App\Http\Proxies;
 use App\Integrity\Keys;
+use App\Operations\FailFastConnector;
 use Illuminate\Session\DatabaseSessionHandler;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Session;
@@ -12,6 +13,11 @@ use LogicException;
 
 final class AppServiceProvider extends ServiceProvider
 {
+    public function register(): void
+    {
+        $this->app->bind('db.connector.mariadb', FailFastConnector::class);
+    }
+
     public function boot(): void
     {
         if (config('cache.default') !== 'database' || config('cache.limiter') !== 'database'

@@ -19,9 +19,9 @@ final class AuditMedia extends Command
         return MediaStore::exclusive(function () {
             $ids = DB::table('media')->pluck('id')->all();
             try {
-                // A missing film object or a malformed film entry is damaged media, said as such.
+                // A missing film object or a malformed film or format entry is damaged media, said as such.
                 $films = MediaStore::complete($ids) ? Film::retained() : null;
-            } catch (HttpExceptionInterface) {
+            } catch (HttpExceptionInterface|\JsonException) {
                 $films = null;
             }
             if ($films === null) {

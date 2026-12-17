@@ -1232,8 +1232,9 @@ final class BackupRestoreTest extends OrderTestCase
     }
 
     // P5B B2 media boundary: one byte over the film limit is refused before anything is stored.
-    // In this group's own process, under the pinned 128M limit.
-    #[Group('p5-restore-safety')]
+    // In its own process, under the pinned 128M limit. P6 m-05: in the p6-restore-safety process, after
+    // the single process reached 121 MB alone with this 32 MiB body last.
+    #[Group('p6-restore-safety')]
     public function test_a_film_one_byte_over_the_limit_is_refused_and_stores_nothing(): void
     {
         $films = DB::table('studio_films')->count();
@@ -1261,7 +1262,9 @@ final class BackupRestoreTest extends OrderTestCase
     // backup inventory and an explicit damaged-media result from the media audit, never an
     // incidental TypeError or an unexplained exception. Ready films are immutable, so each case
     // runs on a disposable restored copy whose film delete guard alone is dropped between cases.
-    #[Group('p5-restore-safety')]
+    // P6 m-05: moved to the p6-restore-safety process, so neither restore-safety process nears the
+    // pinned 128M limit (the single process peaked at 124.5 MB alone and exceeded it after the full suite).
+    #[Group('p6-restore-safety')]
     public function test_malformed_film_metadata_is_an_explicit_media_failure(): void
     {
         $dir = $this->backup();
@@ -1294,5 +1297,107 @@ final class BackupRestoreTest extends OrderTestCase
             $this->refreshApplication();
             $this->emptyTarget();
         }
+    }
+
+    // P6 m-02: JSON that the decoder refuses (an unpaired surrogate) is damaged media too, never an
+    // unhandled JsonException. MariaDB's json_valid CHECK already refuses it, so on a disposable
+    // restored copy only the CHECK is dropped, to reach the audit's own handling of film and format
+    // entries. P6 m-05: in the p6-restore-safety process, under the same pinned 128M limit.
+    #[Group('p6-restore-safety')]
+    public function test_json_the_decoder_refuses_is_an_explicit_media_failure(): void
+    {
+        $dir = $this->backup();
+        Restore::load($dir, 'restore', $this->media, $this->keypair, $this->verify, self::nextEpoch());
+        $this->onCopy = true;
+        $this->refreshApplication();
+        try {
+            self::assertTrue(rename($this->media, MediaStore::root()));
+            $this->artisan('catalogue:media-audit')->assertSuccessful();
+            DB::unprepared('DROP TRIGGER studio_films_DELETE');
+            // Operations refuse a paused copy; this disposable copy is opened for the fixture only.
+            DB::table('ops_state')->update(['paused' => 0]);
+            $original = MediaStore::exclusive(fn () => MediaStore::put(random_bytes(64)));
+            $damaged = fn () => $this->artisan('catalogue:media-audit')
+                ->expectsOutput('Missing or damaged catalogue objects. Stop publication and restore the verified backup.')->assertFailed();
+            DB::statement('ALTER TABLE studio_films MODIFY files LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL');
+            $this->malformedFilm('{"480":"\ud800"}', $original);
+            try {
+                $this->refused('media', fn () => Backup::inventory(DB::connection()));
+                $damaged();
+            } finally {
+                DB::table('studio_films')->where('id', $original)->delete();
+            }
+            // An image asset whose original is intact but whose format list the decoder refuses.
+            DB::statement('ALTER TABLE media MODIFY formats LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL');
+            $photo = MediaStore::exclusive(fn () => MediaStore::put(random_bytes(64)));
+            DB::table('media')->insert(['id' => $photo, 'source_hash' => $photo, 'provenance' => 'fixture', 'rights' => 'confirmed',
+                'bytes' => 64, 'formats' => '["\ud800"]']);
+            DB::table('media_files')->insert(['media_id' => $photo, 'file' => 'original', 'digest' => $photo, 'length' => 64]);
+            try {
+                $damaged();
+            } finally {
+                DB::table('media_files')->where('media_id', $photo)->delete();
+                DB::table('media')->where('id', $photo)->delete();
+            }
+            $this->artisan('catalogue:media-audit')->assertSuccessful();
+        } finally {
+            $this->onCopy = false;
+            $this->refreshApplication();
+            $this->emptyTarget();
+        }
+    }
+
+    // P6 m-02: a stream header that cannot be written. create() is the only holder of the handle at
+    // that point, so it releases the handle itself, exactly once, and keeps the original failure.
+    #[Group('p6-restore-safety')]
+    public function test_an_archive_whose_header_cannot_be_written_is_released_once(): void
+    {
+        $key = sodium_crypto_secretstream_xchacha20poly1305_keygen();
+        ShortReads::reset();
+        stream_wrapper_register(ShortReads::SCHEME, ShortReads::class);
+        try {
+            ShortReads::$writable = SODIUM_CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_HEADERBYTES - 1;
+            $this->refused('disk', fn () => Archive::create(ShortReads::SCHEME.'://'.$this->storage.'/header.bin', $key));
+            self::assertSame(1, ShortReads::$closes, 'Released exactly once.');
+            // Control: with room for the header the same archive opens, and nothing is released yet.
+            ShortReads::reset();
+            $archive = Archive::create(ShortReads::SCHEME.'://'.$this->storage.'/room.bin', $key);
+            self::assertSame(0, ShortReads::$closes);
+            $archive->discard();
+            self::assertSame(1, ShortReads::$closes);
+        } finally {
+            stream_wrapper_unregister(ShortReads::SCHEME);
+            ShortReads::reset();
+        }
+    }
+
+    // P6 m-02: the consistent snapshot fails to start after database.bin is open. The archive is
+    // released before the partial folder goes, the backup records its own failure, and the next
+    // backup succeeds.
+    #[Group('p6-restore-safety')]
+    public function test_a_snapshot_that_fails_to_start_releases_the_archive_and_records_the_failure(): void
+    {
+        $refuse = true;
+        DB::connection()->beforeExecuting(function (string $query) use (&$refuse): void {
+            if ($refuse && str_starts_with($query, 'START TRANSACTION WITH CONSISTENT SNAPSHOT')) {
+                $refuse = false;
+                throw new \RuntimeException('Synthetic refusal of the snapshot.');
+            }
+        });
+        $open = fn (): array => array_values(array_filter(array_map(
+            fn ($stream) => (string) (stream_get_meta_data($stream)['uri'] ?? ''), get_resources('stream')), fn (string $uri) => str_contains($uri, $this->root)));
+        try {
+            Backup::run();
+            self::fail('Expected error');
+        } catch (BackupFailure $e) {
+            self::assertSame('error', $e->reason);
+            self::assertSame([], $open(), 'An archive handle is still open.');
+        }
+        self::assertFalse($refuse, 'Control: the snapshot was refused.');
+        self::assertSame([], Backup::entries($this->root), 'No partial folder or published backup remains.');
+        self::assertSame(['failed', 'error'], array_values((array) DB::table('ops_backups')->orderByDesc('started_at')->first(['state', 'code'])));
+        self::assertSame('error', DB::table('ops_heartbeats')->where('name', 'backup')->value('code'));
+        self::assertSame(0, (int) DB::scalar('SELECT @@in_transaction'), 'No snapshot transaction is left open.');
+        $this->backup();
     }
 }

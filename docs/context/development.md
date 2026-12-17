@@ -1636,3 +1636,50 @@ Planning snapshot: 913233b5a1a3b4fda8f170a66ef2bc7c262cf01e
 Planning snapshot: df691bb2446be073eeb47a6890ce21dfa848ddf9
 
 Planning snapshot: df691bb2446be073eeb47a6890ce21dfa848ddf9
+
+## 2026-12-18 — P6 targeted correction: a failed host probe blocks install-release.sh --switch (PR #13, c8b0584); awaiting GPT direct acceptance (Claude Code Opus, exclusive writer)
+
+- Read context/live abe6ce1c4a771f9404c5270c055e0c37277d593c (protocol ca2dbcb, planning 11cd121). Rechecked before publication: unchanged.
+- Approval: planning "2026-12-18 — P6 targeted corrective approval" (abe6ce1), and the owner's instruction for this checkpoint. GPT performs direct independent acceptance; no Gemini packet is required for this checkpoint.
+- Refs: draft PR #13, branch codex/p6-hardening, head c8b05841deca5c64b04bea24082949b32f971c4b (tree b5af789d8499cad56912b572b3c2a996100d1f60), one commit since the previous head c5b671e.
+
+### Correction
+
+- `dev/install-release.sh`: the probe's exit status was swallowed (`… || echo`), so `--switch` repointed `current` even when `ops:probe` reported a gap or could not run. A non-zero probe now refuses `--switch` with exit 2 before `current.next` is created, and `current` stays unchanged. Without `--switch`, a failed probe still only reports.
+- `dev/install-release-test.sh` (new), run in `dev/check.sh` and so in hosted CI. It uses a synthetic base, a synthetic artifact built like `dev/release.sh`, and a stub `php` standing in for the probe. It checks:
+  - Probe exit 1 (gap) and 127 (cannot run): `--switch` refused, `current` unchanged, no `current.next` left.
+  - Probe exit 1 without `--switch`: nothing live changes.
+  - Control: probe exit 0 with `--switch` switches.
+- `docs/p6-deployment.md`: records the refusal, and that an existing `releases/<commit>` is reused without re-verification.
+
+### Verification
+
+- **Focused**, in the pinned image (`docker build -q dev`): the test passes against the fixed script. Against the unfixed `c5b671e:dev/install-release.sh` it fails as intended: exit 0 where 2 was expected, and the log shows "stub probe exit 1" followed by "current -> releases/2222…". `sh -n` is clean on the three scripts.
+- Application code is unchanged since c5b671e. The full pinned pipeline was not rerun locally; hosted CI runs it at the head.
+- **Hosted Foundation** at the head: run 50155807489, job 154665264236, success. It checked out merge 990a363 (parents d7dae13 and c8b0584), whose tree b5af789 is identical to the head tree. The log shows `install-release-test.sh` passing all four cases, then 318 tests and 34,099 assertions, plus both standalone restore-safety processes. Peak memory: restore-safety 99.0 and 112.5 MB, and 95.0 and 106.5 MB alone.
+- **Secret scans:** gitleaks clean in the commit hook. `dev/secrets.sh` was run over origin/main..c8b0584 (4 commits), with the synthetic credential rejected (42).
+
+### Existing-release reuse: remaining integrity concern (reported, not changed)
+
+When `releases/<commit>` already exists, the script verifies the new artifact in a staging folder and then discards it. It probes and switches to the existing folder without checking it. Remaining gaps:
+
+1. **Contents are not re-verified.** Files edited, deleted or added after the first staging (by hand, by a failed copy, or by tampering) go live unchecked.
+2. **Identity is not compared.** The existing folder's `RELEASE.json` is not compared with the artifact's, so a folder with the right name but other contents is trusted.
+3. **Links are not checked.** The `.env` and `storage` links in the existing folder are not checked to point at `shared/`.
+4. **A plain re-check would misfire.** Rerunning `sha256sum -c SHA256SUMS` there would fail on `./storage/.gitignore`, because `storage` is then the shared link. It would also miss added files, because only listed files are checked. A sound check would compare the file list as well as the digests, with `storage/` excluded and Laravel's runtime caches under `bootstrap/cache` allowed.
+5. **No out-of-band authenticity.** The archive's `.sha256` travels with the archive, and `RELEASE.json` is self-declared. Nothing outside the artifact binds its bytes to the approved commit. A digest recorded at build time and approved with the commit (for example an `INVERNO_APPROVED_SHA256` check) would close this.
+6. **Minor:** a killed run (SIGKILL) can leave a `releases/.staging-*` folder, because the exit trap does not run.
+
+Options for a later approved change, smallest first:
+- Refuse when `releases/<commit>` already exists, unless an explicit flag allows reuse.
+- Re-verify a reused folder against the fresh staging copy.
+- Add the out-of-band digest.
+
+### Limits
+
+- Not done, and not authorised: merge, ready-for-review, deployment, DNS, TLS, procurement, real data and activation. Nothing ran on a host.
+- Stopped for GPT acceptance.
+
+Planning snapshot: abe6ce1c4a771f9404c5270c055e0c37277d593c
+
+Planning snapshot: abe6ce1c4a771f9404c5270c055e0c37277d593c

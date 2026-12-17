@@ -48,7 +48,7 @@ Copy the archive, its `.sha256` and `dev/install-release.sh` to the host over SS
 INVERNO_APPROVED_COMMIT=<commit> sh install-release.sh ~/inverno inverno-<12 hex>.tar.gz
 ```
 
-It refuses unless the archive's checksum, every file in `SHA256SUMS` and the commit in `RELEASE.json` match the approved commit. It unpacks into `releases/<commit>`, links the shared `.env` and `storage/`, and runs `php artisan ops:probe` from the new release. The live release is not touched.
+It refuses unless the archive's checksum, every file in `SHA256SUMS` and the commit in `RELEASE.json` match the approved commit. It unpacks into `releases/<commit>`, links the shared `.env` and `storage/`, and runs `php artisan ops:probe` from the new release. The live release is not touched. If `releases/<commit>` already exists, it is reused as it is, without re-verification (an open integrity concern, see the P6 development record).
 
 ## 5. Read-only host probe (HO-02, HO-06, RS-04)
 
@@ -83,7 +83,7 @@ In the approved window, in this order:
 1. Run `ops:backup`, then verify it off the server with `ops:restore --verify-only` (P5A section 10).
 2. Run `php artisan down` from the current release.
 3. Run `php artisan migrate --force` from the staged release, with the migration user's credentials supplied for that command only.
-4. Set `APP_RELEASE=<commit>` in `shared/.env`. Then run `INVERNO_APPROVED_COMMIT=<commit> sh install-release.sh ~/inverno <archive> --switch`, which repoints `current` in one rename.
+4. Set `APP_RELEASE=<commit>` in `shared/.env`. Then run `INVERNO_APPROVED_COMMIT=<commit> sh install-release.sh ~/inverno <archive> --switch`, which repoints `current` in one rename. It refuses, and leaves `current` unchanged, if the probe reports a gap or cannot run (`dev/install-release-test.sh`).
 5. Run `php artisan config:cache` and `php artisan up` from `current`.
 6. Check `/health` (200), `php artisan ops:status` and `php artisan ops:probe`. From outside, run `curl -sS -o /dev/null -w '%{http_version} %{http_code}\n' https://getinverno.com/health`.
 

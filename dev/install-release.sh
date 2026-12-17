@@ -30,8 +30,12 @@ if [ ! -e "$dest" ]; then
     mv "$stage" "$dest"
 fi
 echo "Staged $dest"
-(cd "$dest" && php artisan ops:probe) || echo 'The probe reported gaps: resolve or record each before switching.'
+# A probe that reports a gap or cannot run (exit not 0) blocks --switch: current stays as it was.
+probe=0
+(cd "$dest" && php artisan ops:probe) || probe=$?
+test "$probe" -eq 0 || echo 'The probe reported gaps: resolve each before switching.'
 if [ "${3:-}" = --switch ]; then
+    test "$probe" -eq 0 || refuse "the host probe failed (exit $probe); current is unchanged"
     grep -qx "APP_RELEASE=$commit" "$base/shared/.env" || refuse 'shared/.env must set APP_RELEASE to this commit first'
     ln -sfn "releases/$commit" "$base/current.next"
     mv -T "$base/current.next" "$base/current"

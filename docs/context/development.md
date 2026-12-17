@@ -1097,3 +1097,29 @@ Planning snapshot: 3328b9c885c08857e2d70f87ae3d5b933d53d921
 - PR #11 remains draft and unmerged. P5B starts only after independent acceptance and an explicit exact-head merge authorization. No procurement, deployment, real data or activation.
 
 Planning snapshot: 6d3753c0cd8090d4ca8676ed4641166be87b61b1
+
+## 2026-12-17 — P5A independent audit packet prepared locally for Gemini Chat (Claude Code Opus High; read-only, no code change)
+
+- **Context:** read at 1ca1df2. The only change since d76be0a is the planning entry recording Gemini's failed qualification and asking for a sanitized exact-head packet; this entry follows it. Blobs: protocol d3b8b92, planning eb1f707, development 5667026, Studio f400979, architecture bc8774c, audit 4bbd80c, baseline e934e81.
+- **Packet:** `P5A-corrective-6fd2138`, a local, uncommitted plain-text packet in the ignored `local-only/audit-packet/out/`. Five logical files, split at line boundaries at 300 KB into 11 files: 01 context (4 parts), 02 source and diff (2), 03 evidence (3), 04 instructions, 05 manifest. Contents:
+  - the complete `6dc811b..6fd2138` diff;
+  - full numbered bodies of the 16 changed files at head, the 8 changed application files at base, 34 named unchanged dependencies, and all seven context documents;
+  - the raw hosted log for run 49976752626, fetched with gh;
+  - every saved local log, including failing iterations and the H3 negative control, and the reproduction harness source;
+  - git blob and SHA-256 for every source file;
+  - adversarial review instructions.
+- **Checks made by the generator:**
+  - The hosted job checked out the merge e4fc4aa (6fd2138 into e43fa51). Its tree, 4a2b9b8, is identical to the head tree, and e43fa51 is an ancestor of the head.
+  - Gitleaks found one generic-api-key match on planning prose ("wrong key, corrupt/truncated"). It was reviewed and judged a false positive, and the manifest lists it.
+  - No e-mail, token or local path was found or redacted.
+- **Omitted:**
+  - the full composer.lock body (the diff is included);
+  - vendor code, binaries and unrelated application files.
+- **Limitations:**
+  - The 6dc811b reproduction console output was never saved; only the harness and the writer's report exist.
+  - No H1 or H2 negative-control logs were saved.
+  - The final full-run log embeds no commit id; it ran on the tree committed one minute later.
+  - GitHub's global advisory API returns 404 for GHSA-jxpx-53gf-mvvw. The public Packagist record (high, guzzle >=8.0.0,<8.8.1) is included; psr7 has no record and was updated as guzzle's dependency.
+- **Reusable generator for P5B and P6:** `local-only/audit-packet/` (script, review template, per-checkpoint files, README). No tests rerun, no application change. PR #11 stays draft and unmerged, and nothing was authorized, merged, started or deployed.
+
+Planning snapshot: 1ca1df299ef552783b39e2026ea50b9911312fc0

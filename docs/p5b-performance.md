@@ -94,6 +94,21 @@ Each invariant check has a negative control: the checker is run with one reading
 - Media boundaries: the approved clip served whole and by Range while 25 users browse, with its time. Upload limits: the 8 MiB image refusal (`PublicationTest`, 413) and the 32 MiB film round trip within the 128 MiB limit (`BackupRestoreTest`) are cited. A one-byte-over film refusal had no test, so B2 adds `test_a_film_one_byte_over_the_limit_is_refused_and_stores_nothing` (413, with no film row, no operation and no stored object), with negative control `media-film-limit`.
 - No live restore, and no production RPO or RTO claim. The timed restore in `BackupRestoreTest` is a synthetic local reading only.
 
+### 1.8 Corrections before measurement (2026-12-17)
+
+Sections 1.1–1.7 were committed at 1de802d. The harness was then smoke-run at `BENCH_SCALE` 0.05 and 0.1. Smoke runs are marked `measurement: false`, kept in `local-only/p5b-b2/perf/smoke-*`, and not reported as results. They showed the following harness defects, corrected here before any measurement. No budget, workload, duration, user count or threshold changed.
+
+1. **Cold readings.** The restart waited for readiness by requesting `/health`, which booted the framework and filled OPcache. The generator then crawled three pages to find links. Both ran before the "first" request (smoke 1: 17.7 ms for a "cold" home page). A cold restart now waits for the listener in the container's `/proc/net/tcp`, with no PHP request. Links are found once against the warm server before the restarts. Smoke 2 then read 254–311 ms for the first home page after each restart.
+2. **Race and outage pieces.** The race fixture wrote a product edition directly. The storefront cannot render that shape, and every listing page returned 500 while it was published (smoke 3 and 4, during overlap browsing). The reviewed publish path (`Piece::needs`) cannot produce such a piece. It now goes through `Piece::validate` and `Catalogue::change` publish, as `tests/edition.php` does, and reuses one approved fixture photograph. This replaces "The race SKUs have no images" in 1.4: no image is added, and the lab readings run with no race piece published.
+3. **Film.** The bench approves the opening film with `tests/film.php`, as the B1 fixture does, before the first workload. All workloads and lab loads therefore see the approved-film home page. The overlap's film worker pass finds no film waiting, because the prepared cuts stand in for the unqualified FFmpeg worker. It is reported as a no-op. Transcoding load is not represented (P6 MD-01).
+4. **Resilience procedure, specified.**
+   - Database restart: 25 users browse for 180 s after the warm-up. `docker compose restart sql` runs 60 s into the measured window. Recovery means no error in the final 60 s.
+   - Database unavailable: one prepared placement is sent with the database stopped, under the 10 s rule. A diagnostic probe follows: `/health`, `/shop` and an empty checkout POST, with a 60 s limit, outside the 10 s rule. The database starts only after the probe ends, so no request is in flight when it returns. Then the identical retry and replay, with exactly one order and unchanged stock.
+   - Clip: the whole file and `Range: bytes=65536-131071` every 5 s while 25 users browse for 120 s after the warm-up. Whole must return 200 and Range 206. The first Range was past the end of the 480 cut (705,086 bytes) and returned 416, which the error rule does not count, so the statuses are now asserted.
+5. **Results recorded on failure.** Resilience steps write their result before their own check, so a failed check is still recorded.
+
+The smoke runs also found an application defect, corrected in the same commit and described in [the P5B review](p5b-review.md): `SafeLog` did not implement Monolog's `ProcessorInterface`. Laravel could not build the only log channel and fell back to its emergency logger, which writes unfiltered messages, context and traces to `storage/logs/laravel.log`.
+
 ## 2. Harness
 
 Set out in section 4 with the results, by file and command. Nothing in sections 1 and 3 changes after measurement. A correction would be a new, dated section that states what changed and why.

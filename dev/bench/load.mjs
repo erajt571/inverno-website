@@ -3,6 +3,9 @@
 // synthetic customer (its own X-Forwarded-For address from the documentation ranges, its own visit).
 //   node /bench/load.mjs <W10|W25|W50|steady|burst|overlap|cold>
 //   node /bench/load.mjs place <sku> <buyers>      checkout race stage 1, prints JSON
+//   node /bench/load.mjs <dbrestart|clip>          resilience browse runs (section 1.7)
+//   node /bench/load.mjs prepare <sku>             one buyer up to its quote, prints the request as JSON
+//   node /bench/load.mjs submit <json>             places that same request once, prints the status
 // Raw timings: /out/<BENCH_RUN>/<workload>.jsonl, summary alongside. BENCH_SCALE shortens every
 // duration for a smoke run of the harness; any scale other than 1 is marked as not a measurement.
 import http from 'node:http'
@@ -114,13 +117,14 @@ async function browse(name, users, warmup, duration, active = () => users, extra
   }
   await Promise.all([...Array(users).keys()].map(worker).concat(extra ? [extra(start, end, out, rows)] : []))
   const measured = rows.filter((r) => r.phase === 'measured')
-  const dynamic = measured.filter((r) => r.kind !== 'image' && !r.kind.startsWith('checkout'))
+  const dynamic = measured.filter((r) => r.kind !== 'image' && !r.kind.startsWith('checkout') && !r.kind.startsWith('clip'))
   const summary = {
     workload: name, users, scale, measurement: scale === 1, warmupMs: warmup, durationMs: duration,
     requests: rows.length, warmupRequests: rows.length - measured.length,
     dynamic: stats(dynamic), cacheable: stats(measured.filter((r) => r.kind === 'image')),
     byKind: Object.fromEntries(MIX.map(([k]) => [k, stats(measured.filter((r) => r.kind === k))])),
     checkout: stats(measured.filter((r) => r.kind === 'checkout-place')),
+    clip: Object.fromEntries(['whole', 'range'].map((k) => [k, { ttfb: stats(measured.filter((r) => r.kind === 'clip-' + k)), total: stats(measured.filter((r) => r.kind === 'clip-' + k), 'total'), statuses: [...new Set(measured.filter((r) => r.kind === 'clip-' + k).map((r) => r.status))] }])),
     statuses: measured.reduce((m, r) => ((m[r.status] = (m[r.status] || 0) + 1), m), {}),
     links: Object.fromEntries(Object.entries(links).map(([k, v]) => [k, v.length])),
   }
@@ -169,9 +173,14 @@ else if (mode === 'burst') {
       rows.push(row)
     }
   })
+} else if (mode === 'links') {
+  // Run against the warm server before the cold restarts, so no discovery request precedes them.
+  console.log('LINKS ' + JSON.stringify(await discover()))
 } else if (mode === 'cold') {
   // First requests after the driver restarted the server: one of each kind, in order, then again.
-  const links = await discover()
+  // The links come from a discovery run before the restart, so the first request here is the first
+  // the restarted server answers.
+  const links = JSON.parse(args[0])
   const sequence = []
   for (const round of ['first', 'second'])
     for (const [kind] of MIX) {
@@ -189,5 +198,70 @@ else if (mode === 'burst') {
   let ready = 0
   const barrier = () => (++ready === buyers && release(), gate)
   console.log('PLACE ' + JSON.stringify(await Promise.all([...Array(buyers).keys()].map((i) => buyer(i, sku, barrier)))))
+} else if (mode === 'dbrestart') {
+  // 25 users browse for 3 min after the warm-up. The driver restarts the database 60 s in.
+  await browse('dbrestart', 25, s(30000), s(180000))
+} else if (mode === 'clip') {
+  // 25 users browse while the approved clip is fetched whole and by Range every 5 s.
+  const home = (await call('GET', '/')).body.toString()
+  const clip = (home.match(/(\/clips\/[a-f0-9]{64}\.mp4)/) || [])[1]
+  assert.ok(clip, 'no approved clip on the home page')
+  await browse('clip', 25, s(30000), s(120000), undefined, async (start, end, out, rows) => {
+    while (now() < end) {
+      for (const [kind, range] of [['clip-whole', null], ['clip-range', 'bytes=65536-131071']]) {
+        const t0 = now()
+        const r = await new Promise((done) => {
+          const headers = { host: HOST, 'x-forwarded-for': '192.0.2.249', 'user-agent': 'inverno-bench' }
+          if (range) headers.range = range
+          const req = http.request({ host: target.hostname, port: target.port, path: clip, headers, agent, timeout: 10000 }, (res) => {
+            const ttfb = now() - t0
+            let bytes = 0
+            res.on('data', (c) => (bytes += c.length))
+            res.on('end', () => done({ status: res.statusCode, ttfb, total: now() - t0, bytes, range: res.headers['content-range'] || null }))
+          })
+          req.on('timeout', () => req.destroy(new Error('timeout')))
+          req.on('error', (e) => done({ status: 0, ttfb: null, total: now() - t0, bytes: 0, error: e.message }))
+          req.end()
+        })
+        const row = { vu: 'clip', kind, path: clip, t: +(t0 - start).toFixed(1), ttfb: r.ttfb === null ? null : +r.ttfb.toFixed(1), total: +r.total.toFixed(1), status: r.status, bytes: r.bytes, range: r.range, phase: t0 - start < s(30000) ? 'warmup' : 'measured', error: r.error }
+        out.write(row)
+        rows.push(row)
+      }
+      await sleep(5000)
+    }
+  })
+} else if (mode === 'prepare') {
+  // One buyer's visit, CSRF token and quote, taken while the database is up.
+  const sku = Number(args[0])
+  assert.ok(sku > 0, 'prepare <sku>')
+  const ip = ipFor(240)
+  const page = await call('GET', '/checkout', { ip })
+  const cookie = (page.headers['set-cookie'] || []).map((c) => c.split(';')[0]).join('; ')
+  const csrf = (page.body.toString().match(/<meta name="csrf-token" content="([^"]+)"/) || [])[1]
+  const items = [{ sku, quantity: 1 }]
+  const quote = await call('POST', '/checkout/quote', { ip, cookie, csrf, body: JSON.stringify({ items, district: 'Sample', area: 'Example' }) })
+  assert.equal(quote.status, 200, 'quote ' + quote.status)
+  const body = JSON.stringify({ items, fingerprint: JSON.parse(quote.body).fingerprint, agreed: true, contact: { name: 'Bench Guest outage', phone: '01711009999', district: 'Sample', area: 'Example', address: 'House 1, Bench Road', note: '' } })
+  console.log('PREPARED ' + JSON.stringify({ ip, cookie, csrf, body }))
+} else if (mode === 'submit') {
+  // The identical placement each time: same visit, token and body.
+  const { ip, cookie, csrf, body } = JSON.parse(args[0])
+  const r = await call('POST', '/checkout', { ip, cookie, csrf, body })
+  console.log('SUBMIT ' + JSON.stringify({ status: r.status, ms: +r.total.toFixed(1), error: r.error || null, body: r.status >= 400 ? r.body.toString().slice(0, 120) : '' }))
+} else if (mode === 'probe') {
+  // Diagnostic only, outside the 10 s rule: how long the server takes to answer while the database
+  // is stopped, and with what status. Runs the three requests together with a 60 s limit.
+  const timed = (method, path) =>
+    new Promise((done) => {
+      const t0 = now()
+      const req = http.request({ host: target.hostname, port: target.port, path, method, headers: { host: HOST, origin: ORIGIN, 'content-type': 'application/json', 'x-forwarded-for': '192.0.2.248' }, timeout: 60000 }, (res) => {
+        res.resume()
+        res.on('end', () => done({ method, path, status: res.statusCode, ms: +(now() - t0).toFixed(1) }))
+      })
+      req.on('timeout', () => req.destroy(new Error('timeout')))
+      req.on('error', (e) => done({ method, path, status: 0, error: e.message, ms: +(now() - t0).toFixed(1) }))
+      req.end(method === 'POST' ? '{}' : undefined)
+    })
+  console.log('PROBE ' + JSON.stringify(await Promise.all([timed('GET', '/health'), timed('GET', '/shop'), timed('POST', '/checkout')])))
 } else throw new Error('unknown mode ' + mode)
 agent.destroy()

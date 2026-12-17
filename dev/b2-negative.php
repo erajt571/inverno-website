@@ -45,6 +45,8 @@ $controls = [
         ['app/Catalogue/Film.php', 'abort_if(strlen($raw) > self::MAX, 413);', '']]],
     'aud05-prune-releases' => ['InsightsTest::test_an_overdue_confirmed_order_is_flagged_and_keeps_its_reservation', 'Failed asserting that two arrays are identical', [
         ['app/Console/Commands/PruneTransient.php', "    public function handle(): int\n    {\n", "    public function handle(): int\n    {\n        \\Illuminate\\Support\\Facades\\DB::table('reservations')->delete();\n"]]],
+    'safelog-channel' => ['BoundaryTest::test_the_configured_channel_applies_the_filter_and_never_falls_back', 'The emergency logger was used.', [
+        ['app/Logging/SafeLog.php', 'final class SafeLog implements ProcessorInterface', 'final class SafeLog']]],
 ];
 $wanted = array_slice($argv, 1) ?: array_keys($controls);
 $keys = 'export APP_KEY="base64:$(head -c 32 /dev/urandom | base64)"; export LOOKUP_KEYS="$(php -r \'echo require "tests/lookupKeys.php";\')"; ';

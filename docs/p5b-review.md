@@ -58,6 +58,16 @@ B2 answers the independent Gemini audit of B1-R. No product code changed for the
 - The Studio harness reads the lookup keys from the container and passes them explicitly with `-e LOOKUP_KEYS` to the bridge and to `studio:enrol`. Before, the bridge relied on the inherited environment.
 - `p4x1Studio.mjs` records every response of 400 or above, and the owner-task journey fails if there is any. The evidence runner stops only the fixture server it started, and republishes the film after the experience run withdraws it.
 
+## B2 checkpoint II finding: the log channel never applied SafeLog
+
+Found while smoke-running the benchmark, before any measurement.
+
+- **Defect.** `config/logging.php` lists `App\Logging\SafeLog` as the only channel's processor. Laravel accepts only processors that implement Monolog's `ProcessorInterface`, and `SafeLog` did not. So the channel could not be built, and every log call fell back to Laravel's emergency logger. That logger writes the full message, context and stack trace to `storage/logs/laravel.log`, which is the content SafeLog exists to drop. The fixture container's file had reached 47.5 MB of synthetic test output. The defect dates from P5A A1 (08df1f2). The existing tests called `SafeLog` directly, never through the channel.
+- **Fix.** `SafeLog implements ProcessorInterface`. Its method already had that signature. No other code changed.
+- **Test.** BoundaryTest `test_the_configured_channel_applies_the_filter_and_never_falls_back` logs through the configured channel, with only the stream redirected to a temporary file. It requires the exception class, the allowlisted code and `application.event` in the stream. Free text, a phone number and context keys must be absent, and `storage/logs/laravel.log` must not grow. It failed before the fix with "The emergency logger was used." (`local-only/p5b-b2/safelog-before-fix.log`) and passes after it.
+- **Negative control.** `safelog-channel` (`dev/b2-negative.php`) removes the interface, and the test must fail with that message.
+- **Not established.** Whether any real data reached such a file. P5 used synthetic data only, and no deployment exists. P6 hosting should confirm where stderr goes on the chosen host (HO-02).
+
 ## B1-R corrective checkpoint
 
 B1-R addresses the independent audit hold on B1 (head `252a77a`), findings F-01 to F-05. F-06 stays with B2/P6. No product code changed. The corrections are in the test fixtures, the harnesses and this documentation. The sections below are corrected in place, and their B1-R rows give the new evidence.

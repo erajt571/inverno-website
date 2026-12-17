@@ -8,6 +8,7 @@
 //                                             and one database connection each; prints each outcome as JSON
 //   php /bench/race.php retire <sku>          unpublishes the SKU's product so it leaves the browse pages
 use App\Catalogue\Catalogue;
+use App\Catalogue\Piece;
 use App\Integrity\Operation;
 use App\Models\User;
 use App\Orders\Channel;
@@ -35,19 +36,21 @@ if ($command === 'sku') {
     if ($units < 0 || $units > 10) {
         exit(2);
     }
-    $price = 150000;
-    $data = ['name' => 'Bench race piece', 'verified' => true, 'kind' => 'single', 'variants' => [['size' => 'M', 'colour' => 'Wine']],
-        'gallery' => [], 'chart' => [], 'price' => $price];
-    $id = (int) (new Operation)->run('fixture', 'save', random_bytes(32), 'bench-race', fn ($op) => (string) (new Catalogue)->save($data, $op));
+    // Published through the reviewed path, as tests/edition.php publishes its pieces: Piece::validate,
+    // then Catalogue::change with its Piece::needs checks. It reuses one approved fixture photograph,
+    // so no image is added, and the storefront lists it like any reviewed piece while it is published.
+    $photo = json_decode((string) DB::table('editions')->orderBy('id')->value('content'), true, flags: JSON_THROW_ON_ERROR)['gallery'][0];
+    $input = ['name' => 'Bench race piece', 'price' => '1500', 'category' => 'Bench', 'kind' => 'single', 'collection' => null,
+        'description' => 'Synthetic benchmark race piece.', 'basis' => 'garment', 'verified' => true,
+        'gallery' => [['asset' => $photo['asset'], 'colour' => null, 'alt' => 'Bench race piece']],
+        'variants' => [['size' => 'M', 'colour' => null]],
+        'chart' => [['part' => null, 'size' => 'M', 'label' => 'Chest', 'value' => '36'], ['part' => null, 'size' => 'M', 'label' => 'Length', 'value' => '26']]];
+    $service = new Catalogue;
+    $id = (int) (new Operation)->run('fixture', 'save', random_bytes(32), 'bench-race', fn ($op) => (string) $service->save(Piece::validate($input), $op));
     $sku = (int) DB::table('skus')->where('product_id', $id)->sole()->id;
     StockFixture::initialize($id, $sku, $units);
-    // As the order tests publish their minimal pieces: one reviewed edition of the saved draft.
-    $product = DB::table('products')->find($id);
-    $content = json_decode($product->draft, true, flags: JSON_THROW_ON_ERROR);
-    $content['price'] = $price;
-    $edition = DB::table('editions')->insertGetId(['product_id' => $id, 'revision' => $product->revision,
-        'content' => json_encode($content, JSON_THROW_ON_ERROR), 'price' => $price]);
-    DB::table('products')->where('id', $id)->update(['published' => $edition, 'revision' => $product->revision + 1]);
+    (new Operation)->run('fixture', 'publish', random_bytes(32), (string) $id,
+        fn ($op) => (string) $service->change(['id' => $id, 'action' => 'publish', 'revision' => 1], $op)['id']);
     echo $sku.PHP_EOL;
     exit(0);
 }

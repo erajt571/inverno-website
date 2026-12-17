@@ -1123,3 +1123,73 @@ Planning snapshot: 6d3753c0cd8090d4ca8676ed4641166be87b61b1
 - **Reusable generator for P5B and P6:** `local-only/audit-packet/` (script, review template, per-checkpoint files, README). No tests rerun, no application change. PR #11 stays draft and unmerged, and nothing was authorized, merged, started or deployed.
 
 Planning snapshot: 1ca1df299ef552783b39e2026ea50b9911312fc0
+
+## 2026-12-17 — P5A second corrective checkpoint F-01 to F-08 pushed; packet ready; awaiting independent acceptance (Claude Code Opus)
+
+- **Context:** I started from 58f8c43 ("Gemini packet audit qualification and P5A hold"). Before committing I rechecked and found c6f3ef3, with three commits in between: the continuity arrangement approved as protocol v2, and normal mode continuing. They add no implementation authorization and do not change the F-01 to F-08 scope. The v2 checkpoint duties are push, exact-head CI, development.md and a packet that includes failed evidence; all of them are followed below. Blobs at c6f3ef3: protocol ca2dbcb, planning 4b72dee, development d878e9f, Studio f400979, architecture bc8774c, audit 4bbd80c, baseline e934e81. Only the planning summary was available; the detailed Gemini report was not.
+- **Commit:** 884d7f8 on `codex/p5-readiness` (PR #11, draft), base 6fd2138. 18 files changed: 11 application, 4 test, `dev/test.sh` and 2 docs.
+- **Corrections:**
+  - **F-01:** the restore fences each row as it is inserted.
+    - `ops_state` gets paused, a null `restored_from` and the new floor.
+    - Owner epochs are raised and the `first_owner` grant is cleared.
+    - Sessions, cache, cache locks, heartbeats and passkeys are not loaded.
+    - Completion is recorded last, under a row lock, with its preconditions checked.
+    - `Pause::unfinished()` (a missing row, or paused with no marker) refuses sign-in, first-owner claim and bootstrap, `Emergency::recover`, `ops:resume` and the status line.
+  - **F-02:** the media target is resolved canonically, including when it does not exist yet. It must be separate from the live root in both directions, never a link, and absent or empty. It is checked again after it is created.
+  - **F-03:** a null or malformed `lookup_state.generations` returns 503 on every order write.
+  - **F-04:** `Backup::chunk` accumulates reads to the exact length and refuses an early end of file as `media`.
+  - **F-05:** each handle is closed exactly once. A rename onto an existing path or link is refused, and the partial file is removed.
+  - **F-06:** a missing `ops_state` row fails closed in the guest epoch check, sign-in and `ops:resume`.
+  - **F-07:** a test verifies the three-way cycle of a Studio edit, a lookup build and an activation. Deadlocks are detected, bounded retry resolves them, the edit replays once, and every generation-4 digest recomputes from sealed history. No architectural change.
+  - **F-08:**
+    - manifest type checks and `hash_equals` on part hashes;
+    - the media inventory reads every `media_files` row;
+    - link-safe removal;
+    - docs §7 and §10 updated, with a traceability table in `docs/p5a-review.md`.
+- **Gemini's omitted-source gaps:**
+  - **Inventory test:** the main recovery test now proves the backup set equals the `media_files` digests plus `Film::retained()`, and that no referenced object on disk lies outside it.
+  - **Supervised recovery test:** the F-01 test runs supervised owner recovery on the paused copy, in order:
+    1. recover;
+    2. enrol;
+    3. sign in;
+    4. add a backup passkey;
+    5. confirm two passkeys and submission still 503;
+    6. move media into place;
+    7. `ops:resume`.
+  - **Sources added to the packet:** the earlier migrations, AuditMedia, Site, Edition, Photograph and Film sources, AccessController, EnrolController, OwnerOnly and Studio routes.
+- **Reproduction:** the new tests were run with the 6fd2138 application files swapped in. F-01, F-02, F-03, F-04, F-05 and F-06 each fail. F-07 passes on both versions, as a verification should.
+- **Results:**
+  - **Local full pinned pipeline** on the tree committed as 884d7f8 (exit 0). Static checks: Pint 221 files, PHPStan no errors. Tests (tests / assertions per group):
+
+    | Group | Result |
+    |---|---|
+    | empty-order-history | 1 / 9 |
+    | studio-upgrade | 1 / 14 |
+    | finance-upgrade | 1 / 76 |
+    | p5-identity | 8 / 655 |
+    | main | 267 / 31,200 |
+    | p5-operations | 18 / 739 |
+    | p5-recovery | 4 / 1,827 |
+    | p5-restore-safety (new process) | 5 / 387 |
+
+  - **Hosted Foundation, exact head:** run 49993837642, job 154103643924, success. It ran on merge f1d7a30, whose tree is identical to the head tree. Assertions per group were 9, 14, 76, 591, 31,200, 712, 568 and 387. Local recovery counts are higher because the bind-mounted local media root holds objects left by earlier runs, and each one is checked as unreferenced.
+  - **Drill peak:** 115 MiB of the unchanged 128M.
+  - **Lock cycle on the committed head:** 2 deadlocks detected, 1 edit attempt, build and activation exit 0.
+- **Harness:** the five restore-safety tests run in their own PHPUnit process. In the same process the recovery group exceeded 128M: each in-process app refresh retains about 0.5 MiB, which is a pre-existing harness behaviour. The limit was not raised. A fourth synthetic lookup key backs the lock-cycle test.
+- **Packet:** `P5A-corrective2-884d7f8`, local and uncommitted, in the ignored `local-only/audit-packet/out/`. It was made by the established generator: 5 logical files in 11 parts, manifest SHA-256 fcfc3da9c126b36bb911a15ff70efc053b9f1c68ee8838d90cd4bcc52a3f2085. Contents:
+  - the complete 6fd2138..884d7f8 diff;
+  - bodies of the 18 changed files at head and the changed application files at base;
+  - 51 named dependencies and the seven context documents;
+  - the raw hosted log;
+  - every local log, including the failing iterations and the negative control.
+
+  Gitleaks found one previously reviewed planning-prose false positive. Nothing was redacted.
+- **Limitations:**
+  - All evidence is synthetic.
+  - The lock-cycle test cannot force which transaction InnoDB rolls back.
+  - Directory fsync, the backup user's grants, the custodian's epoch record, owner re-enrolment on a real device and the timed restore on the chosen host remain host items.
+- **Gates:** PR #11 remains draft and unmerged. P5B has not started. No procurement, deployment, real data or activation. Stopped for independent acceptance of 884d7f8.
+
+Planning snapshot: c6f3ef3c7a6e7d1edf6b0b0ab43d91175c1105b3
+
+Planning snapshot: c6f3ef3c7a6e7d1edf6b0b0ab43d91175c1105b3

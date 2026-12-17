@@ -34,7 +34,7 @@ $controls = [
     'minor4-glob-cleanup' => [$t('test_restore_targets_and_cleanup_enumerate_every_entry_and_never_follow_links'), 'partial" does not exist', [
         ['app/Operations/Backup.php', "foreach (array_diff(@scandir(\$dir) ?: [], ['.', '..']) as \$name) {\n            self::remove(\$dir.'/'.\$name);", "foreach (glob(\$dir.'/{,.}[!.]*', GLOB_BRACE) ?: [] as \$name) {\n            self::remove(\$name);"]]],
     'note1-audit-exception' => [$t('test_malformed_film_metadata_is_an_explicit_media_failure'), 'HttpException', [
-        ['app/Console/Commands/AuditMedia.php', '} catch (HttpExceptionInterface) {', '} catch (\LogicException) {']]],
+        ['app/Console/Commands/AuditMedia.php', '} catch (HttpExceptionInterface|\JsonException) {', '} catch (\LogicException|\JsonException) {']]],
     'note3-shared-film' => [$t('test_short_media_reads_are_accumulated_into_exact_chunks'), 'is greater than 1048576', [
         ['tests/BackupRestoreTest.php', "\$largest = \$this->film(self::container(2 * Backup::CHUNK + 4321));\n        self::assertSame(2 * Backup::CHUNK + 4321, (int) DB::table('studio_films')->where('id', \$largest)->value('bytes'));",
             "\$largest = (string) DB::table('studio_films')->orderByDesc('bytes')->value('id');\n        self::assertGreaterThan(Backup::CHUNK, (int) DB::table('studio_films')->where('id', \$largest)->value('bytes'));"]]],
@@ -45,7 +45,18 @@ $controls = [
         ['app/Catalogue/Film.php', 'abort_if(strlen($raw) > self::MAX, 413);', '']]],
     'aud05-prune-releases' => ['InsightsTest::test_an_overdue_confirmed_order_is_flagged_and_keeps_its_reservation', 'Failed asserting that two arrays are identical', [
         ['app/Console/Commands/PruneTransient.php', "    public function handle(): int\n    {\n", "    public function handle(): int\n    {\n        \\Illuminate\\Support\\Facades\\DB::table('reservations')->delete();\n"]]],
-    'safelog-channel' => ['BoundaryTest::test_the_configured_channel_applies_the_filter_and_never_falls_back', 'The emergency logger was used.', [
+    // P6 carry-forward (m-01, m-02). The Backup::database pre-try release has no control here: with the
+    // release moved back outside the try, its test still passes, because PHP frees the unreferenced
+    // archive while the failure unwinds (run and recorded in the P6 development entry).
+    'p6-audit-json' => [$t('test_malformed_film_metadata_is_an_explicit_media_failure'), 'JsonException', [
+        ['app/Console/Commands/AuditMedia.php', '} catch (HttpExceptionInterface|\JsonException) {', '} catch (HttpExceptionInterface) {']]],
+    'p6-archive-header' => [$t('test_an_archive_whose_header_cannot_be_written_is_released_once'), 'Released exactly once.', [
+        ['app/Operations/Archive.php', "        } catch (\\Throwable \$e) {\n            // The caller never receives this archive, so it cannot discard it: release it here.\n            \$archive->discard();\n            throw \$e;\n        }", "        } finally {\n        }"]]],
+    'p6-fail-fast' => ['DatabaseOutageTest::test_an_unreachable_database_fails_each_request_within_ten_seconds_and_the_identical_retry_places_one_order', 'GET /health took', [
+        ['app/Providers/AppServiceProvider.php', "\$this->app->bind('db.connector.mariadb', FailFastConnector::class);", '']]],
+    'p6-connect-timeout' => ['DatabaseOutageTest::test_an_unreachable_database_fails_each_request_within_ten_seconds_and_the_identical_retry_places_one_order', 'The shipped connect timeout.', [
+        ['config/database.php', "            'options' => [PDO::ATTR_TIMEOUT => \$timeout],\n        ],\n        // Isolated", "        ],\n        // Isolated"]]],
+    'safelog-channel' =>['BoundaryTest::test_the_configured_channel_applies_the_filter_and_never_falls_back', 'The emergency logger was used.', [
         ['app/Logging/SafeLog.php', 'final class SafeLog implements ProcessorInterface', 'final class SafeLog']]],
 ];
 $wanted = array_slice($argv, 1) ?: array_keys($controls);

@@ -1,5 +1,10 @@
 <?php
 
+// HO-06: a database reached over the network must fail fast when it is unreachable. Without a
+// connect timeout the driver waits about 30 s per attempt. The name lookup is not covered by it:
+// use an address or a local name for DB_HOST (docs/p6-deployment.md).
+$timeout = (int) env('DB_CONNECT_TIMEOUT', 3);
+
 return [
     'default' => 'mariadb',
     'connections' => [
@@ -16,6 +21,7 @@ return [
             'strict' => true,
             'engine' => 'InnoDB',
             'timezone' => '+00:00',
+            'options' => [PDO::ATTR_TIMEOUT => $timeout],
         ],
         // Isolated restore target only: a separate, empty database, never the live one.
         'restore' => [
@@ -31,6 +37,7 @@ return [
             'strict' => true,
             'engine' => 'InnoDB',
             'timezone' => '+00:00',
+            'options' => [PDO::ATTR_TIMEOUT => $timeout],
         ],
     ],
 ];

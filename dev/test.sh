@@ -29,7 +29,9 @@ vendor/bin/phpunit "$@" --group p6 tests
 # P5A suites run in their own processes: the main group already sits near the pinned 128M limit.
 vendor/bin/phpunit "$@" --group p5-operations tests
 # Last: back up the whole populated history and restore it into the separate database.
-vendor/bin/phpunit "$@" --group p5-recovery --exclude-group p5-restore-safety tests
+vendor/bin/phpunit "$@" --group p5-recovery --exclude-group p5-restore-safety --exclude-group p6-restore-safety tests
 # Then the restore-safety corrections, in their own process under the same 128M limit.
 vendor/bin/phpunit "$@" --group p5-restore-safety tests
+# P6 m-05: the rest of the restore-safety tests in a second process, under the same limit.
+vendor/bin/phpunit "$@" --group p6-restore-safety tests
 cat storage/logs/p5a-drill.json

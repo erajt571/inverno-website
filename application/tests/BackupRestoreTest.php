@@ -1232,8 +1232,9 @@ final class BackupRestoreTest extends OrderTestCase
     }
 
     // P5B B2 media boundary: one byte over the film limit is refused before anything is stored.
-    // In this group's own process, under the pinned 128M limit.
-    #[Group('p5-restore-safety')]
+    // In its own process, under the pinned 128M limit. P6 m-05: in the p6-restore-safety process, after
+    // the single process reached 121 MB alone with this 32 MiB body last.
+    #[Group('p6-restore-safety')]
     public function test_a_film_one_byte_over_the_limit_is_refused_and_stores_nothing(): void
     {
         $films = DB::table('studio_films')->count();
@@ -1261,7 +1262,9 @@ final class BackupRestoreTest extends OrderTestCase
     // backup inventory and an explicit damaged-media result from the media audit, never an
     // incidental TypeError or an unexplained exception. Ready films are immutable, so each case
     // runs on a disposable restored copy whose film delete guard alone is dropped between cases.
-    #[Group('p5-restore-safety')]
+    // P6 m-05: moved to the p6-restore-safety process, so neither restore-safety process nears the
+    // pinned 128M limit (the single process peaked at 124.5 MB alone and exceeded it after the full suite).
+    #[Group('p6-restore-safety')]
     public function test_malformed_film_metadata_is_an_explicit_media_failure(): void
     {
         $dir = $this->backup();
@@ -1288,9 +1291,32 @@ final class BackupRestoreTest extends OrderTestCase
                     DB::table('studio_films')->where('id', $original)->delete();
                 }
             }
-            // P6 m-02: JSON that the decoder refuses (an unpaired surrogate) is damaged media too, never an
-            // unhandled JsonException. MariaDB's json_valid CHECK already refuses it, so on this disposable
-            // copy only the CHECK is dropped, to reach the audit's own handling of film and format entries.
+            $this->artisan('catalogue:media-audit')->assertSuccessful();
+        } finally {
+            $this->onCopy = false;
+            $this->refreshApplication();
+            $this->emptyTarget();
+        }
+    }
+
+    // P6 m-02: JSON that the decoder refuses (an unpaired surrogate) is damaged media too, never an
+    // unhandled JsonException. MariaDB's json_valid CHECK already refuses it, so on a disposable
+    // restored copy only the CHECK is dropped, to reach the audit's own handling of film and format
+    // entries. P6 m-05: in the p6-restore-safety process, under the same pinned 128M limit.
+    #[Group('p6-restore-safety')]
+    public function test_json_the_decoder_refuses_is_an_explicit_media_failure(): void
+    {
+        $dir = $this->backup();
+        Restore::load($dir, 'restore', $this->media, $this->keypair, $this->verify, self::nextEpoch());
+        $this->onCopy = true;
+        $this->refreshApplication();
+        try {
+            self::assertTrue(rename($this->media, MediaStore::root()));
+            $this->artisan('catalogue:media-audit')->assertSuccessful();
+            DB::unprepared('DROP TRIGGER studio_films_DELETE');
+            // Operations refuse a paused copy; this disposable copy is opened for the fixture only.
+            DB::table('ops_state')->update(['paused' => 0]);
+            $original = MediaStore::exclusive(fn () => MediaStore::put(random_bytes(64)));
             $damaged = fn () => $this->artisan('catalogue:media-audit')
                 ->expectsOutput('Missing or damaged catalogue objects. Stop publication and restore the verified backup.')->assertFailed();
             DB::statement('ALTER TABLE studio_films MODIFY files LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL');
@@ -1323,7 +1349,7 @@ final class BackupRestoreTest extends OrderTestCase
 
     // P6 m-02: a stream header that cannot be written. create() is the only holder of the handle at
     // that point, so it releases the handle itself, exactly once, and keeps the original failure.
-    #[Group('p5-restore-safety')]
+    #[Group('p6-restore-safety')]
     public function test_an_archive_whose_header_cannot_be_written_is_released_once(): void
     {
         $key = sodium_crypto_secretstream_xchacha20poly1305_keygen();
@@ -1348,7 +1374,7 @@ final class BackupRestoreTest extends OrderTestCase
     // P6 m-02: the consistent snapshot fails to start after database.bin is open. The archive is
     // released before the partial folder goes, the backup records its own failure, and the next
     // backup succeeds.
-    #[Group('p5-restore-safety')]
+    #[Group('p6-restore-safety')]
     public function test_a_snapshot_that_fails_to_start_releases_the_archive_and_records_the_failure(): void
     {
         $refuse = true;

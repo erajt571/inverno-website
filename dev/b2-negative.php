@@ -48,7 +48,7 @@ $controls = [
     // P6 carry-forward (m-01, m-02). The Backup::database pre-try release has no control here: with the
     // release moved back outside the try, its test still passes, because PHP frees the unreferenced
     // archive while the failure unwinds (run and recorded in the P6 development entry).
-    'p6-audit-json' => [$t('test_malformed_film_metadata_is_an_explicit_media_failure'), 'JsonException', [
+    'p6-audit-json' => [$t('test_json_the_decoder_refuses_is_an_explicit_media_failure'), 'JsonException', [
         ['app/Console/Commands/AuditMedia.php', '} catch (HttpExceptionInterface|\JsonException) {', '} catch (HttpExceptionInterface) {']]],
     'p6-archive-header' => [$t('test_an_archive_whose_header_cannot_be_written_is_released_once'), 'Released exactly once.', [
         ['app/Operations/Archive.php', "        } catch (\\Throwable \$e) {\n            // The caller never receives this archive, so it cannot discard it: release it here.\n            \$archive->discard();\n            throw \$e;\n        }", "        } finally {\n        }"]]],

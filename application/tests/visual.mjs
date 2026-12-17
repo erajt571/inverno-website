@@ -10,6 +10,8 @@ import assert from 'node:assert/strict'
 const dest = resolve('local-only/visual')
 mkdirSync(dest, { recursive: true })
 const site = 'https://shop.inverno.test'
+// Set when the isolated fixture published an opening with a rights-approved film.
+const film = process.env.VISUAL_FILM === '1'
 const memo = new Map()
 const browser = await chromium.launch({
   channel: process.env.BROWSER_CHANNEL || 'msedge',
@@ -220,10 +222,13 @@ try {
       )
       assert.equal(await page.locator('.cards .card').count(), 12)
       assert.equal(await page.locator('.posterOnly').count(), 1)
-      assert.equal(
-        await page.locator('#play').getAttribute('aria-label'),
-        'Play opening film',
-      )
+      // Without a rights-approved published film the opening is poster-only (P4 film rights).
+      if (film)
+        assert.equal(
+          await page.locator('#play').getAttribute('aria-label'),
+          'Play opening film',
+        )
+      else assert.equal(await page.locator('video, #play').count(), 0)
       assert.equal(
         await page.evaluate(() => document.documentElement.scrollWidth),
         width,
@@ -273,7 +278,14 @@ try {
     }
     for (const mode of ['save', 'reduce', 'nojs', 'normal']) {
       const { page, responses } = await pageFor(390, 844, mode)
-      if (mode === 'normal') {
+      if (mode === 'normal' && !film) {
+        assert.equal(responses.filter((r) => r[0].endsWith('.mp4')).length, 0)
+        assert.ok(
+          await page
+            .locator('.motion img')
+            .evaluate((el) => el.naturalWidth > 0),
+        )
+      } else if (mode === 'normal') {
         await page.waitForFunction(
           () =>
             !document.querySelector('video').paused &&

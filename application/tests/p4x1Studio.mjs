@@ -13,9 +13,10 @@ const studioOrigin = 'https://studio.inverno.test'
 const shopOrigin = 'https://shop.inverno.test'
 const publishing = Boolean(process.env.P4G_WIDTH)
 const reporting = Boolean(process.env.P4F_WIDTH)
-const width = Number(process.env.P4G_WIDTH || process.env.P4F_WIDTH || process.env.P4X2_WIDTH || 0)
+const tasks = Boolean(process.env.P5B_TASKS)
+const width = Number(process.env.P4G_WIDTH || process.env.P4F_WIDTH || process.env.P4X2_WIDTH || process.env.P5B_TASKS || 0)
 const viewport = width > 390 ? {width,height:900} : width === 320 ? { width: 320, height: 640 } : { width: 390, height: 844 }
-const shotDir = publishing ? 'local-only/p4g/' : reporting ? 'local-only/p4f/' : width ? 'local-only/p4x2/' : 'local-only/p4x1/'
+const shotDir = tasks ? 'local-only/p5b-tasks/' : publishing ? 'local-only/p4g/' : reporting ? 'local-only/p4f/' : width ? 'local-only/p4x2/' : 'local-only/p4x1/'
 mkdirSync(shotDir, { recursive: true })
 
 const appKey = 'base64:' + randomBytes(32).toString('base64')
@@ -244,7 +245,10 @@ try {
   console.log('PASS 0: Studio passkey login & synthetic SKUs ready (advanced_promotions=false)')
 
   // =========================================================================
-  if (reporting) {
+  if (tasks) {
+    const { journey } = await import('./ownerTasks.mjs')
+    await journey({ page, browser, studioOrigin, shopOrigin, viewport, width, skus: seeded.skus, errors, wireOriginRoute, shotDir })
+  } else if (reporting) {
     const {journey} = await import('./p4fStudio.mjs')
     assert.ok(invoke({fixture:'reminders',sku:skuA}).ok)
     await journey(page,width,errors)

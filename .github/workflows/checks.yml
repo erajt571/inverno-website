@@ -34,5 +34,7 @@ jobs:
           BROWSER_CHANNEL: chrome
         run: |
           "$RUNNER_TEMP/node" application/tests/storefrontGuard.mjs
+      - name: Run the restore-safety group on its own from a fresh database
+        run: docker compose run --rm check sh /checks/restore-safety.sh
       - if: always()
         run: docker compose down -v

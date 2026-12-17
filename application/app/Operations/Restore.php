@@ -262,16 +262,23 @@ final class Restore
      * root (neither inside the other, through any alias or link), must not itself be a link,
      * and must be absent or an empty folder. An absent path resolves through its deepest
      * existing ancestor, so a path that does not exist yet is still compared exactly.
+     * The folder is named directly: an empty name or a ".." step is refused, and a trailing
+     * "/" or "/." cannot hide that the named folder is itself a link.
      */
     private static function folder(string $media): string
     {
-        $target = self::canonical($media);
+        $parts = array_values(array_filter(explode('/', $media), fn (string $part) => $part !== '' && $part !== '.'));
+        if (trim($media) === '' || $parts === [] || in_array('..', $parts, true)) {
+            throw new BackupFailure('target');
+        }
+        $named = (str_starts_with($media, '/') ? '' : (string) getcwd()).'/'.implode('/', $parts);
+        $target = self::canonical($named);
         $live = self::canonical(MediaStore::root());
-        if ($target === null || $live === null || is_link(rtrim($media, '/')) || $target === $live
+        if ($target === null || $live === null || is_link($named) || $target === $live
             || str_starts_with($target.'/', $live.'/') || str_starts_with($live.'/', $target.'/')) {
             throw new BackupFailure('target');
         }
-        if (file_exists($target) && (! is_dir($target) || (glob($target.'/{,.}[!.]*', GLOB_BRACE) ?: []) !== [])) {
+        if (file_exists($target) && (! is_dir($target) || Backup::entries($target) !== [])) {
             throw new BackupFailure('target');
         }
 

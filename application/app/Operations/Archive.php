@@ -14,7 +14,7 @@ final class Archive
 {
     private const MAX = 32 * 1024 * 1024;
 
-    /** @var resource */
+    /** @var resource|null */
     private $handle;
 
     private string $state;
@@ -50,14 +50,42 @@ final class Archive
 
     public function close(): void
     {
-        $sealed = sodium_crypto_secretstream_xchacha20poly1305_push($this->state, '', '', SODIUM_CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_TAG_FINAL);
-        $this->write(pack('N', strlen($sealed)).$sealed);
-        $synced = fflush($this->handle) && fsync($this->handle);
-        // Closed exactly once, synced or not.
-        if (! fclose($this->handle) || ! $synced) {
+        $synced = false;
+        try {
+            $sealed = sodium_crypto_secretstream_xchacha20poly1305_push($this->state, '', '', SODIUM_CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_TAG_FINAL);
+            $this->write(pack('N', strlen($sealed)).$sealed);
+            // A failed sync is a disk failure, reported as one, never a PHP warning.
+            $synced = @fflush($this->handle) && @fsync($this->handle);
+        } finally {
+            // Released exactly once, whether the final write, the sync or the close fails.
+            $closed = $this->release();
+        }
+        if (! $closed || ! $synced) {
             throw new BackupFailure('disk');
         }
         $this->digest = hash_final($this->hash);
+    }
+
+    /** After a failure part way: release the handle once, keeping the caller's own failure.
+     * Never throws, and does nothing once the archive is closed. */
+    public function discard(): void
+    {
+        try {
+            $this->release();
+        } catch (\Throwable) {
+            // The handle is already given up; the original failure is what the caller reports.
+        }
+    }
+
+    private function release(): bool
+    {
+        $handle = $this->handle;
+        if ($handle === null) {
+            return true;
+        }
+        $this->handle = null;
+
+        return fclose($handle);
     }
 
     /** Authenticated messages in order. Throws on tampering, truncation or trailing bytes.
@@ -69,21 +97,14 @@ final class Archive
             throw new BackupFailure('missing');
         }
         try {
-            $header = fread($handle, SODIUM_CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_HEADERBYTES);
-            if (! is_string($header) || strlen($header) !== SODIUM_CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_HEADERBYTES) {
-                throw new BackupFailure('truncated');
-            }
+            $header = self::exact($handle, SODIUM_CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_HEADERBYTES);
             $state = sodium_crypto_secretstream_xchacha20poly1305_init_pull($header, $key);
             while (true) {
-                $length = fread($handle, 4);
-                if (! is_string($length) || strlen($length) !== 4) {
+                $size = unpack('N', self::exact($handle, 4))[1];
+                if ($size < 1 || $size > self::MAX) {
                     throw new BackupFailure('truncated');
                 }
-                $size = unpack('N', $length)[1];
-                $sealed = $size > 0 && $size <= self::MAX ? fread($handle, $size) : false;
-                if (! is_string($sealed) || strlen($sealed) !== $size) {
-                    throw new BackupFailure('truncated');
-                }
+                $sealed = self::exact($handle, $size);
                 $opened = sodium_crypto_secretstream_xchacha20poly1305_pull($state, $sealed);
                 if ($opened === false) {
                     throw new BackupFailure('corrupt');
@@ -101,6 +122,24 @@ final class Archive
         } finally {
             fclose($handle);
         }
+    }
+
+    /** Exactly $length bytes: a read may return fewer than asked (a network or FUSE filesystem,
+     * a signal), so accumulate. An end of file first means the part was cut short.
+     *
+     * @param resource $handle */
+    private static function exact($handle, int $length): string
+    {
+        $bytes = '';
+        while (($missing = $length - strlen($bytes)) > 0) {
+            $part = fread($handle, $missing);
+            if (! is_string($part) || $part === '') {
+                throw new BackupFailure('truncated');
+            }
+            $bytes .= $part;
+        }
+
+        return $bytes;
     }
 
     public function sha256(): string

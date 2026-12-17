@@ -12,6 +12,8 @@ npm run build
 php artisan migrate --no-interaction
 php artisan migrate:rollback --no-interaction
 php artisan migrate --no-interaction
+# B2 M-04: the browser fixtures exit non-zero on bootstrap, connection and fixture failures.
+sh /checks/fixture-failures.sh
 # Exercise the offline downgrade before any durable order fixtures exist.
 set -- --fail-on-warning --fail-on-risky --fail-on-skipped --fail-on-empty-test-suite --testdox
 vendor/bin/phpunit "$@" --group empty-order-history tests
@@ -19,7 +21,9 @@ vendor/bin/phpunit "$@" --group studio-upgrade tests
 vendor/bin/phpunit "$@" --group finance-upgrade tests
 # Leaves lookup generation 4 active, so the main group also exercises the projections.
 vendor/bin/phpunit "$@" --group p5-identity tests
-vendor/bin/phpunit "$@" --exclude-group empty-order-history --exclude-group studio-upgrade --exclude-group finance-upgrade --exclude-group p5-operations --exclude-group p5-identity --exclude-group p5-recovery tests
+vendor/bin/phpunit "$@" --exclude-group empty-order-history --exclude-group studio-upgrade --exclude-group finance-upgrade --exclude-group p5-operations --exclude-group p5-identity --exclude-group p5-recovery --exclude-group p5b-b2 tests
+# P5B B2 additions to the shared suites, in their own process for the same reason as P5A below.
+vendor/bin/phpunit "$@" --group p5b-b2 tests
 # P5A suites run in their own processes: the main group already sits near the pinned 128M limit.
 vendor/bin/phpunit "$@" --group p5-operations tests
 # Last: back up the whole populated history and restore it into the separate database.

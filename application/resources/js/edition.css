@@ -1984,6 +1984,10 @@ select {
 .ending .colophon a {
   justify-self: end;
 }
+/* Keep the credits link inside its sentence; the legacy footer float detached it. */
+.ending .colophon > span a {
+  float: none;
+}
 .serviceCopy {
   padding: clamp(8px, 3vw, 24px) 0 10px;
 }

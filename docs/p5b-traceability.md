@@ -90,6 +90,8 @@ AUD-01 (actual sellable SKU and stock truth) stays a separate gate. Unknown stoc
 | P4X1/P4X2 after-sales corrections | ReplacementReturnFoundationTest, ReplacementReturnIntegrationTest; B1 journey reruns |
 | P5A A1–A3 safeguards | OperationsSafetyTest, KeyLifecycleTest, BackupRestoreTest (accepted at 884d7f8) |
 | Owner simplicity, no owner rehearsal | B1 independent task scripts; no owner rehearsal requested |
+| Private log filtering (P5A A1), corrected in B2 | BoundaryTest `test_the_configured_channel_applies_the_filter_and_never_falls_back` and control `safelog-channel`: the configured channel now applies SafeLog ([review](p5b-review.md#b2-checkpoint-ii-finding-the-log-channel-never-applied-safelog)) |
+| A07 performance budgets | Measured on the portable stack in B2 ([results](p5b-performance.md#4-results-measured-at-92ca742)). Three readings were not met: 1440 ratio-2 transfer, the phone-profile interaction maximum, and checkout failure time with the database stopped. All are carried to MD-02 and HO-06. Host readings are HO-04 |
 
 ## P5 exit summary (B2)
 
@@ -113,4 +115,4 @@ The rows above that say "Gate" are not closed by any P5 evidence. Each one is as
 | Optional push notifications (06-02) | G5 privacy | LG-02 |
 | Commerce activation and launch | G5 activation | LG-04, LG-05 |
 
-P5 adds no requirement. P5A residuals and the B1-R findings are corrected in B2 with a test or harness check and a negative control each ([P5A review](p5a-review.md#p5b-b2-residual-corrections), [P5B review](p5b-review.md#b2-corrections-m-01-to-m-05-n-01-to-n-03)). Whether P5 is complete is for independent review and the coordinator to decide. This document does not claim it.
+P5 adds no requirement. P5A residuals and the B1-R findings are corrected in B2 with a test or harness check and a negative control each ([P5A review](p5a-review.md#p5b-b2-residual-corrections), [P5B review](p5b-review.md#b2-corrections-m-01-to-m-05-n-01-to-n-03)). The checkpoint II defect, SafeLog, is corrected with a test and a control. The three budget readings that were not met are reported, not corrected, and carried to P6. Whether P5 is complete is for independent review and the coordinator to decide. This document does not claim it.

@@ -23,6 +23,11 @@ final readonly class GuestAccess
     {
         $epoch = config('commerce.restore_epoch');
         abort_unless(is_int($epoch) && $epoch > 0, 503);
+        // A restored database raises its floor, so a stale GUEST_RESTORE_EPOCH can never
+        // reactivate links issued before the restore.
+        // No state row reads as no floor at all, so it fails closed like a stale epoch.
+        $floor = DB::table('ops_state')->where('id', 1)->value('guest_epoch_floor');
+        abort_unless($floor !== null && $epoch >= (int) $floor, 503);
 
         return $epoch;
     }

@@ -195,8 +195,13 @@ final readonly class PendingOrders
         $duplicateKey = Snapshot::duplicateKey($protected['phone_index'], $quote->lines);
         // Matching baskets already serialize on their SKUs. Use a current read after
         // those locks, even if discovery established an older repeatable-read view.
-        $duplicate = DB::table('orders')->where('duplicate_key', $duplicateKey)->where('status', 'pending')
-            ->whereRaw('created_at >= UTC_TIMESTAMP(6) - INTERVAL 24 HOUR')->sharedLock()->first(['id']);
+        // The shared state lock fixes which lookup generation is active until commit.
+        $active = Lookup::writing()['active'];
+        $duplicate = ($active === null
+            ? DB::table('orders as o')->where('o.duplicate_key', $duplicateKey)
+            : DB::table('order_duplicates as u')->join('orders as o', 'o.id', 'u.order_id')->where('u.generation', $active['version'])
+                ->where('u.digest', Lookup::duplicate($active['key'], $contact['phone'], $quote->lines)))
+            ->where('o.status', 'pending')->whereRaw('o.created_at >= UTC_TIMESTAMP(6) - INTERVAL 24 HOUR')->sharedLock()->first(['o.id']);
         $reference = bin2hex(random_bytes(16));
         $id = DB::table('orders')->insertGetId([
             'reference' => $reference, 'source' => $channel->source, 'revision' => null, 'status' => 'building',

@@ -2,7 +2,8 @@
 
 namespace App\Http;
 
-use App\Models\User;
+use App\Identity\FirstOwner;
+use App\Operations\SecurityTally;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
@@ -16,14 +17,18 @@ final class StudioEntry
     {
         $enrol = $request->routeIs('enrol.*');
         if ($enrol) {
-            abort_if(User::query()->exists(), 404);
+            abort_unless(FirstOwner::open(), 404);
             abort_if($request->getQueryString() !== null, 400);
         }
 
         if ($enrol || $request->routeIs('sign-in')) {
             $limit = $enrol ? 12 : 20;
             $key = ($enrol ? 'enrol:' : 'sign-in:').hash('sha256', (string) $request->ip());
-            if (RateLimiter::hit($key, 60) > $limit) {
+            $hits = RateLimiter::hit($key, 60);
+            if ($hits === $limit + 1) {
+                SecurityTally::record($enrol ? 'enrol-throttled' : 'sign-in-throttled');
+            }
+            if ($hits > $limit) {
                 throw new TooManyRequestsHttpException(RateLimiter::availableIn($key), headers: [
                     'X-RateLimit-Limit' => $limit, 'X-RateLimit-Remaining' => 0,
                 ]);

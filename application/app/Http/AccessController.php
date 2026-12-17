@@ -5,6 +5,8 @@ namespace App\Http;
 use App\Identity\Ceremony;
 use App\Identity\OwnerAccess;
 use App\Models\User;
+use App\Operations\Pause;
+use App\Operations\SecurityTally;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -14,6 +16,7 @@ use Laravel\Passkeys\Actions\GenerateVerificationOptions;
 use Laravel\Passkeys\Actions\VerifyPasskey;
 use Laravel\Passkeys\Exceptions\InvalidPasskeyException;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Webauthn\PublicKeyCredentialCreationOptions;
 use Webauthn\PublicKeyCredentialRequestOptions;
 
@@ -26,8 +29,35 @@ final class AccessController
 
     public function login(Request $request, Ceremony $ceremony): Response
     {
+        // A copy whose restore stopped part way never signs anyone in.
+        abort_if(Pause::unfinished(), 503, 'Restore did not finish');
+        try {
+            [$user, $keyId] = $this->verify($ceremony);
+        } catch (HttpException $e) {
+            // Counted after the transaction has rolled back, without any request detail.
+            SecurityTally::record('sign-in-failed');
+            throw $e;
+        }
+
+        $session = $request->session();
+        $session->invalidate();
+        Auth::login($user, false);
+        $session->regenerateToken();
+        $now = now()->timestamp;
+        $session->put([
+            'issued' => $now, 'active' => $now, 'verified' => $now,
+            'epoch' => $user->getAttribute('epoch'), 'credential' => $keyId,
+        ]);
+
+        return response()->noContent()->header('X-CSRF-TOKEN', $session->token());
+    }
+
+    /** @return array{User,mixed} */
+    private function verify(Ceremony $ceremony): array
+    {
         [$credential, $options] = $ceremony->consume(PublicKeyCredentialRequestOptions::class);
-        [$user, $keyId] = DB::transaction(function () use ($credential, $options): array {
+
+        return DB::transaction(function () use ($credential, $options): array {
             $query = User::query();
             $query->lockForUpdate();
             $user = $query->find(1);
@@ -41,18 +71,6 @@ final class AccessController
 
             return [$user, $key->getKey()];
         });
-
-        $session = $request->session();
-        $session->invalidate();
-        Auth::login($user, false);
-        $session->regenerateToken();
-        $now = now()->timestamp;
-        $session->put([
-            'issued' => $now, 'active' => $now, 'verified' => $now,
-            'epoch' => $user->getAttribute('epoch'), 'credential' => $keyId,
-        ]);
-
-        return response()->noContent()->header('X-CSRF-TOKEN', $session->token());
     }
 
     public function backupOptions(Request $request, Ceremony $ceremony): JsonResponse

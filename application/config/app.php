@@ -11,5 +11,7 @@ return [
     'timezone' => 'UTC',
     'locale' => 'en',
     'key' => env('APP_KEY'),
+    // Decrypt-only keys after a rotation. Never remove one while data sealed with it remains.
+    'previous_keys' => array_values(array_filter(explode(',', (string) env('APP_PREVIOUS_KEYS', '')))),
     'cipher' => 'AES-256-CBC',
 ];

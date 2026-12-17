@@ -6,6 +6,7 @@ namespace App\Http;
 
 use App\Finance\Settlement;
 use App\Identity\GuestSecret;
+use App\Integrity\Keys;
 use App\Inventory\Inventory;
 use App\Models\User;
 use App\Orders\Channel;
@@ -196,7 +197,7 @@ final class CommerceController
         $input = $request->json('data');
         abort_unless(is_array($input) && is_string($input['action'] ?? null) && is_string($input['reference'] ?? null)
             && is_int($input['epoch'] ?? null) && is_int($input['revision'] ?? null) && is_bool($input['verified'] ?? null), 422);
-        $service = new GuestAccess(new GuestSecret(Checkout::key() ?? abort(503)));
+        $service = new GuestAccess(new GuestSecret(Checkout::key() ?? abort(503), Keys::guestPrevious()));
         try {
             $code = $service->manage($request, $this->key($request->json('key')), $input['reference'], $input['epoch'],
                 $input['action'], $input['verified'], $input['revision']);

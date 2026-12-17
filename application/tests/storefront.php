@@ -17,6 +17,10 @@ use Tests\StockFixture;
 if (PHP_SAPI !== 'cli' || getenv('APP_ENV') !== 'testing') {
     exit(2);
 }
+// The suite leaves a lookup generation active under the synthetic test keys.
+if (getenv('LOOKUP_KEYS') === false) {
+    putenv('LOOKUP_KEYS='.(require __DIR__.'/lookupKeys.php'));
+}
 require __DIR__.'/../vendor/autoload.php';
 $app = require __DIR__.'/../bootstrap/app.php';
 

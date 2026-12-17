@@ -7,6 +7,7 @@ namespace App\Http;
 use App\Catalogue\Shop;
 use App\Catalogue\Site;
 use App\Identity\GuestSecret;
+use App\Integrity\Keys;
 use App\Integrity\Operation;
 use App\Orders\Checkout;
 use App\Orders\GuestAccess;
@@ -68,7 +69,7 @@ final class GuestController
         // No new attempt on reload, even if the old link has been revoked or the shop is closed.
         if ($this->committed($request)) {
             try {
-                $access = new GuestAccess(new GuestSecret(Checkout::key() ?? abort(403)));
+                $access = new GuestAccess(new GuestSecret(Checkout::key() ?? abort(403), Keys::guestPrevious()));
                 $receipt = $access->receipt($request->attributes->get('channel'), $request->attributes->get('operation')) ?? abort(403);
 
                 return $this->page($request, 'receipt', compact('receipt'));
@@ -249,7 +250,7 @@ final class GuestController
             $code = substr($code, strlen($prefix));
         }
         try {
-            $grant = (new GuestAccess(new GuestSecret(Checkout::key() ?? abort(503))))->redeem($code);
+            $grant = (new GuestAccess(new GuestSecret(Checkout::key() ?? abort(503), Keys::guestPrevious())))->redeem($code);
         } catch (HttpException $e) {
             if ($e->getStatusCode() !== 403) {
                 throw $e;

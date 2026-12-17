@@ -5,10 +5,10 @@ declare(strict_types=1);
 namespace App\Pricing;
 
 use App\Finance\Funds;
+use App\Integrity\Keys;
 use App\Pricing\Advanced\PricingException;
 use App\Pricing\Advanced\RuleDefinition;
 use Carbon\CarbonImmutable;
-use Illuminate\Support\Facades\Crypt;
 use SensitiveParameter;
 
 final class Rule
@@ -19,7 +19,7 @@ final class Rule
         $code = strtoupper(trim($value));
         abort_unless($code === '' || preg_match('/\A[A-Z0-9_-]{1,32}\z/', $code), 422, 'Check coupon');
 
-        return $code === '' ? null : hash_hmac('sha256', "coupon\0".$code, Crypt::getKey());
+        return $code === '' ? null : hash_hmac('sha256', "coupon\0".$code, Keys::integrity());
     }
 
     private static function date(mixed $value): ?string

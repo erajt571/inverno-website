@@ -8,6 +8,9 @@ services:
       MARIADB_USER: fixture
       MARIADB_PASSWORD: local-dummy
     tmpfs: [/var/lib/mysql]
+    configs:
+      - source: restore-db
+        target: /docker-entrypoint-initdb.d/restore.sql
     healthcheck:
       test: [CMD, healthcheck.sh, --connect, --innodb_initialized]
       interval: 2s
@@ -33,3 +36,12 @@ services:
 volumes:
   vendor:
   modules:
+configs:
+  # A separate, empty database for the isolated restore drill. Never the live schema.
+  restore-db:
+    content: |
+      CREATE DATABASE inverno_restore CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+      GRANT ALL PRIVILEGES ON inverno_restore.* TO 'fixture'@'%';
+      -- Synthetic restricted user without TRIGGER: the backup must refuse rather than omit triggers.
+      CREATE USER 'fixture_notrigger'@'%' IDENTIFIED BY 'local-dummy';
+      GRANT SELECT, INSERT, UPDATE, DELETE ON inverno_testing.* TO 'fixture_notrigger'@'%';

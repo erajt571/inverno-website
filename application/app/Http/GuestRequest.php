@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http;
 
+use App\Operations\SecurityTally;
 use App\Orders\Channel;
 use Closure;
 use Illuminate\Http\Request;
@@ -27,7 +28,7 @@ final class GuestRequest
         abort_if(strlen($request->getContent()) > 32768, 413);
         $post = $request->isMethod('POST');
         $scope = $request->route()->getName();
-        // No forwarded headers are trusted. Apply the IP limit before allocating
+        // Forwarded headers count only from an exact trusted proxy. Apply the IP limit before allocating
         // any per-visit counters or doing work on orders.
         self::limit('ip', (string) $request->ip(), 120);
         if ($request->routeIs('guest.bag') && ! $request->headers->has('X-Bag-Quote')) {
@@ -77,6 +78,11 @@ final class GuestRequest
 
     private static function limit(string $scope, string $value, int $max): void
     {
-        abort_if(RateLimiter::hit('guest:'.$scope.':'.hash('sha256', $value), 60) > $max, 429);
+        $hits = RateLimiter::hit('guest:'.$scope.':'.hash('sha256', $value), 60);
+        // One count per refused window, so a flood adds no further rows.
+        if ($hits === $max + 1) {
+            SecurityTally::record('guest-throttled');
+        }
+        abort_if($hits > $max, 429);
     }
 }

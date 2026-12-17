@@ -3,6 +3,7 @@
 namespace App\Identity;
 
 use App\Models\User;
+use App\Operations\Pause;
 use Illuminate\Support\Facades\DB;
 use Laravel\Passkeys\Actions\GenerateRegistrationOptions;
 use ParagonIE\ConstantTime\Base64UrlSafe;
@@ -31,6 +32,7 @@ final class FirstOwner
     public function claim(#[\SensitiveParameter] string $grant, string $session): PublicKeyCredentialCreationOptions
     {
         return DB::transaction(function () use ($grant, $session): PublicKeyCredentialCreationOptions {
+            abort_if(Pause::unfinished(), 503, 'Restore did not finish');
             $row = DB::table('first_owner')->where('id', 1)->lockForUpdate()->firstOrFail();
             abort_unless($row->expires > now()->timestamp && is_string($row->verifier)
                 && hash_equals($row->verifier, hash('sha256', $grant)), 403);
@@ -49,20 +51,32 @@ final class FirstOwner
     public function bootstrap(string $session, PublicKeyCredential $credential, PublicKeyCredentialCreationOptions $options): void
     {
         DB::transaction(function () use ($session, $credential, $options): void {
+            abort_if(Pause::unfinished(), 503, 'Restore did not finish');
             $row = DB::table('first_owner')->where('id', 1)->lockForUpdate()->firstOrFail();
-            abort_if(User::query()->exists(), 404);
+            // A first owner, or an existing owner after supervised recovery revoked every passkey.
+            abort_unless(self::open(), 404);
             abort_unless($row->expires > now()->timestamp && is_string($row->binding)
                 && hash_equals($row->binding, $this->binding($session, $options)), 403);
 
             $owner = $this->owner();
-            $owner->saveOrFail();
+            if (! $owner->exists) {
+                $owner->saveOrFail();
+            }
             (new OwnerAccess)->register($owner, 'Primary', $credential, $options);
             DB::table('first_owner')->where('id', 1)->update(['binding' => null, 'expires' => 0]);
         });
     }
 
+    public static function open(): bool
+    {
+        return ! DB::table('passkeys')->exists();
+    }
+
     private function owner(): User
     {
+        if (($existing = User::query()->find(1)) !== null) {
+            return $existing;
+        }
         $owner = new User;
         $owner->setAttribute('id', 1);
 

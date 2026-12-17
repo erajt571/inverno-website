@@ -23,6 +23,8 @@ final class BackupFailure extends RuntimeException
         'truncated' => 'A backup file is truncated.',
         'target' => 'The restore target must be a separate, empty database and media folder.',
         'config' => 'Backup keys or destination are not configured.',
+        'grants' => 'The database user cannot read every trigger. Grant TRIGGER on the schema directly.',
+        'epoch' => 'The guest epoch must be above every epoch in the backup and the one this host runs.',
     ];
 
     public function __construct(public readonly string $reason)

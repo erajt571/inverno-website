@@ -15,7 +15,8 @@ final class Lookup
 {
     public const CHECK = 'inverno-lookup-check-v1';
 
-    /** @return array{version:int,key:string}|null */
+    /** Readers only. Order writes use writing().
+     * @return array{version:int,key:string}|null */
     public static function active(): ?array
     {
         $row = DB::table('lookup_generations')->where('state', 'active')->first(['version', 'key_check']);
@@ -23,15 +24,34 @@ final class Lookup
         return $row === null ? null : ['version' => (int) $row->version, 'key' => self::key((int) $row->version, $row->key_check)];
     }
 
-    /** Generations every order write maintains. Call inside the write transaction.
-     * @return list<array{version:int,key:string}> */
-    public static function writable(): array
+    /**
+     * The generations an order write maintains, and the active one, from one locking read
+     * of lookup_state. A plain read could return the writer's older REPEATABLE READ view
+     * and miss a generation created or activated just before this lock. Call inside the write.
+     *
+     * @return array{writable:list<array{version:int,key:string}>, active:array{version:int,key:string}|null}
+     */
+    public static function writing(): array
     {
         abort_unless(DB::transactionLevel() > 0, 409);
-        DB::table('lookup_state')->where('id', 1)->sharedLock()->sole();
+        $state = DB::table('lookup_state')->where('id', 1)->sharedLock()->sole();
+        $writable = [];
+        $active = null;
+        foreach (json_decode((string) ($state->generations ?? '[]'), true, flags: JSON_THROW_ON_ERROR) as $row) {
+            $generation = ['version' => (int) $row['version'], 'key' => self::key((int) $row['version'], (string) $row['key_check'])];
+            $writable[] = $generation;
+            if ($row['state'] === 'active') {
+                $active = $generation;
+            }
+        }
 
-        return DB::table('lookup_generations')->whereIn('state', ['building', 'active'])->orderBy('version')->get(['version', 'key_check'])
-            ->map(fn ($row) => ['version' => (int) $row->version, 'key' => self::key((int) $row->version, $row->key_check)])->all();
+        return compact('writable', 'active');
+    }
+
+    /** @return list<array{version:int,key:string}> */
+    public static function writable(): array
+    {
+        return self::writing()['writable'];
     }
 
     public static function key(int $version, string $check): string

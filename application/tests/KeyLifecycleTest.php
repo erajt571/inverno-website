@@ -28,7 +28,7 @@ use Symfony\Component\Process\Process;
 
 // P5A checkpoint A2: versioned lookup generations over a populated history, key
 // rotation without rewriting sealed records, guest copy resealing and supervised
-// owner emergency access. Runs before the main group and leaves generation 2
+// owner emergency access. Runs before the main group and leaves generation 3
 // active, so every later order test also exercises the projections.
 #[Group('p5-identity')]
 final class KeyLifecycleTest extends OrderTestCase
@@ -91,7 +91,7 @@ final class KeyLifecycleTest extends OrderTestCase
     public function test_lookup_generations_build_resumably_activate_only_when_complete_and_fail_closed(): void
     {
         $env = config('keys.lookup');
-        self::assertCount(2, Keys::lookup(), 'dev/test.sh supplies two synthetic lookup key versions.');
+        self::assertCount(3, Keys::lookup(), 'dev/test.sh supplies three synthetic lookup key versions.');
         self::assertFalse(DB::table('lookup_generations')->exists(), 'Run this group before any generation exists.');
         $a = $this->pending();
         $b = $this->pending();
@@ -396,5 +396,100 @@ final class KeyLifecycleTest extends OrderTestCase
         } catch (RuntimeException $e) {
             self::assertSame('No owner is enrolled.', $e->getMessage());
         }
+    }
+
+    // H3: a writer whose REPEATABLE READ view predates a generation's creation or activation
+    // must still maintain and consult the current generations once it holds the state lock.
+    public function test_writers_with_an_older_read_view_follow_a_generation_created_or_activated_before_their_lock(): void
+    {
+        self::assertSame('active', DB::table('lookup_generations')->where('version', 2)->value('state'), 'Runs after the generation test.');
+        $env = config('keys.lookup');
+        $mysql = config('database.connections.mariadb');
+        config(['database.connections.peer' => $mysql, 'database.connections.writer' => $mysql]);
+        $on = function (string $connection, \Closure $run): mixed {
+            DB::setDefaultConnection($connection);
+            try {
+                return $run();
+            } finally {
+                DB::setDefaultConnection('mariadb');
+            }
+        };
+        // An open writer that has already read, so its view is fixed, but holds no lock yet.
+        $view = function (): void {
+            DB::connection('writer')->beginTransaction();
+            DB::connection('writer')->select('SELECT COUNT(*) FROM lookup_generations');
+        };
+        // Operations that must open their own transaction: fix the view inside it, right
+        // after the pause check and before any lookup lock, then let the peer commit.
+        $inside = function (\Closure $peer): void {
+            $done = false;
+            DB::listen(function ($event) use (&$done, $peer): void {
+                if (! $done && $event->connectionName === 'mariadb' && str_contains($event->sql, '`ops_state`') && DB::transactionLevel() > 0) {
+                    $done = true;
+                    DB::connection('mariadb')->select('SELECT COUNT(*) FROM lookup_generations');
+                    $peer();
+                }
+            });
+        };
+        $edited = $this->pending();
+        $edit = ['reference' => $edited, 'action' => 'edit', 'version' => $this->order($edited)->version, 'revision' => 1, 'items' => [['sku' => $this->sku, 'quantity' => 2]]];
+        $edit += ['agreed' => true, 'fingerprint' => (new Lifecycle)->preview($this->manual, $edit)['proposal']['fingerprint']];
+
+        // Creation commits after both writers fixed their views and before either takes the lock.
+        $view();
+        $created = false;
+        $inside(function () use ($on, &$created): void {
+            $created = true;
+            self::assertSame(0, $on('peer', fn () => $this->lookup('create', 3)), Artisan::output());
+            self::assertSame('building', DB::connection('peer')->table('lookup_generations')->where('version', 3)->value('state'));
+            self::assertNull(DB::table('lookup_generations')->where('version', 3)->value('state'), "This writer's older view cannot see it.");
+        });
+        (new Lifecycle)->perform($this->manual, random_bytes(32), $edit);
+        self::assertTrue($created);
+        $website = $on('writer', function (): string {
+            $reference = $this->pending();
+            DB::commit();
+
+            return $reference;
+        });
+        $revision = DB::table('order_revisions')->where('order_id', $this->order($website)->id)->value('id');
+        self::assertSame(4, DB::table('lookup_digests')->where('generation', 3)->where('revision_id', $revision)->count(), 'Website write maintains the new generation.');
+        self::assertTrue(DB::table('order_duplicates')->where('generation', 3)->where('order_id', $this->order($website)->id)->exists());
+        $revision = DB::table('order_revisions')->where('order_id', $this->order($edited)->id)->where('revision', 2)->value('id');
+        self::assertSame(4, DB::table('lookup_digests')->where('generation', 3)->where('revision_id', $revision)->count(), 'Studio edit maintains the new generation.');
+        self::assertTrue(DB::table('order_duplicates')->where('generation', 3)->where('order_id', $this->order($edited)->id)->exists());
+
+        do {
+            self::assertSame(0, $this->lookup('build', 3, ['--apply' => true, '--batch' => 500]));
+        } while (! self::built());
+
+        // Activation, then a matching order, both commit after the writers fixed their views.
+        $phone = '01900-000 003';
+        $view();
+        $first = null;
+        $inside(function () use ($on, $phone, &$first): void {
+            self::assertSame(0, $on('peer', fn () => $this->lookup('activate', 3)), Artisan::output());
+            $first = $on('peer', fn () => $this->pending(['phone' => $phone]));
+        });
+        $body = json_decode($this->body($this->orders->quote($this->manual, $this->items, Zone::Inside)), true, flags: JSON_THROW_ON_ERROR);
+        $body['contact'] = ['phone' => $phone] + $body['contact'];
+        $manual = $this->orders->createConfirmed($this->manual, random_bytes(32), json_encode($body, JSON_THROW_ON_ERROR), Zone::Inside)->reference;
+        self::assertIsString($first);
+        self::assertFalse(DB::table('order_duplicates')->where('generation', 2)->where('order_id', $this->order($first)->id)->exists());
+        self::assertSame(1, (int) $this->order($manual)->possible_duplicate, 'The Studio order recorded the duplicate seen through the current generation.');
+        self::assertTrue(DB::table('order_duplicates')->where('generation', 3)->where('order_id', $this->order($manual)->id)->exists());
+        self::assertFalse(DB::table('order_duplicates')->where('generation', 2)->where('order_id', $this->order($manual)->id)->exists());
+        // Without generation 3's key the stale website writer stops; it never falls back to retired generation 2.
+        config(['keys.lookup' => implode(',', array_slice(explode(',', $env), 0, 2))]);
+        $on('writer', function () use ($phone): void {
+            try {
+                $this->denied(503, fn () => $this->pending(['phone' => $phone]));
+            } finally {
+                DB::rollBack();
+            }
+        });
+        config(['keys.lookup' => $env]);
+        self::assertSame(['retired', 'retired', 'active'], DB::table('lookup_generations')->orderBy('version')->pluck('state')->all());
+        self::assertContains($manual, $this->search($phone));
     }
 }

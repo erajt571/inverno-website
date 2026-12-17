@@ -7,6 +7,7 @@ namespace App\Operations;
 use App\Catalogue\MediaStore;
 use Closure;
 use Illuminate\Cache\Lock;
+use Illuminate\Database\Connection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Throwable;
@@ -19,6 +20,11 @@ final class Backup
 {
     // Transient rows are never copied. Their tables are recreated empty.
     public const TRANSIENT = ['sessions', 'cache', 'cache_locks'];
+
+    // Format 2 streams each media object as a header message then fixed-size chunks.
+    public const FORMAT = 2;
+
+    public const CHUNK = 1048576;
 
     private const BATCH = 200;
 
@@ -53,7 +59,7 @@ final class Backup
             [$snapshot, $tables, $media, $migrations, $database] = self::database($partial.'/database.bin', $key);
             $objects = self::media($partial.'/media.bin', $key, $media);
             $manifest = json_encode([
-                'format' => 1, 'id' => $id, 'snapshot_at' => $snapshot, 'release' => (string) config('operations.release'),
+                'format' => self::FORMAT, 'id' => $id, 'snapshot_at' => $snapshot, 'release' => (string) config('operations.release'),
                 'migrations' => $migrations, 'tables' => $tables, 'media' => $media,
                 'parts' => ['database.bin' => $database, 'media.bin' => $objects],
                 'sealed_key' => base64_encode(sodium_crypto_box_seal($key, $config['public'])),
@@ -126,6 +132,14 @@ final class Backup
         if ((int) $other !== 0) {
             throw new BackupFailure('schema');
         }
+        // information_schema.TRIGGERS silently omits triggers the user lacks TRIGGER on, so a
+        // restricted user would publish a copy without its immutability guards. Refuse instead.
+        $grantee = preg_replace('/\A(.*)@([^@]*)\z/', "'$1'@'$2'", (string) DB::scalar('SELECT CURRENT_USER()'));
+        if ((int) DB::scalar("SELECT (SELECT COUNT(*) FROM information_schema.USER_PRIVILEGES WHERE GRANTEE = ? AND PRIVILEGE_TYPE = 'TRIGGER')
+            + (SELECT COUNT(*) FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE = ? AND DATABASE() LIKE TABLE_SCHEMA AND PRIVILEGE_TYPE = 'TRIGGER')",
+            [$grantee, $grantee]) === 0) {
+            throw new BackupFailure('grants');
+        }
         $archive = Archive::create($path, $key);
         DB::statement('SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ');
         DB::unprepared('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
@@ -155,15 +169,52 @@ final class Backup
             foreach ($schema['tables'] as $table) {
                 $tables[$table['name']] = self::rows($archive, $table['name'], $table['columns']);
             }
-            $media = DB::table('media_files')->whereNotNull('digest')->where('length', '>', 0)->distinct()
-                ->orderBy('digest')->get(['digest', 'length'])->map(fn ($f) => ['digest' => $f->digest, 'bytes' => (int) $f->length])->all();
+            $media = self::inventory(DB::connection());
             $migrations = DB::table('migrations')->orderBy('id')->pluck('migration')->all();
         } finally {
             DB::unprepared('ROLLBACK');
         }
         $archive->close();
 
-        return [$snapshot, $tables, array_values($media), $migrations, ['sha256' => $archive->sha256(), 'bytes' => $archive->bytes()]];
+        return [$snapshot, $tables, $media, $migrations, ['sha256' => $archive->sha256(), 'bytes' => $archive->bytes()]];
+    }
+
+    /**
+     * Every private object the database retains: photo files, each film original in any
+     * state, and the derivatives of ready films. One digest always has one length.
+     *
+     * @return list<array{digest:string,bytes:int}>
+     */
+    public static function inventory(Connection $db): array
+    {
+        $objects = [];
+        $add = function (mixed $digest, mixed $bytes) use (&$objects): void {
+            if (! is_string($digest) || ! preg_match('/\A[a-f0-9]{64}\z/', $digest) || ! is_numeric($bytes) || (int) $bytes < 1
+                || (isset($objects[$digest]) && $objects[$digest] !== (int) $bytes)) {
+                throw new BackupFailure('media');
+            }
+            $objects[$digest] = (int) $bytes;
+        };
+        foreach ($db->table('media_files')->whereNotNull('digest')->where('length', '>', 0)->get(['digest', 'length']) as $file) {
+            $add($file->digest, $file->length);
+        }
+        foreach ($db->table('studio_films')->get(['id', 'bytes', 'files']) as $film) {
+            $add($film->id, $film->bytes);
+            $files = $film->files === null ? [] : json_decode((string) $film->files, true);
+            if (! is_array($files)) {
+                throw new BackupFailure('media');
+            }
+            foreach ($files as $file) {
+                $add($file['digest'] ?? null, $file['length'] ?? null);
+            }
+        }
+        ksort($objects, SORT_STRING);
+        $list = [];
+        foreach ($objects as $digest => $bytes) {
+            $list[] = ['digest' => (string) $digest, 'bytes' => $bytes];
+        }
+
+        return $list;
     }
 
     /** @param list<string> $columns
@@ -196,6 +247,9 @@ final class Backup
     }
 
     /** Content-addressed objects are immutable; the store lock keeps maintenance out meanwhile.
+     * Each object is a header (digest, 8-byte length) then CHUNK-sized messages, hashed as
+     * read, so memory stays bounded at any supported size and damage stops the backup.
+     *
      * @param list<array{digest:string,bytes:int}> $media
      * @return array{sha256:string, bytes:int} */
     private static function media(string $path, string $key, array $media): array
@@ -203,10 +257,29 @@ final class Backup
         $archive = Archive::create($path, $key);
         MediaStore::exclusive(function () use ($archive, $media): void {
             foreach ($media as $object) {
-                if (! MediaStore::intact($object['digest'], $object['bytes'])) {
+                $file = MediaStore::path($object['digest']);
+                clearstatcache(true, $file);
+                $handle = ! is_link($file) && is_file($file) && filesize($file) === $object['bytes'] ? @fopen($file, 'rb') : false;
+                if ($handle === false) {
                     throw new BackupFailure('media');
                 }
-                $archive->push($object['digest'].file_get_contents(MediaStore::path($object['digest'])));
+                try {
+                    $archive->push($object['digest'].pack('J', $object['bytes']));
+                    $hash = hash_init('sha256');
+                    for ($left = $object['bytes']; $left > 0; $left -= strlen($chunk)) {
+                        $chunk = fread($handle, min(self::CHUNK, $left));
+                        if (! is_string($chunk) || $chunk === '') {
+                            throw new BackupFailure('media');
+                        }
+                        hash_update($hash, $chunk);
+                        $archive->push($chunk);
+                    }
+                    if (fread($handle, 1) !== '' || hash_final($hash) !== $object['digest']) {
+                        throw new BackupFailure('media');
+                    }
+                } finally {
+                    fclose($handle);
+                }
             }
         });
         $archive->close();

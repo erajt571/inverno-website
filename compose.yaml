@@ -42,3 +42,6 @@ configs:
     content: |
       CREATE DATABASE inverno_restore CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
       GRANT ALL PRIVILEGES ON inverno_restore.* TO 'fixture'@'%';
+      -- Synthetic restricted user without TRIGGER: the backup must refuse rather than omit triggers.
+      CREATE USER 'fixture_notrigger'@'%' IDENTIFIED BY 'local-dummy';
+      GRANT SELECT, INSERT, UPDATE, DELETE ON inverno_testing.* TO 'fixture_notrigger'@'%';

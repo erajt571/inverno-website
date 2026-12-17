@@ -196,8 +196,7 @@ final readonly class PendingOrders
         // Matching baskets already serialize on their SKUs. Use a current read after
         // those locks, even if discovery established an older repeatable-read view.
         // The shared state lock fixes which lookup generation is active until commit.
-        Lookup::writable();
-        $active = Lookup::active();
+        $active = Lookup::writing()['active'];
         $duplicate = ($active === null
             ? DB::table('orders as o')->where('o.duplicate_key', $duplicateKey)
             : DB::table('order_duplicates as u')->join('orders as o', 'o.id', 'u.order_id')->where('u.generation', $active['version'])

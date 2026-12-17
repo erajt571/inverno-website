@@ -25,6 +25,7 @@ final class LookupIndex
                 throw new RuntimeException('Finish or activate the generation already being built.');
             }
             DB::table('lookup_generations')->insert(['version' => $version, 'key_check' => Lookup::check($key), 'state' => 'building']);
+            self::publish();
         }, 3);
     }
 
@@ -42,6 +43,11 @@ final class LookupIndex
                 if ($apply) {
                     $cursor = [(int) $generation->revisions_done, (int) $generation->orders_done];
                 }
+                // The order header lock matches every writer, so the current basket cannot change meanwhile.
+                // Taken before the first plain read, so this view already holds every revision
+                // committed before the lock and the basket reads below are current.
+                $orders = DB::table('orders')->where('id', '>', $cursor[1])->whereNotNull('revision')
+                    ->orderBy('id')->limit($batch)->lockForUpdate()->get(['id', 'revision']);
                 $revisions = DB::table('order_revisions')->where('id', '>', $cursor[0])->orderBy('id')->limit($batch)->get(['id', 'contact', 'phone_index']);
                 $last = $cursor[0];
                 foreach ($revisions as $row) {
@@ -51,9 +57,6 @@ final class LookupIndex
                     }
                     $last = $row->id;
                 }
-                // The order header lock matches every writer, so the current basket cannot change meanwhile.
-                $orders = DB::table('orders')->where('id', '>', $cursor[1])->whereNotNull('revision')
-                    ->orderBy('id')->limit($batch)->lockForUpdate()->get(['id', 'revision']);
                 $lastOrder = $cursor[1];
                 foreach ($orders as $order) {
                     $revision = DB::table('order_revisions')->where('order_id', $order->id)->where('revision', $order->revision)->sole(['id', 'contact', 'phone_index']);
@@ -101,7 +104,16 @@ final class LookupIndex
             }
             DB::table('lookup_generations')->where('state', 'active')->update(['state' => 'retired']);
             DB::table('lookup_generations')->where('version', $version)->update(['state' => 'active', 'activated_at' => now()->format('Y-m-d H:i:s.u')]);
+            self::publish();
         }, 3);
+    }
+
+    // Under the exclusive lookup_state lock, taken before any plain read, so this view is current.
+    private static function publish(): void
+    {
+        $current = DB::table('lookup_generations')->whereIn('state', ['building', 'active'])->orderBy('version')->get(['version', 'key_check', 'state'])
+            ->map(fn ($g) => ['version' => (int) $g->version, 'key_check' => $g->key_check, 'state' => $g->state])->all();
+        DB::table('lookup_state')->where('id', 1)->update(['generations' => json_encode($current, JSON_THROW_ON_ERROR)]);
     }
 
     private static function building(int $version): object

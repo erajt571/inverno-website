@@ -68,6 +68,31 @@ Found while smoke-running the benchmark, before any measurement.
 - **Negative control.** `safelog-channel` (`dev/b2-negative.php`) removes the interface, and the test must fail with that message.
 - **Not established.** Whether any real data reached such a file. P5 used synthetic data only, and no deployment exists. P6 hosting should confirm where stderr goes on the chosen host (HO-02).
 
+## B2 checkpoint II results, in brief
+
+Measured at `92ca742` against the budgets declared beforehand. The full tables and every run are in [performance, load and resilience](p5b-performance.md#4-results-measured-at-92ca742). These are portable-lab readings, not host or field evidence.
+
+- **Met with headroom.**
+  - Server timing at 10, 25 and 50 users, the 15-minute steady run, bursts, overlap and the clip run, all with no errors. The highest dynamic p95 was 244.3 ms (W50), against 600 ms.
+  - Checkout writes: p95 498.6 ms against 1.5 s.
+  - Public JavaScript: 7,633 bytes gzip-6.
+  - CLS.
+- **Met without headroom.**
+  - Phone LCP, 1,880 ms maximum.
+  - Phone initial transfer, 510,851 bytes gzip-6.
+  - Desktop ratio-2 interaction, 160 ms.
+- **Not met.**
+  - Initial transfer at 1440 and device pixel ratio 2: 697,797 bytes.
+  - Phone-profile interaction maximum: 216 ms. That is one load of five, and the median is 120 ms.
+  - A placement with the database stopped took about 15–31 s to fail rather than within 10 s. Docker name lookups and no connect timeout are the cause. The retry still placed exactly one order, with stock unchanged.
+- **Held.**
+  - 50 race rounds for 1–5 buyers.
+  - The invariants after every step, with all seven negative controls failing as intended.
+  - A backup during load, verified offline.
+  - Recovery from a database restart: 34 fast 500s over 3.6 s, then none.
+- **No-op.** The film worker pass during overlap had no film waiting.
+- **Carried to P6.** MD-02 (cut selection and transfer), HO-02 (stderr destination) and HO-06 (database failure timing). No product code changed in response. The SafeLog defect above was fixed before measurement.
+
 ## B1-R corrective checkpoint
 
 B1-R addresses the independent audit hold on B1 (head `252a77a`), findings F-01 to F-05. F-06 stays with B2/P6. No product code changed. The corrections are in the test fixtures, the harnesses and this documentation. The sections below are corrected in place, and their B1-R rows give the new evidence.

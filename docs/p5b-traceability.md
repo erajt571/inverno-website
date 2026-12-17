@@ -103,6 +103,7 @@ The rows above that say "Gate" are not closed by any P5 evidence. Each one is as
 | Host qualification and the BDT 5,000 target (09-02, row 30) | G2 host | HO-01, HO-02 |
 | Domain (09-03) | G2 host | HO-01 (with the host choice) |
 | Field Core Web Vitals and host performance | G2 host | HO-04, HO-05 |
+| Database failure behaviour and log destination (B2 checkpoint II) | G2 host | HO-02, HO-06 |
 | Phones, Instagram in-app browser, screen readers | G3 devices | DV-01 to DV-04 |
 | FFmpeg worker and real-media transfer | G2 host, G3 media | MD-01, MD-02 |
 | Film and image rights | G5 rights | MD-03 |

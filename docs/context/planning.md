@@ -1076,3 +1076,7 @@ Eraj selects getinverno as primary domain name direction (getinverno.com propose
 
 ## 2026-12-18 — Hosting enquiries sent
 With Eraj's explicit approval, urgent pre-sales technical qualification enquiries successfully sent separately to SNBD (BDIX Business) and SoftoChain (Starter). Requested runtime/extensions, SQL/grants, cron/FFmpeg, resource limits, TLS/proxy/logs, off-host backup/restore and permitted synthetic probes, first-year/renewal all-in costs and earliest provisioning. Responses pending; no order or commitment made. getinverno.com availability remains unverified.
+
+
+## 2026-12-18 — Domain cart evidence
+User supplied Cloudflare cart screenshot showing getinverno.com at USD 11.17 registration and USD 11.17/year renewal. Available to add to cart at time of screenshot; purchase and final checkout charges not confirmed. Recommend user-controlled registration, auto-renewal and MFA; no paid add-ons. No purchase performed or brand clearance certified by GPT.

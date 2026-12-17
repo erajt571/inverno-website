@@ -22,6 +22,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use PHPUnit\Framework\Attributes\Group;
 
 // P4F checkpoint 1: event-dated insights, reminder settings, queues and alerts.
 final class InsightsTest extends OrderTestCase
@@ -483,6 +484,48 @@ final class InsightsTest extends OrderTestCase
         self::assertFalse($this->alert($read(['screen' => 'home']), 'pending')['read']);
         $this->denied(422, fn () => StudioRead::markRead('cash', $alert['fingerprint']));
         $this->denied(422, fn () => $read(['screen' => 'stock', 'filter' => 'all']));
+    }
+
+    // AUD-05 (P5B B2): an unresponsive confirmed customer is flagged, never released or cancelled.
+    // The reminder test above covers pending orders; this one covers the confirmed-order invariant.
+    // Its own process (dev/test.sh): the main group already sits near the pinned 128M limit.
+    #[Group('p5b-b2')]
+    public function test_an_overdue_confirmed_order_is_flagged_and_keeps_its_reservation(): void
+    {
+        $settings = StudioSettings::current();
+        if (array_slice($settings, 1) !== array_slice(StudioSettings::DEFAULTS, 1)) {
+            StudioSettings::change($this->manual, random_bytes(32), ['version' => $settings['version']] + StudioSettings::DEFAULTS);
+        }
+        $this->sku = $this->piece(50000, 3);
+        $this->items = [['sku' => $this->sku, 'quantity' => 2]];
+        $this->pendingOrder();
+        $this->send(['action' => 'confirm', 'version' => 1, 'verified' => null]);
+        $stock = function (): array {
+            $b = Inventory::balances([$this->sku])[$this->sku];
+
+            return [$b->physical, $b->reserved, $b->available];
+        };
+        $state = fn () => [DB::table('orders')->find($this->id)->status, $stock(), DB::table('order_events')->where('order_id', $this->id)->count()];
+        $before = $state();
+        self::assertSame(['confirmed', [3, 2, 1], $before[2]], $before);
+        $read = fn (array $input) => DB::transaction(fn () => (new StudioRead)->page($input));
+        $drill = fn () => array_column($read(['screen' => 'orders', 'state' => 'confirmed', 'overdue' => true])['rows']->all(), 'id');
+        self::assertNotContains($this->id, $drill());
+        $this->travel(StudioSettings::DEFAULTS['confirmed_hours'] + 1)->hours();
+        $home = $read(['screen' => 'home']);
+        // Earlier tests in the class share the database, so counts are compared, not fixed at one.
+        self::assertContains($this->id, $drill());
+        self::assertGreaterThanOrEqual(1, $home['reminders']['confirmed']);
+        $alert = $this->alert($home, 'confirmed');
+        self::assertSame($home['reminders']['confirmed'], $alert['count']);
+        // The scheduled housekeeping runs and the alert is read: nothing about the order changes.
+        $this->artisan('ops:prune', ['--apply' => true])->assertSuccessful();
+        DB::transaction(fn () => StudioRead::markRead('confirmed', $alert['fingerprint']));
+        $this->travel(30)->days();
+        $this->artisan('ops:prune', ['--apply' => true])->assertSuccessful();
+        self::assertSame($before, $state());
+        self::assertContains($this->id, $drill());
+        self::assertGreaterThanOrEqual($home['reminders']['confirmed'], $read(['screen' => 'home'])['reminders']['confirmed']);
     }
 
     /** @return array{sales:array<string,int>,cash:array<string,int>,units:array<int,int>,delivered:int,acceptances:int} */

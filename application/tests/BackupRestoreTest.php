@@ -11,6 +11,7 @@ use App\Identity\Emergency;
 use App\Identity\FirstOwner;
 use App\Identity\GuestSecret;
 use App\Integrity\Operation;
+use App\Operations\Archive;
 use App\Operations\Backup;
 use App\Operations\BackupFailure;
 use App\Operations\Pause;
@@ -23,7 +24,9 @@ use App\Orders\Zone;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\Group;
+use Symfony\Component\HttpFoundation\Response;
 
 // P5A checkpoint A3: encrypted, authenticated backup of the populated test history and
 // a timed restore into a separate empty database. Runs last, after every other group;
@@ -163,11 +166,21 @@ final class BackupRestoreTest extends OrderTestCase
     /** Studio film upload through the real route (four per minute). */
     private function film(string $raw): string
     {
+        return $this->upload($raw)->assertOk()->json('id');
+    }
+
+    /** @return TestResponse<Response> */
+    private function upload(string $raw): TestResponse
+    {
+        if ($this->csrf === '') {
+            // A test of its own (p5-restore-safety) signs in first, as the setup test does.
+            $this->loginWith($this->device);
+        }
         $this->refreshApplication();
 
         return $this->call('POST', self::ORIGIN.'/films', [], ['__Host-inverno-studio' => $this->cookie], [], [
             'HTTP_ORIGIN' => self::ORIGIN, 'HTTP_X_CSRF_TOKEN' => $this->csrf, 'HTTP_X_OPERATION' => bin2hex(random_bytes(32)),
-            'CONTENT_TYPE' => 'video/mp4', 'HTTP_X_RIGHTS' => 'confirmed', 'HTTP_ACCEPT' => 'application/json'], $raw)->assertOk()->json('id');
+            'CONTENT_TYPE' => 'video/mp4', 'HTTP_X_RIGHTS' => 'confirmed', 'HTTP_ACCEPT' => 'application/json'], $raw);
     }
 
     private static function container(int $bytes = 64): string
@@ -842,6 +855,8 @@ final class BackupRestoreTest extends OrderTestCase
     #[Group('p5-restore-safety')]
     public function test_an_object_the_restore_refuses_is_closed_once_and_leaves_no_partial_file(): void
     {
+        // B2 note 3: at least one object of its own, so the group needs no earlier history.
+        $this->film(self::container());
         $dir = $this->backup();
         $first = json_decode((string) file_get_contents("$dir/manifest.json"), true, flags: JSON_THROW_ON_ERROR)['media'][0]['digest'];
         $taken = $this->media.'/'.substr($first, 0, 2).'/'.$first;
@@ -888,9 +903,12 @@ final class BackupRestoreTest extends OrderTestCase
     #[Group('p5-restore-safety')]
     public function test_short_media_reads_are_accumulated_into_exact_chunks(): void
     {
-        $largest = (string) DB::table('studio_films')->orderByDesc('bytes')->value('id');
-        self::assertGreaterThan(Backup::CHUNK, (int) DB::table('studio_films')->where('id', $largest)->value('bytes'));
+        // B2 note 3: the test makes its own multi-chunk original rather than relying on the
+        // 32 MiB film an earlier p5-recovery run leaves behind, so the group runs on its own.
+        $largest = $this->film(self::container(2 * Backup::CHUNK + 4321));
+        self::assertSame(2 * Backup::CHUNK + 4321, (int) DB::table('studio_films')->where('id', $largest)->value('bytes'));
         $storage = storage_path();
+        ShortReads::reset();
         stream_wrapper_register(ShortReads::SCHEME, ShortReads::class);
         $this->app->useStoragePath(ShortReads::SCHEME.'://'.$storage);
         try {
@@ -914,5 +932,367 @@ final class BackupRestoreTest extends OrderTestCase
         rewind($short);
         self::assertSame('abc', Backup::chunk($short, 3));
         fclose($short);
+    }
+
+    // B2 minor 1: an enrolment grant is never issued on a copy whose restore stopped part way,
+    // neither with no state row nor after first_owner loaded but before users. Legitimate first
+    // enrolment is unchanged, and supervised recovery stays covered by the F-01 test above.
+    #[Group('p5-restore-safety')]
+    public function test_a_first_owner_grant_is_never_issued_on_an_unfinished_restore(): void
+    {
+        $unfinished = 'This restore did not finish. Restore again into an empty database.';
+        $refusedIssue = function () use ($unfinished): void {
+            try {
+                (new FirstOwner)->issue();
+                self::fail('A grant was issued on an unfinished restore.');
+            } catch (\RuntimeException $e) {
+                self::assertSame($unfinished, $e->getMessage());
+            }
+        };
+        $dir = $this->backup();
+        $copy = DB::connection('restore');
+        try {
+            Restore::load($dir, 'restore', $this->media, $this->keypair, $this->verify, self::nextEpoch(), function (string $table): void {
+                if ($table === 'first_owner') {
+                    throw new \RuntimeException('interrupted');
+                }
+            });
+            self::fail('The interruption was ignored.');
+        } catch (\RuntimeException $e) {
+            self::assertSame('interrupted', $e->getMessage());
+        }
+        self::assertSame(1, $copy->table('first_owner')->count(), 'first_owner was loaded.');
+        self::assertSame(0, $copy->table('users')->count(), 'users was not loaded yet.');
+        $this->onCopy = true;
+        $this->refreshApplication();
+        try {
+            self::assertTrue(Pause::unfinished());
+            $refusedIssue();
+            $this->artisan('studio:enrol')->expectsConfirmation('Owner identity independently verified and first enrolment authorized?', 'yes')
+                ->expectsOutput($unfinished)->assertFailed();
+            $this->refreshApplication();
+            self::assertSame([null, null, 0], array_values((array) DB::table('first_owner')->sole(['verifier', 'binding', 'expires'])), 'No grant was stored.');
+            self::assertSame([0, 0], [DB::table('users')->count(), DB::table('passkeys')->count()]);
+        } finally {
+            $this->onCopy = false;
+            $this->refreshApplication();
+        }
+
+        // The live database with no state row at all, and no owner: still refused.
+        $state = (array) DB::table('ops_state')->sole();
+        DB::table('passkeys')->delete();
+        DB::table('users')->delete();
+        DB::table('ops_state')->delete();
+        try {
+            $refusedIssue();
+            $this->artisan('studio:enrol')->expectsConfirmation('Owner identity independently verified and first enrolment authorized?', 'yes')
+                ->expectsOutput($unfinished)->assertFailed();
+            self::assertNull(DB::table('first_owner')->value('verifier'));
+        } finally {
+            DB::table('ops_state')->insert($state);
+        }
+        // Control: the same empty owner table with the state row back is a genuine first enrolment.
+        $this->artisan('studio:enrol')->expectsConfirmation('Owner identity independently verified and first enrolment authorized?', 'yes')->assertSuccessful();
+        self::assertIsString(DB::table('first_owner')->value('verifier'));
+        DB::table('first_owner')->update(['verifier' => null, 'binding' => null, 'expires' => 0]);
+    }
+
+    // B2 minor 2: the archive reader accumulates exact reads of the stream header, every length
+    // prefix and every sealed frame, so genuine short reads restore; early end of file, invalid
+    // lengths, tampering, trailing bytes and a wrong key all still fail closed.
+    #[Group('p5-restore-safety')]
+    public function test_archive_reads_accumulate_short_reads_and_fail_closed_on_damage(): void
+    {
+        $key = sodium_crypto_secretstream_xchacha20poly1305_keygen();
+        $messages = ['', 'a', random_bytes(3000), random_bytes(70000), random_bytes(Backup::CHUNK)];
+        $path = $this->root.'/archive.bin';
+        $archive = Archive::create($path, $key);
+        foreach ($messages as $message) {
+            $archive->push($message);
+        }
+        $archive->close();
+        $bytes = (string) file_get_contents($path);
+        $read = fn (string $file, string $with = '') => iterator_to_array(Archive::read($file, $with === '' ? $key : $with), false);
+        self::assertSame($messages, $read($path), 'Control: a plain read.');
+
+        ShortReads::reset();
+        ShortReads::$most = 7;
+        stream_wrapper_register(ShortReads::SCHEME, ShortReads::class);
+        try {
+            $short = ShortReads::SCHEME.'://'.$path;
+            $probe = fopen($short, 'rb');
+            self::assertIsResource($probe);
+            self::assertSame(7, strlen((string) fread($probe, SODIUM_CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_HEADERBYTES)), 'Control: the header read alone returns less than asked.');
+            fclose($probe);
+            try {
+                $got = $read($short);
+            } catch (BackupFailure $e) {
+                self::fail('A short read was taken as damage: '.$e->reason);
+            }
+            self::assertSame($messages, $got, 'Short reads of header, prefixes and frames restore exactly.');
+
+            $variant = function (string $name, string $content): string {
+                file_put_contents($this->root.'/'.$name, $content);
+
+                return ShortReads::SCHEME.'://'.$this->root.'/'.$name;
+            };
+            $header = SODIUM_CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_HEADERBYTES;
+            $first = $header + 4 + unpack('N', substr($bytes, $header, 4))[1];
+            $final = strlen($bytes) - 4 - SODIUM_CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_ABYTES;
+            foreach (['empty' => 0, 'header' => 10, 'header end' => $header, 'prefix' => $header + 2, 'frame' => $header + 9,
+                'second prefix' => $first + 3, 'before final' => $final, 'last byte' => strlen($bytes) - 1] as $at => $cut) {
+                $this->refused('truncated', fn () => $read($variant('cut.bin', substr($bytes, 0, $cut))));
+                self::assertNotSame('', $at);
+            }
+            foreach ([0, 32 * 1024 * 1024 + 1, 0xFFFFFFFF] as $size) {
+                $this->refused('truncated', fn () => $read($variant('length.bin', substr_replace($bytes, pack('N', $size), $header, 4))));
+            }
+            $flipped = $bytes;
+            $flipped[$header + 10] = chr(ord($flipped[$header + 10]) ^ 1);
+            $this->refused('corrupt', fn () => $read($variant('flipped.bin', $flipped)));
+            $this->refused('corrupt', fn () => $read($variant('trailing.bin', $bytes.'x')));
+            $this->refused('corrupt', fn () => $read($short, sodium_crypto_secretstream_xchacha20poly1305_keygen()));
+            $this->refused('missing', fn () => $read($this->root.'/absent.bin'));
+        } finally {
+            stream_wrapper_unregister(ShortReads::SCHEME);
+            ShortReads::reset();
+        }
+    }
+
+    // B2 minor 3: an archive handle is released exactly once on a failed write and on a failed
+    // close, before the partial folder goes, and the backup keeps the original failure.
+    #[Group('p5-restore-safety')]
+    public function test_archive_handles_are_released_once_and_the_original_failure_is_kept(): void
+    {
+        $key = sodium_crypto_secretstream_xchacha20poly1305_keygen();
+        $open = fn (string $under): array => array_values(array_filter(array_map(
+            fn ($stream) => (string) (stream_get_meta_data($stream)['uri'] ?? ''), get_resources('stream')), fn (string $uri) => str_contains($uri, $under)));
+        ShortReads::reset();
+        stream_wrapper_register(ShortReads::SCHEME, ShortReads::class);
+        try {
+            // A disk that fills part way through a frame.
+            ShortReads::$writable = 100;
+            $archive = Archive::create(ShortReads::SCHEME.'://'.$this->storage.'/full.bin', $key);
+            $this->refused('disk', fn () => $archive->push(random_bytes(500)));
+            self::assertSame(0, ShortReads::$closes, 'Control: the failed write left the handle open.');
+            $archive->discard();
+            $archive->discard();
+            self::assertSame(1, ShortReads::$closes, 'Released exactly once.');
+            // A close whose sync fails: still released once, and reported as a disk failure.
+            ShortReads::reset();
+            $archive = Archive::create(ShortReads::SCHEME.'://'.$this->storage.'/sync.bin', $key);
+            $archive->push('message');
+            $this->refused('disk', fn () => $archive->close());
+            $archive->discard();
+            self::assertSame(1, ShortReads::$closes, 'Released exactly once by the failed close.');
+            self::assertSame([], $open($this->storage));
+        } finally {
+            stream_wrapper_unregister(ShortReads::SCHEME);
+            ShortReads::reset();
+        }
+
+        // In a backup: each failure part way through an archive records its own code and leaves
+        // no open handle, no partial folder and no published backup.
+        $failed = function (string $reason) use ($open): void {
+            try {
+                Backup::run();
+                self::fail("Expected $reason");
+            } catch (BackupFailure $e) {
+                self::assertSame($reason, $e->reason);
+                // Checked while the failure is still held: its trace keeps the archive object
+                // alive (zend.exception_ignore_args is off here), so only an explicit release
+                // before cleanup leaves no open handle at this point.
+                self::assertSame('0', ini_get('zend.exception_ignore_args'), 'Control: traces keep their arguments.');
+                self::assertSame([], $open($this->root), 'An archive handle is still open.');
+            }
+            self::assertSame([], Backup::entries($this->root), 'No partial folder or published backup remains.');
+            self::assertSame(['failed', $reason], array_values((array) DB::table('ops_backups')->orderByDesc('started_at')->first(['state', 'code'])));
+            self::assertSame($reason, DB::table('ops_heartbeats')->where('name', 'backup')->value('code'));
+        };
+        // media.bin: an object damaged on disk is found only after its chunks are written.
+        $film = $this->film(self::container(Backup::CHUNK + 99));
+        $file = MediaStore::path($film);
+        $original = (string) file_get_contents($file);
+        file_put_contents($file, substr_replace($original, ~$original[Backup::CHUNK + 5], Backup::CHUNK + 5, 1));
+        try {
+            $failed('media');
+        } finally {
+            file_put_contents($file, $original);
+        }
+        // database.bin: a malformed film entry is found after every row is written. Ready films
+        // are immutable, so the entry goes into a disposable restored copy and is backed up there.
+        $dir = $this->backup();
+        Restore::load($dir, 'restore', $this->media, $this->keypair, $this->verify, self::nextEpoch());
+        Backup::remove($dir);
+        $this->onCopy = true;
+        $this->refreshApplication();
+        try {
+            // Operations refuse a paused copy; this disposable copy is opened for the fixture only.
+            DB::table('ops_state')->update(['paused' => 0]);
+            $this->malformedFilm('["not an object"]');
+            $failed('media');
+        } finally {
+            $this->onCopy = false;
+            $this->refreshApplication();
+            $this->emptyTarget();
+        }
+        // Control: on the live history, with every object intact, the backup succeeds.
+        Backup::remove($this->backup());
+    }
+
+    // B2 minor 4: a restore target is enumerated completely ("..x" and hidden names count as
+    // entries), an empty name or ".." step is refused, and a trailing "/" or "/." cannot hide
+    // a link. Cleanup removes links themselves, never what they point at, and an empty path
+    // removes nothing. The live media root, unrelated files and linked folders stay untouched.
+    #[Group('p5-restore-safety')]
+    public function test_restore_targets_and_cleanup_enumerate_every_entry_and_never_follow_links(): void
+    {
+        $dir = $this->backup();
+        $epoch = self::nextEpoch();
+        $load = fn (string $media) => Restore::load($dir, 'restore', $media, $this->keypair, $this->verify, $epoch);
+        $live = MediaStore::root();
+        if (! is_dir($live)) {
+            mkdir($live, 0700, true);
+        }
+        $links = sys_get_temp_dir().'/inverno-b2-links-'.bin2hex(random_bytes(6));
+        $outside = sys_get_temp_dir().'/inverno-b2-outside-'.bin2hex(random_bytes(6));
+        mkdir("$links/empty", 0700, true);
+        mkdir("$outside/kept", 0700, true);
+        file_put_contents("$outside/kept/file", 'unrelated');
+        symlink("$links/empty", "$links/to-empty");
+        symlink($outside, "$links/to-outside");
+        foreach (['..x', '.hidden', '...'] as $name) {
+            mkdir("$links/with-$name", 0700);
+            touch("$links/with-$name/$name");
+        }
+        $tree = function (string $root): array {
+            $seen = [];
+            foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS), \RecursiveIteratorIterator::SELF_FIRST) as $path => $info) {
+                $seen[] = substr((string) $path, strlen($root)).($info->isLink() ? ' link' : '');
+            }
+            sort($seen);
+
+            return $seen;
+        };
+        $liveBefore = $tree($live);
+        $outsideBefore = $tree($outside);
+        $tables = fn (): int => (int) DB::connection('restore')->scalar('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?', ['inverno_restore']);
+        try {
+            self::assertSame(['..x'], Backup::entries("$links/with-..x"), 'Control: scandir sees the name a glob pattern misses.');
+            self::assertSame([], glob("$links/with-..x/{,.}[!.]*", GLOB_BRACE) ?: [], 'Control: the previous glob pattern misses "..x".');
+            foreach (['', ' ', '/', '.', './', "$links/with-..x", "$links/with-.hidden", "$links/with-...", "$links/to-empty/.", "$links/to-empty/./",
+                "$links/to-empty//", "$links/to-empty/./.", "$links/empty/..", "$links/empty/../empty", "$live/.", "$live//", "$live/./new/.."] as $unsafe) {
+                $this->refused('target', fn () => $load($unsafe));
+            }
+            self::assertSame(0, $tables(), 'Refused before the target database was touched.');
+            // The same folder named directly, with a trailing separator, is accepted.
+            self::assertSame(count(json_decode((string) file_get_contents("$dir/manifest.json"), true)['media']), $load("$links/empty/")['media']);
+            $this->emptyTarget();
+
+            // Cleanup: hidden and "..x" names go, links go without being followed, an empty path does nothing.
+            $partial = "$links/partial";
+            mkdir("$partial/nested", 0700, true);
+            foreach (['..x', '.hidden', 'nested/..y', 'file'] as $name) {
+                file_put_contents("$partial/$name", 'x');
+            }
+            symlink($outside, "$partial/to-outside");
+            symlink("$outside/kept", "$partial/nested/to-kept");
+            symlink("$outside/kept/file", "$partial/to-file");
+            Backup::remove("$partial/");
+            self::assertFileDoesNotExist($partial);
+            Backup::remove("$links/to-outside");
+            self::assertFalse(is_link("$links/to-outside"), 'A link root is removed itself.');
+            $cwd = (string) getcwd();
+            $listing = scandir($cwd);
+            Backup::remove('');
+            self::assertSame($listing, scandir($cwd), 'An empty path removes nothing.');
+        } finally {
+            Backup::remove($links);
+        }
+        self::assertFileDoesNotExist($links);
+        self::assertSame($outsideBefore, $tree($outside), 'Linked folders and unrelated files are untouched.');
+        self::assertSame($liveBefore, $tree($live), 'The live media root is untouched.');
+        Backup::remove($outside);
+        Backup::remove($dir);
+    }
+
+    // A ready film row with the given files JSON and a real original, inserted directly: the
+    // studio never writes such an entry, so only damage or a defect could leave one behind.
+    private function malformedFilm(string $files, ?string $id = null): string
+    {
+        $id ??= MediaStore::exclusive(fn () => MediaStore::put(random_bytes(64)));
+        (new Operation)->run('owner:1', 'catalogue.film', random_bytes(32), $id, function (string $op) use ($id, $files): string {
+            DB::table('studio_films')->insert(['id' => $id, 'operation_id' => $op, 'epoch' => (int) DB::table('users')->value('epoch'),
+                'bytes' => 64, 'status' => 'ready', 'updated_at' => now(), 'files' => $files]);
+
+            return $id;
+        });
+
+        return $id;
+    }
+
+    // P5B B2 media boundary: one byte over the film limit is refused before anything is stored.
+    // In this group's own process, under the pinned 128M limit.
+    #[Group('p5-restore-safety')]
+    public function test_a_film_one_byte_over_the_limit_is_refused_and_stores_nothing(): void
+    {
+        $films = DB::table('studio_films')->count();
+        $operations = DB::table('operations')->count();
+        $root = MediaStore::root();
+        $files = fn (): array => is_dir($root) ? array_values(array_diff(scandir($root) ?: [], ['.', '..'])) : [];
+        $before = $files();
+        $over = self::container(Film::MAX + 1);
+        $digest = hash('sha256', $over);
+        $status = $this->upload($over)->getStatusCode();
+        // Release the body and the request that copied it before the control allocates its own.
+        unset($over);
+        $this->refreshApplication();
+        gc_collect_cycles();
+        self::assertSame(413, $status, 'Expected response status code [413] for one byte over the limit.');
+        self::assertSame($films, DB::table('studio_films')->count());
+        self::assertSame($operations, DB::table('operations')->count());
+        self::assertSame($before, $files());
+        self::assertFileDoesNotExist(MediaStore::path($digest));
+        // The control, exactly the limit accepted, is the largest film of the timed restore test above.
+        // Repeating it here would hold two 32 MiB bodies at once against the pinned 128M limit.
+    }
+
+    // B2 note 1: malformed scalar entries in retained film metadata are a media failure for the
+    // backup inventory and an explicit damaged-media result from the media audit, never an
+    // incidental TypeError or an unexplained exception. Ready films are immutable, so each case
+    // runs on a disposable restored copy whose film delete guard alone is dropped between cases.
+    #[Group('p5-restore-safety')]
+    public function test_malformed_film_metadata_is_an_explicit_media_failure(): void
+    {
+        $dir = $this->backup();
+        Restore::load($dir, 'restore', $this->media, $this->keypair, $this->verify, self::nextEpoch());
+        $this->onCopy = true;
+        $this->refreshApplication();
+        try {
+            self::assertTrue(rename($this->media, MediaStore::root()));
+            $this->artisan('catalogue:media-audit')->assertSuccessful();
+            DB::unprepared('DROP TRIGGER studio_films_DELETE');
+            // Operations refuse a paused copy; this disposable copy is opened for the fixture only.
+            DB::table('ops_state')->update(['paused' => 0]);
+            $digest = hash('sha256', 'absent');
+            $original = MediaStore::exclusive(fn () => MediaStore::put(random_bytes(64)));
+            foreach (['5', '"x"', 'true', 'null', '[5]', '["x"]', '[null]', '{"480":"x"}', '{"480":7}', '{"480":[]}', '{"480":true}',
+                '{"480":{"digest":5,"length":1}}', '{"480":{"digest":"'.$digest.'","length":"x"}}', '{"480":{"digest":"'.$digest.'","length":0}}',
+                '{"480":{"digest":"'.$digest.'","length":[1]}}', '{"480":{"digest":["x"],"length":1}}', '{"480":{"length":1}}'] as $files) {
+                $this->malformedFilm($files, $original);
+                try {
+                    $this->refused('media', fn () => Backup::inventory(DB::connection()));
+                    $this->artisan('catalogue:media-audit')
+                        ->expectsOutput('Missing or damaged catalogue objects. Stop publication and restore the verified backup.')->assertFailed();
+                } finally {
+                    DB::table('studio_films')->where('id', $original)->delete();
+                }
+            }
+            $this->artisan('catalogue:media-audit')->assertSuccessful();
+        } finally {
+            $this->onCopy = false;
+            $this->refreshApplication();
+            $this->emptyTarget();
+        }
     }
 }

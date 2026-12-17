@@ -1,0 +1,48 @@
+# P5B B2 benchmark stack (docs/p5b-performance.md section 1.1). Local and synthetic only:
+#   docker compose -f dev/bench/bench.yaml -p inverno-bench up -d --build
+# then sh dev/bench/prepare.sh from the repository root (Git Bash). Never point it at a host.
+name: inverno-bench
+services:
+  sql:
+    image: mariadb:11.4@sha256:221c31c85c2243416cd7067326bc803694243bcf1d1edd3e655bee3e3124a476
+    environment:
+      MARIADB_RANDOM_ROOT_PASSWORD: "yes"
+      MARIADB_DATABASE: inverno_testing
+      MARIADB_USER: fixture
+      MARIADB_PASSWORD: local-dummy
+    volumes: [benchdb:/var/lib/mysql]
+    cpus: 1
+    mem_limit: 1g
+    healthcheck:
+      test: [CMD, healthcheck.sh, --connect, --innodb_initialized]
+      interval: 2s
+      timeout: 4s
+      retries: 60
+  app:
+    build: ../
+    # The code is copied into this volume by prepare.sh, so no Windows bind mount is on the request path.
+    volumes: [benchapp:/app, ./:/bench:ro]
+    cpus: 1
+    mem_limit: 1g
+    ports: ["127.0.0.1:18148:8080"]
+    environment:
+      APP_ENV: testing
+      APP_DEBUG: "false"
+      DB_HOST: sql
+      DB_DATABASE: inverno_testing
+      DB_USERNAME: fixture
+      DB_PASSWORD: local-dummy
+      PHP_CLI_SERVER_WORKERS: "4"
+    depends_on:
+      sql:
+        condition: service_healthy
+    command: sleep infinity
+  load:
+    build: ../
+    volumes:
+      - ./:/bench:ro
+      - ../../local-only/p5b-b2/perf:/out
+    command: sleep infinity
+volumes:
+  benchdb:
+  benchapp:

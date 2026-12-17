@@ -9,8 +9,10 @@
 import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { inspect, enforce } from './a11y.mjs'
+import { provenance, settle } from './provenance.mjs'
 
-export async function journey({ page, browser, studioOrigin, shopOrigin, viewport, width, skus, errors, wireOriginRoute, shotDir }) {
+export async function journey({ page, browser, studioOrigin, shopOrigin, viewport, width, skus, errors, httpFailures, wireOriginRoute, shotDir }) {
+  const record = provenance('owner-tasks-' + width, process.env.P5B_FIXTURE ? JSON.parse(process.env.P5B_FIXTURE) : { bridge: 'tests/p4e2b2-bridge.php reset + seed_products' })
   const results = [],
     notes = {},
     audits = []
@@ -105,6 +107,9 @@ export async function journey({ page, browser, studioOrigin, shopOrigin, viewpor
 
   // T1. Confirm the new website order.
   await begin('Confirm a new website order')
+  // N-02 negative control only (P5B_FAULT=studio): a Studio console error must fail the run, as
+  // the guest-side control (B1-R G) showed for the guest page. Never set for evidence runs.
+  if (process.env.P5B_FAULT === 'studio') await page.evaluate(() => console.error('P5B negative control: Studio console error'))
   await check(page, 'home')
   await tap(page.locator('a[href^="/order/"]').first())
   await page.getByRole('heading', { name: 'Confirm order' }).waitFor()
@@ -187,8 +192,20 @@ export async function journey({ page, browser, studioOrigin, shopOrigin, viewpor
   for (const r of results) console.log('TASK', width, JSON.stringify(r))
   console.log('RECEIPT', width, JSON.stringify(notes))
   console.log('AUDITED', width, audits.map((a) => a.label + (a.h1 ? '' : ' (no h1)')).join(', '))
-  writeFileSync(shotDir + 'tasks-' + width + '.json', JSON.stringify({ width, results, notes, audits, errors }, null, 2))
-  assert.ok(Object.values(notes).every(Boolean), JSON.stringify(notes))
-  assert.deepEqual(errors, [], 'browser errors: ' + errors.join('; '))
+  let failure = null
+  try {
+    assert.ok(Object.values(notes).every(Boolean), JSON.stringify(notes))
+    assert.deepEqual(errors, [], 'browser errors: ' + errors.join('; '))
+    // N-03: no response of 400 or above anywhere in the journeys; a refusal would be a finding.
+    assert.deepEqual(httpFailures, [], 'HTTP failures: ' + httpFailures.join('; '))
+  } catch (e) {
+    failure = e
+    throw e
+  } finally {
+    settle(record, failure)
+    console.log('PROVENANCE ' + JSON.stringify(record))
+    // Sanitized: synthetic names and numbers only; private links and tokens are never recorded.
+    writeFileSync(shotDir + 'tasks-' + width + '.json', JSON.stringify({ provenance: record, width, results, notes, audits, errors, httpFailures }, null, 2))
+  }
   await guestCtx.close()
 }

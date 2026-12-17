@@ -1,10 +1,10 @@
-# P5B B1 traceability: 58 decisions, D1–D6 and later approvals
+# P5B traceability: 58 decisions, D1–D6 and later approvals
 
-Each row names the build baseline S13 decision, the accepted phase evidence and the named tests in `application/tests` that exercise it. "B1" marks P5B evidence; "B1-R" marks evidence from the corrective checkpoint in [the B1 review](p5b-review.md). "Gate" marks a requirement held behind an external qualification or activation gate; no pass is claimed for it. This mapping supports independent review. It is not a replay of every historical case.
+Each row names the build baseline S13 decision, the accepted phase evidence and the named tests in `application/tests` that exercise it. "B1" marks P5B evidence; "B1-R" marks evidence from the corrective checkpoint and "B2" evidence from the B2 checkpoint, both in [the P5B review](p5b-review.md). "Gate" marks a requirement held behind an external qualification or activation gate; no pass is claimed for it. This mapping supports independent review. It is not a replay of every historical case.
 
 ## The 58 S13 decisions
 
-| Decision | Requirement | Accepted evidence and named tests | B1 or gate |
+| Decision | Requirement | Accepted evidence and named tests | P5B or gate |
 |---|---|---|---|
 | 03-01 | Guest-only orders | P3D. StorefrontCommerceTest `test_http_stale_quote_loss_recovery_switch_and_private_status` | B1 guest checkout journey. No account routes in the public audit. |
 | 04-04 | Discretionary advance | P4A. FinanceTest `test_cancelled_advance_immediate_due_exact_refund_and_reopening`; DeliveryTest `test_excess_advance_release_fractional_refund_and_post_dispatch_correction` | Payment activation gate |
@@ -62,7 +62,7 @@ Each row names the build baseline S13 decision, the accepted phase evidence and 
 | AUD-02 | A valid submitted offer survives expiry while pending | P4D, P4E2A. WorkflowTest `test_expired_offer_pending_agreement_zero_cod_and_rollback`; AdvancedPersistenceTest `test_d2_multi_campaign_redemption_shared_v2_v3_capacity_partial_failure_and_concurrency` | |
 | AUD-03 | Lawful promotional return | P4E2A-R. AdvancedAfterSalesD4Test examples 1–3 | |
 | AUD-04 | Exchange difference | P4X1. ReplacementReturnFoundationTest `test_mandatory_golden_financial_example_and_subsequent_exchange_conservation` | |
-| AUD-05 | Flag unresponsive confirmed customers; never auto-release stock or auto-cancel | P4F. InsightsTest `test_reminder_counts_match_drilldowns_and_alert_read_never_hides_work` (the order stays open after the alert is read); `p4fStudio.mjs` "Confirmed, not packed" overdue drill-down. Code reading: `StudioRead::reminders` only counts; the only scheduled jobs (`ops:prune` of cache, locks, sessions and refused-access tallies, `ops:backup`, `catalogue:film`) touch no orders or stock. | B1 P4F 390 journey rerun |
+| AUD-05 | Flag unresponsive confirmed customers; never auto-release stock or auto-cancel | B2. InsightsTest `test_an_overdue_confirmed_order_is_flagged_and_keeps_its_reservation`: an overdue confirmed order is flagged in the Home count and the overdue drill-down, and stays confirmed with the same reservation and event history after the alert is read, after `ops:prune --apply` and after 30 more days. P4F. InsightsTest `test_reminder_counts_match_drilldowns_and_alert_read_never_hides_work` covers the pending-order reminder only (B1 and B1-R cited it for this row, which was wrong); `p4fStudio.mjs` "Confirmed, not packed" overdue drill-down. Code reading: `StudioRead::reminders` only counts; the only scheduled jobs (`ops:prune` of cache, locks, sessions and refused-access tallies, `ops:backup`, `catalogue:film`) touch no orders or stock. | B1 P4F 390 journey rerun |
 | AUD-06 | Refused loss and recovery | P4B2. AfterSalesTest `test_refused_recovery_is_separately_agreed_and_paid`, `test_refused_no_second_credit` | |
 
 AUD-01 (actual sellable SKU and stock truth) stays a separate gate. Unknown stock is not zero. An ambiguous pool blocks stock and commerce activation, not all product display.
@@ -90,3 +90,26 @@ AUD-01 (actual sellable SKU and stock truth) stays a separate gate. Unknown stoc
 | P4X1/P4X2 after-sales corrections | ReplacementReturnFoundationTest, ReplacementReturnIntegrationTest; B1 journey reruns |
 | P5A A1–A3 safeguards | OperationsSafetyTest, KeyLifecycleTest, BackupRestoreTest (accepted at 884d7f8) |
 | Owner simplicity, no owner rehearsal | B1 independent task scripts; no owner rehearsal requested |
+
+## P5 exit summary (B2)
+
+The rows above that say "Gate" are not closed by any P5 evidence. Each one is assigned to a category and an item of the [P6 qualification checklist](p6-qualification.md). The categories stay distinct. Portable-lab evidence (G1) never stands in for the other four.
+
+| Gate | Category | P6 checklist item |
+|---|---|---|
+| AUD-01 actual sellable SKUs and stock (01-08) | G4 owner facts | OF-01 |
+| Native passkeys on physical devices (SEC-01) | G3 devices | PK-01 to PK-04 |
+| Real host restore (07-08) and backup on the host | G2 host | RS-01 to RS-04 |
+| Host qualification and the BDT 5,000 target (09-02, row 30) | G2 host | HO-01, HO-02 |
+| Domain (09-03) | G2 host | HO-01 (with the host choice) |
+| Field Core Web Vitals and host performance | G2 host | HO-04, HO-05 |
+| Phones, Instagram in-app browser, screen readers | G3 devices | DV-01 to DV-04 |
+| FFmpeg worker and real-media transfer | G2 host, G3 media | MD-01, MD-02 |
+| Film and image rights | G5 rights | MD-03 |
+| Contrast of the opening frames | G3 media | MD-04 |
+| Compliant payment channel; personal bKash disabled (04-06) | G5 payment | LG-03 |
+| Approved legal and policy copy (08-05) | G5 legal | LG-01, LG-02 |
+| Optional push notifications (06-02) | G5 privacy | LG-02 |
+| Commerce activation and launch | G5 activation | LG-04, LG-05 |
+
+P5 adds no requirement. P5A residuals and the B1-R findings are corrected in B2 with a test or harness check and a negative control each ([P5A review](p5a-review.md#p5b-b2-residual-corrections), [P5B review](p5b-review.md#b2-corrections-m-01-to-m-05-n-01-to-n-03)). Whether P5 is complete is for independent review and the coordinator to decide. This document does not claim it.

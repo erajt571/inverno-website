@@ -31,7 +31,7 @@ export function audit() {
     return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
   }
   const over = (top, under) => [0, 1, 2].map((i) => top[i] * top[3] + under[i] * (1 - top[3])).concat([1])
-  const out = { lang: document.documentElement.lang, main: document.querySelectorAll('main,[role="main"]').length, h1: 0, skipped: [], noalt: [], ids: [], small: [], userAgentSized: [], contrast: [], imageText: [], checked: 0, outline: [], unlabelled: [] }
+  const out = { lang: document.documentElement.lang, main: document.querySelectorAll('main,[role="main"]').length, h1: 0, skipped: [], noalt: [], ids: [], small: [], userAgentSized: [], inlineExempt: [], contrast: [], imageText: [], checked: 0, outline: [], unlabelled: [] }
   for (const img of document.images) if (!img.hasAttribute('alt') && shown(img)) out.noalt.push(img.currentSrc.split('/').slice(-2).join('/'))
   const hs = [...document.querySelectorAll('h1,h2,h3,h4,h5,h6')].filter(shown)
   out.outline = hs.map((h) => h.tagName + ' ' + h.textContent.trim().replace(/\s+/g, ' ').slice(0, 24))
@@ -57,12 +57,20 @@ export function audit() {
     return { el, r, cx: r.left + r.width / 2, cy: r.top + r.height / 2 }
   }
   const all = targets.map(box)
-  const inline = (el) => getComputedStyle(el).display === 'inline' && el.closest('p,li,td,dd,figcaption,label')
-  const undersized = all.filter((t) => (t.r.width < 24 || t.r.height < 24) && !inline(t.el))
+  // Inline exception: an inline target inside a sentence, i.e. with other text in the same
+  // block. A lone inline link (a list of links, a link alone in a cell) is checked like any other.
+  const inline = (el) => {
+    const host = getComputedStyle(el).display === 'inline' && el.closest('p,li,td,dd,figcaption,label')
+    return !!host && host.textContent.replace(el.textContent, '').trim().length > 0
+  }
+  const small = all.filter((t) => t.r.width < 24 || t.r.height < 24)
+  for (const t of small) if (inline(t.el)) out.inlineExempt.push(name(t.el))
+  const undersized = small.filter((t) => !inline(t.el))
   for (const t of undersized) {
     const s = getComputedStyle(t.el)
-    // User-agent exception: a native control the author did not size.
-    if (['checkbox', 'radio'].includes(t.el.type) && s.appearance !== 'none' && !t.el.style.width) {
+    // User-agent exception: a native control at the browser's own size, not resized by the author
+    // (inline style or stylesheet). Chromium draws an unstyled checkbox or radio at 13x13.
+    if (['checkbox', 'radio'].includes(t.el.type) && s.appearance !== 'none' && Math.round(t.r.width) === 13 && Math.round(t.r.height) === 13) {
       out.userAgentSized.push(name(t.el))
       continue
     }
@@ -145,11 +153,18 @@ export async function unnamed(page) {
 }
 
 // Contrast of image-backed text against the rendered pixels behind it. Every image-backed
-// text is hidden (glyphs only) while each box is captured, so the backdrop is the real image,
-// overlay and gradient, never the fallback background colour. Reports the 5th-percentile ratio.
+// text is hidden while each box is captured, so the backdrop is the real image, overlay and
+// gradient, never the fallback background colour. Hiding the glyphs alone would leave their
+// text-shadow, decoration and stroke painted into the backdrop (a dark shadow behind light text
+// would inflate the ratio), so those are suppressed too and recorded per sample. Reports the
+// minimum, 5th-percentile and median ratio over every pixel of the box, each expected sample
+// either captured or listed as skipped with its reason, and samples whose minimum is below the
+// requirement. Limits: the box is the element's rectangle, not its glyph outlines; stacking
+// above the text is captured as backdrop; a film shows one frame; percentiles are heuristics.
 export async function overlays(page) {
   const ids = await page.$$eval('[data-a11y-image]', (els) => els.map((e) => e.dataset.a11yImage))
-  const out = []
+  const out = [],
+    skipped = []
   for (const id of ids) {
     const el = page.locator('[data-a11y-image="' + id + '"]')
     await el.scrollIntoViewIfNeeded()
@@ -166,22 +181,21 @@ export async function overlays(page) {
     const info = await el.evaluate((e) => {
       const s = getComputedStyle(e),
         r = e.getBoundingClientRect()
-      return { color: s.color, size: parseFloat(s.fontSize), weight: +s.fontWeight, text: e.textContent.trim().replace(/\s+/g, ' ').slice(0, 40), clip: { x: Math.max(r.left, 0), y: Math.max(r.top, 0), width: Math.min(r.width, innerWidth - Math.max(r.left, 0)), height: Math.min(r.height, innerHeight - Math.max(r.top, 0)) } }
+      return { color: s.color, size: parseFloat(s.fontSize), weight: +s.fontWeight, text: e.textContent.trim().replace(/\s+/g, ' ').slice(0, 40), shadow: s.textShadow !== 'none', decoration: s.textDecorationLine !== 'none', clip: { x: Math.max(r.left, 0), y: Math.max(r.top, 0), width: Math.min(r.width, innerWidth - Math.max(r.left, 0)), height: Math.min(r.height, innerHeight - Math.max(r.top, 0)) } }
     })
-    if (info.clip.width < 2 || info.clip.height < 2) continue
-    await page.evaluate(() => {
-      for (const e of document.querySelectorAll('[data-a11y-image]')) {
-        e.style.setProperty('color', 'transparent', 'important')
-        e.style.setProperty('-webkit-text-fill-color', 'transparent', 'important')
-      }
-    })
+    if (info.clip.width < 2 || info.clip.height < 2) {
+      skipped.push({ text: info.text, reason: 'clipped to ' + Math.round(info.clip.width) + 'x' + Math.round(info.clip.height) + ' in the viewport' })
+      continue
+    }
+    const hidden = ['color', '-webkit-text-fill-color', 'text-shadow', 'text-decoration-color', '-webkit-text-stroke-color']
+    await page.evaluate((hidden) => {
+      for (const e of document.querySelectorAll('[data-a11y-image], [data-a11y-image] *'))
+        for (const p of hidden) e.style.setProperty(p, p === 'text-shadow' ? 'none' : 'transparent', 'important')
+    }, hidden)
     const png = (await page.screenshot({ clip: info.clip })).toString('base64')
-    await page.evaluate(() => {
-      for (const e of document.querySelectorAll('[data-a11y-image]')) {
-        e.style.removeProperty('color')
-        e.style.removeProperty('-webkit-text-fill-color')
-      }
-    })
+    await page.evaluate((hidden) => {
+      for (const e of document.querySelectorAll('[data-a11y-image], [data-a11y-image] *')) for (const p of hidden) e.style.removeProperty(p)
+    }, hidden)
     const stats = await page.evaluate(async ([png, color]) => {
       // Decoded from bytes: the page's CSP rightly refuses data: fetches.
       const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], { type: 'image/png' }))
@@ -203,9 +217,10 @@ export async function overlays(page) {
       return { min: at(0), p05: at(0.05), median: at(0.5) }
     }, [png, info.color])
     const large = info.size >= 24 || (info.size >= 18.66 && info.weight >= 700)
-    out.push({ text: info.text, size: info.size, required: large ? 3 : 4.5, pending, ...stats })
+    const required = large ? 3 : 4.5
+    out.push({ text: info.text, size: info.size, required, pending, shadow: info.shadow, decoration: info.decoration, ...stats, minBelow: stats.min < required })
   }
-  return out
+  return { expected: ids.length, samples: out, skipped, belowMin: out.filter((o) => o.minBelow).map((o) => o.text + ' min ' + o.min + ':1 (needs ' + o.required + ')') }
 }
 
 // Tab from the top until focus leaves the document or wraps, so completion is explicit.
@@ -259,7 +274,11 @@ export function enforce(label, a) {
   assert.deepEqual(a.unnamed, [], label + ' unnamed controls')
   assert.deepEqual(a.small, [], label + ' target spacing')
   assert.deepEqual(a.contrast, [], label + ' contrast')
-  for (const o of a.overlays || []) assert.ok(o.pending === 0 && o.p05 >= o.required, label + ' image-backed text ' + JSON.stringify(o))
+  const o = a.overlays
+  assert.equal(o.expected, a.imageText.length, label + ' image-backed text marked vs sampled')
+  assert.equal(o.samples.length + o.skipped.length, o.expected, label + ' image-backed samples unaccounted for')
+  assert.ok(o.skipped.every((s) => s.reason.startsWith('clipped')), label + ' skipped samples ' + JSON.stringify(o.skipped))
+  for (const s of o.samples) assert.ok(s.pending === 0 && s.p05 >= s.required, label + ' image-backed text ' + JSON.stringify(s))
   assert.equal(a.overflow, 0, label + ' horizontal overflow')
 }
 
@@ -268,6 +287,8 @@ export function enforceKeys(label, k) {
   assert.deepEqual(k.missed, [], label + ' footer stops not reached')
   assert.deepEqual(k.noIndicator, [], label + ' focus not visible')
   assert.deepEqual(k.obscured, [], label + ' focus obscured')
+  assert.deepEqual(k.offscreen, [], label + ' focus left outside the viewport')
+  assert.ok(k.stops > 0, label + ' no keyboard stops')
 }
 
 // One call for a rendered page: DOM audit, AX names, overflow and image-backed text.

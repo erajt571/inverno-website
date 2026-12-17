@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Identity\FirstOwner;
 use App\Models\User;
 use Illuminate\Console\Command;
+use RuntimeException;
 
 final class EnrolOwner extends Command
 {
@@ -18,7 +19,13 @@ final class EnrolOwner extends Command
             return self::FAILURE;
         }
 
-        $grant = $first->issue();
+        try {
+            $grant = $first->issue();
+        } catch (RuntimeException $e) {
+            $this->error($e->getMessage());
+
+            return self::FAILURE;
+        }
         if ($grant === null) {
             return self::FAILURE;
         }

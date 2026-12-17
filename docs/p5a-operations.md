@@ -88,7 +88,7 @@ All actions run from a server shell after the custodian has verified the owner i
 
 `php artisan ops:backup` writes one backup folder. It runs every six hours from the scheduler once `BACKUP_ENABLED=true`, aiming for a loss window of at most six hours. That is an aim, not a guaranteed recovery point: a failed or missed backup widens the window, so Status warns after 8 hours without a successful backup and is critical after 24, the maximum target.
 
-- Content: one consistent `REPEATABLE READ` snapshot of every table's schema and rows, every trigger, the migration list and the release id (`APP_RELEASE`), plus every private media object the snapshot retains: each photo file in `media_files`, each film original in `studio_films` whatever its state (queued, processing, failed or ready), and each ready film's derivatives. One digest must always have one length. Sessions, cache and cache locks are recreated empty, never copied. Views, routines or events stop the backup (`schema`) because the format does not cover them. Release artifacts (`storage/app/edition`, prepared sources) are rebuilt from Git, not backed up.
+- Content: one consistent `REPEATABLE READ` snapshot of every table's schema and rows, every trigger, the migration list and the release id (`APP_RELEASE`), plus every private media object the snapshot retains: each photo file in `media_files`, each film original in `studio_films` whatever its state (queued, processing, failed or ready), and each ready film's derivatives. One digest must always have one length. Sessions, cache and cache locks are recreated empty, never copied. Views, routines or events stop the backup (`schema`) because the format does not cover them. Three kinds of file sit outside this content and are recovered differently (see "Recovery of files outside the backup" below).
 - Encryption: a fresh random key per backup encrypts `database.bin` and `media.bin` as authenticated libsodium secretstreams, so tampering, reordering and truncation are all detected. Format 2 streams each media object as a header (digest and length) followed by 1 MiB chunks, hashed as they are read, so the largest accepted film (32 MiB) round-trips within the pinned 128 MiB PHP memory limit. That key is sealed to `BACKUP_PUBLIC_KEY` (X25519). `manifest.json` lists table row counts and hashes, media digests, part hashes and the sealed key, and is signed with `BACKUP_SIGNING_KEY` (Ed25519). The server can create backups but cannot read them: `BACKUP_SECRET_KEY` stays offline with the custodian, and Status is critical if it is ever configured on a server that runs backups.
 - Atomic completion: everything is written to `.partial-<id>`, flushed, re-read and hash-checked, then published by one rename. A failure removes the partial folder, records a short code in `ops_backups` and the backup heartbeat, and never leaves a folder that looks complete.
 - Fail safe: a second run while one holds the six-hour lease stops (`overlap`); a lost lease before publication stops (`lease`); a database clock earlier than the last backup stops (`clock`); a missing or unwritable destination, or free space below `BACKUP_MIN_FREE_MB` (default 512), stops (`disk`); a missing or damaged media object stops (`media`); a database user without the TRIGGER privilege on the schema stops (`grants`).
@@ -110,6 +110,16 @@ echo "BACKUP_VERIFY_KEY=", base64_encode(sodium_crypto_sign_publickey($s)), "\n"
 ```
 
 Store the secret key in at least two offline places held by the custodian (for example a password manager and a printed sealed copy). Without it no backup can be restored.
+
+Recovery of files outside the backup (corrected in P5B B2; the earlier text said prepared sources were rebuilt from Git, which is wrong):
+
+| Kind | Examples | In Git | In the backup | Recovered by |
+|---|---|---|---|---|
+| Repository-derived artifacts | `vendor/`, `node_modules/`, `public/build/` | No (ignored), but fully determined by tracked files | No | Rebuilding from the reviewed commit: `composer install --no-dev`, `npm ci`, `npm run build` |
+| Privately custodied prepared sources | `storage/app/prepared/` (prepared Edition II images and `sources.json`), `storage/app/edition/` (prepared Edition II cuts and `manifest.json`) | No (ignored by `storage/.gitignore`) | No | Only from the custodian's private, access-controlled copy, checked against the hashes in `sources.json` and `manifest.json`. They cannot be recovered from Git or from a backup. Losing every private copy loses them |
+| Imported media | Photo files in `media_files`, film originals and ready derivatives in `studio_films` | No | Yes, in `media.bin` | `ops:restore` (section 10) |
+
+Imported media is the only one of the three that a backup restores. A photo imported from a prepared source is covered once imported, but the prepared source itself is not. The custodian keeps at least two private copies of the prepared sources, separate from the backups. Their location, access and rights are custody and rights gates that P5 has not qualified.
 
 ## 10. Isolated restore drill
 

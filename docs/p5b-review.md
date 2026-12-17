@@ -1,8 +1,62 @@
-# P5B B1 · Integrated experience review
+# P5B · Integrated experience review (B1, B1-R, B2)
 
-Implementation evidence for independent B1 and B1-R review. Not an acceptance verdict. B2 (performance budgets, load and resilience, P5A residual cleanup, operational and device readiness) has not started.
+Implementation evidence for independent review of B1, B1-R and B2. Not an acceptance verdict. Readings are marked by the checkpoint that produced them: B1 (head `252a77a`), B1-R (head `ec9975c`) and B2 (this checkpoint). A B1 or B1-R reading is kept as historical evidence even where B2 measured differently. B2 corrections are in [the B2 section](#b2-corrections-m-01-to-m-05-n-01-to-n-03).
 
 Base: main `9215548ed76088e9aad4e0208ba0e7e7ca573490`, tree `99c886aedd548eebd6010aa6b9a5862f98e5b2f4`. Context revision `4a15de33c0d1b75063a0351d19e9c484e5222cc1` for B1 and `0b339fc6cd41aacb15292085f57195de957cb8f6` for B1-R. Per-decision evidence is in [the traceability matrix](p5b-traceability.md).
+
+## B2 corrections (M-01 to M-05, N-01 to N-03)
+
+B2 answers the independent Gemini audit of B1-R. No product code changed for these findings. The harnesses, the fixtures and this documentation changed. The P5A residual corrections (Minors 1–4, Notes 1–3) are product and test changes, listed in [the P5A review](p5a-review.md#p5b-b2-residual-corrections).
+
+### Evidence provenance (M-01)
+
+- `tests/provenance.mjs` gives every browser harness one record: git head and tree, the dirty file list, `exactHead` (true only with a clean tree), the SHA-256 of the build manifest, the fixture identity, a sanitized command line, the environment subset (key values are recorded only as `set`), the start and finish times, and the result. The harness prints it as `PROVENANCE` and writes it into its report.
+- `tests/p5bEvidence.mjs` prepares the fixture and runs each harness as its own process with its own log and exit status. The fixture steps must exit 0 and print exactly the expected success line.
+- Owner tasks write `tasks-390.json` and `tasks-320.json` separately: provenance, width, results, notes, audits, browser errors and HTTP failures (status 400 or above).
+- A run with `exactHead: false` is a pre-commit iteration and is never cited as exact-head evidence. The exact-head runs are the ones in the B2 packet, at the commit they name.
+- Accessibility exceptions are recorded by surface. On the storefront the only exception is the user-agent-sized "Available" checkbox on `/shop` and the collection pages (15 audits). The guest and Studio screens of the owner tasks record their own lists in `tasks-<width>.json`.
+
+### Image-backed contrast (M-02)
+
+- Hiding the glyphs alone left their text-shadow, decoration and stroke in the captured backdrop. The home page's white type has a dark shadow, so B1-R measured partly against its own shadow and overstated the ratio. B2 suppresses colour, text fill, text-shadow, decoration colour and stroke colour on every image-backed text and its descendants while capturing. Each sample records whether it had a shadow or a decoration.
+- Each audit now reports the expected sample count, the samples and any skipped sample with its reason. `enforce()` asserts that every marked text was expected, that captured plus skipped equals expected, and that the only skip reason is clipping to under 2 px in the viewport. No sample was skipped in B2.
+- Each sample records its minimum, 5th percentile and median, and `minBelow` when the minimum is under the requirement. The requirement stays on the 5th percentile, as in B1-R. The threshold was not changed.
+- B2 pre-commit reading (`local-only/p5b-b2/iter-precommit-3`): 96 samples of 12 distinct texts in 45 audits. Lowest 5th percentile 4.57:1 and lowest minimum 4.22:1, both on "Inverno / A knitwear study" at 1440 (normal and reduced motion). B1-R read 5.01:1 and 4.28:1 for the same text. The difference is the shadow it left in the backdrop, as the shadow-kept control below shows. The minimum is below 4.5:1, which the 5th-percentile rule permits. It goes to the manual P6 follow-up with the bright Bolero frames. No design change was made.
+- Negative controls (`dev/b2-harness-controls.mjs`, audit section at 1440, `local-only/p5b-b2/controls/m02.log`). Each control mutates a temporary copy of the harness, never the committed file. The unmutated copy passes. Dropping one sample fails with "image-backed samples unaccounted for". Skipping one for a reason other than clipping fails with "skipped samples". Losing one marked text fails with "image-backed text marked vs sampled". Capping a 5th percentile at 4.49:1 fails on that sample. Keeping the text-shadow in the backdrop passes, and reproduces B1-R's figures exactly: "Inverno / A knitwear study" reads 5.01:1 (5th percentile) and 4.28:1 (minimum) with the shadow kept, against 4.57:1 and 4.22:1 with it suppressed. "Line of sight" reads 8.08:1 against 7.74:1. Texts without a shadow read the same either way. A first attempt is kept as `m02-iter1`: its baseline failed in fixture preparation, because a stopped earlier run was still writing to the same database. It is not used as evidence.
+- Limits: the box is the element's rectangle, not its glyph outlines. Anything stacked above the text is captured as backdrop. A film shows one frame. Percentiles are a heuristic, not a WCAG measure.
+
+### Selection, coverage and exemptions (M-03)
+
+- `EXPERIENCE_SECTIONS` and `EXPERIENCE_WIDTHS` are checked against allowlists. An empty, blank or unknown selection fails before anything runs. Controls (`local-only/p5b-b2/controls/m03-summary.log`): `bogus`, ` , `, an empty value, `drawer,bogus`, width `999` and width `abc` all exit 1 with the naming message.
+- Each selected section must produce its results: the audit section 45 audits, the keyboard section four traversals, and so on. The selection and the sections run are written to the report.
+- `enforceKeys()` asserts that no focus stop is offscreen and that the traversal has stops.
+- Inline exemption: allowed only when the target sits in a block that has other text. Every use is recorded in `inlineExempt`. B2 recorded none on the storefront.
+- Native-control exemption: allowed only when the control has the user agent's computed 13×13 px size. A styled control no longer qualifies. Every use is recorded in `userAgentSized`.
+
+### Fixture exit status (M-04)
+
+- Before (`local-only/p5b-b2/checkpoint1/m04-before.log`): with unusable lookup keys, both B1-R fixtures exited 0. Laravel's handler had not been installed yet when the bootstrap failed.
+- Now `film.php` and `edition.php` run bootstrap, connection and body inside one handler that prints the error and exits 1. Success output is strict: `published <sha256> edition <n>` and `edition ready <n> pieces`.
+- `dev/fixture-failures.sh` runs in the pinned pipeline. It expects exit 1 for malformed lookup keys, an unreachable database port, a missing film and empty storage, and exit 2 for a production environment (`m04-after.log`).
+
+### Documentation (M-05)
+
+- Duplicate film table header removed. Title and introduction say which checkpoint each reading belongs to.
+- Overlay counts: B1-R cited 99 samples from its iteration run (`p5br-exp4`). Its committed-tree run in the B1-R packet (`p5br-exp-final`) had 96. The number of home-page samples changes between runs, because the frame in view decides which texts are over imagery. Per run the home page had 6–13 samples per width in normal mode and 4–7 under reduced motion. Shop and collection pages have 1–2. The product, care and order pages have none. Each run asserts its own expected count, so the variation is never hidden.
+- AUD-05 traceability: the cited InsightsTest reminder test covers pending orders only. B2 adds `test_an_overdue_confirmed_order_is_flagged_and_keeps_its_reservation`. A confirmed order past the confirmed-order threshold appears in the overdue drill-down and the Home count. It stays confirmed, with the same reservation and event history, after the alert is read, after scheduled housekeeping and 30 more days. Negative control `aud05-prune-releases` (`dev/b2-negative.php`): a prune that deletes reservations makes the test fail (`local-only/p5b-b2/checkpoint1/negative-controls-cp2-1.log`, and again after the correction below in `-cp2-2.log`). The first local pinned-pipeline run failed this test, because it fixed the Home count at 1. The main suite shares one database across its 268 tests, so other overdue confirmed orders counted too (16). The test now requires the order in the drill-down, a Home count of at least 1 that equals the alert count, and a count that never drops after housekeeping and 30 days. The failed run is kept as `local-only/p5b-b2/checkpoint1/pipeline-precommit-1-fail.log`. With the test passing in full, the next fresh run stopped at test 232 of the main group: PHP exhausted the pinned 128M limit (`-3-oom.log`). B1-R's main group already peaked at 122.5 MB. The test now runs in its own `p5b-b2` group process in `dev/test.sh`, after the main group and under the same limit, as the P5A suites do. The limit is unchanged. A run between those two reused a stale database container and is not counted (`-2-stale-db.log`). The passing run (`-4.log`): 312 tests and 35,306 assertions across the processes. Peak memory: 122.5 MB in the main group and 126.5 MB in `p5-restore-safety`, which holds a 32 MiB film body. These test processes have little headroom under the pinned limit. Any further test in them should take its own process.
+- Negative-control offsets: the `NcN`, `NdN` and `NaN` lines in the B1-R control logs are `diff` output comparing the mutated working file with the file at B1-R. Every offset was rechecked against `ec9975c`, and all match: `Film.php` 92, `Site.php` 180, `picture.blade.php` 3, `piece.blade.php` 15, `public.ts` 509, and the appends after the last lines of `guest.ts` (472) and `public.ts` (632). Control C replaced `film.php` with blob `855c2b2` from `252a77a`.
+
+### Drawer, autoplay and Studio errors (N-01, N-02)
+
+- Drawer: 16 focusable descendants plus the dialog itself. B1-R's "17 distinct controls" counted the dialog as a control. The harness computes the list (rendered, enabled, not inert, not inside a closed `<details>` other than its summary) and presses Tab and Shift+Tab four more times than its length, 20 each way. Every listed control must be reached, nothing else inside, nothing outside. The document body may be active for one step while the browser wraps, never two. The first B2 run failed on a closed `<details>` body, which the browser rightly skips, and the list was corrected.
+- Autoplay: "normal" plays after user activation in the harness (`firstPlayActivated` is recorded). Passive autoplay is refused under Edge's `user-gesture-required` policy, and the deny case asserts `NotAllowedError` before any activation. Neither reading is evidence for iPhone Safari or Instagram's in-app browser, which stay with the physical-device gate.
+- Studio errors: with `P5B_FAULT=studio`, the owner-task harness raises a Studio `console.error`. The run must fail with "studio console.error: P5B negative control". It did (`local-only/p5b-b2/controls/n02.log`). Notes, browser errors and HTTP failures are asserted empty in a `finally` block, so an early return cannot skip them.
+
+### Cold 390 px reading and fixture handling (N-03)
+
+- B1-R's `visual.mjs` run recorded 3,528 ms LCP at 390. 390 is the first viewport the harness opens against a cold single-process PHP server. The other widths read 316–404 ms in the same run. The B1 table's 1,820 ms was also a first, cold page. These are single lab observations. The B2 performance checkpoint ([performance, load and resilience](p5b-performance.md)) measures cold and warm distributions separately.
+- The Studio harness reads the lookup keys from the container and passes them explicitly with `-e LOOKUP_KEYS` to the bridge and to `studio:enrol`. Before, the bridge relied on the inherited environment.
+- `p4x1Studio.mjs` records every response of 400 or above, and the owner-task journey fails if there is any. The evidence runner stops only the fixture server it started, and republishes the film after the experience run withdraws it.
 
 ## B1-R corrective checkpoint
 
@@ -90,8 +144,6 @@ Since the P4 film-rights gate, an opening plays only if its film is rights-appro
 
 ### Film
 
-| Case | Result |
-|---|---|
 Rows marked B1-R were re-established by the corrected harness (`local-only/p5br-exp4.log`).
 
 | Case | Result |
@@ -110,7 +162,7 @@ The cache and robots headers come from `App\Http\Surface::protect`, which sets `
 
 | Check | Result |
 |---|---|
-| Quick view drawer, 390 and 1440 (B1-R) | 24 Tab and 24 Shift+Tab presses visit 17 distinct controls inside the native modal dialog, never a background control and never rest on the document body. The size guide is the last gallery frame, four arrow presses away. Its table has the same source as the size guide. The sold-out option shows "M · Sold out" and is disabled. Add stays disabled before a choice and after a forced click on the sold-out size, and enables only for an available size. Escape closes the dialog and restores focus and the URL. |
+| Quick view drawer, 390 and 1440 (B1-R) | 24 Tab and 24 Shift+Tab presses visit 17 distinct controls inside the native modal dialog (B2 correction: 16 descendants plus the dialog, see N-01), never a background control and never rest on the document body. The size guide is the last gallery frame, four arrow presses away. Its table has the same source as the size guide. The sold-out option shows "M · Sold out" and is disabled. Add stays disabled before a choice and after a forced click on the sold-out size, and enables only for an available size. Escape closes the dialog and restores focus and the URL. |
 | Exact stock | The drawer shows status only, never a count. |
 | Canonical and social | Colour parameters canonicalise. `og:title`, `og:url` and `og:image` are present. Products have a meta description and Product JSON-LD in BDT with availability and no rating fields. |
 | Sitemap | Excludes private and filtered routes. |
@@ -127,7 +179,7 @@ The cache and robots headers come from `App\Http\Surface::protect`, which sets `
 | Accessible names, from the browser's accessibility tree | Asserted. No unnamed controls. |
 | Target size (2.5.8) | Asserted. No failures. B1-R corrected the geometry: a 24 px circle centred on an undersized target must not meet another target, nor the circle of another undersized target. The exceptions are inline links in running text and native controls the author did not size. One control uses the second exception: the "Available" filter checkbox inside its label, on `/shop` and the collection pages. |
 | Contrast on solid backgrounds | Asserted. No failures. The home page checks 107 text elements at 320–430 and 108 at 768 and 1440. |
-| Text over images (B1-R) | Asserted. Any text that overlaps a visible image, video, canvas or background image by at least 25 % of its box is sampled. This includes the `.heropair` opening and the gradient-backed company frames. For each box the harness hides the glyphs, screenshots the pixels behind them and requires the 5th-percentile contrast to meet 4.5:1, or 3:1 for large text. 99 samples of 12 distinct texts across the 45 audits; the home page has 6–13 per width. The lowest 5th percentile is 5.01:1. B1's "two elements" counted wrong, and it relied on the fallback background colour. |
+| Text over images (B1-R) | Asserted. Any text that overlaps a visible image, video, canvas or background image by at least 25 % of its box is sampled. This includes the `.heropair` opening and the gradient-backed company frames. For each box the harness hides the glyphs, screenshots the pixels behind them and requires the 5th-percentile contrast to meet 4.5:1, or 3:1 for large text. 99 samples of 12 distinct texts across the 45 audits; the home page has 6–13 per width. The lowest 5th percentile is 5.01:1. B1's "two elements" counted wrong, and it relied on the fallback background colour. B2 correction: these B1-R figures include text-shadow in the backdrop, and the per-mode ranges are restated under M-02 and M-05. |
 | Keyboard (B1-R) | Asserted. Traversal runs to the end of the page and must leave the document, after reaching the footer's 12 controls. The skip link is the first stop. Every stop has a visible focus indicator and none is obscured (2.4.11). Home: 54 stops at 390 and 55 at 1440. Product page: 34 and 35. B1's "45 stops" was wrong. |
 | Reflow | Asserted. No horizontal overflow at any audited width. |
 
@@ -140,7 +192,7 @@ Automated checks cannot cover everything. Screen readers (VoiceOver, TalkBack), 
 
 ### Lab readings
 
-These are single observations from one cold local run, not field data or budgets. Budgets are B2 work.
+B1 readings. These are single observations from one cold local run, not field data or budgets. B1-R and B2 readings, and the cold 390 px observation, are under N-03.
 
 | Width | Initial non-video bytes | Requests | LCP | CLS |
 |---|---|---|---|---|

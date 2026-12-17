@@ -16,18 +16,27 @@ const reporting = Boolean(process.env.P4F_WIDTH)
 const tasks = Boolean(process.env.P5B_TASKS)
 const width = Number(process.env.P4G_WIDTH || process.env.P4F_WIDTH || process.env.P4X2_WIDTH || process.env.P5B_TASKS || 0)
 const viewport = width > 390 ? {width,height:900} : width === 320 ? { width: 320, height: 640 } : { width: 390, height: 844 }
-const shotDir = tasks ? 'local-only/p5b-tasks/' : publishing ? 'local-only/p4g/' : reporting ? 'local-only/p4f/' : width ? 'local-only/p4x2/' : 'local-only/p4x1/'
+const shotDir = tasks ? (process.env.P5B_OUT || 'local-only/p5b-tasks') + '/' : publishing ? 'local-only/p4g/' : reporting ? 'local-only/p4f/' : width ? 'local-only/p4x2/' : 'local-only/p4x1/'
 mkdirSync(shotDir, { recursive: true })
 
 const appKey = 'base64:' + randomBytes(32).toString('base64')
 const guestKey = 'base64:' + randomBytes(32).toString('base64')
-const env = { ...process.env, APP_KEY: appKey, GUEST_COPY_KEY: guestKey }
 const container = process.env.DEV_CONTAINER || 'inverno-p1-dev'
+// N-03: the synthetic lookup keys are passed explicitly to every bridge and command call, as the
+// suite leaves them, rather than relying on whatever the container happens to export.
+const lookupKeys =
+  process.env.LOOKUP_KEYS ||
+  spawnSync('docker', ['exec', '-w', process.env.DEV_WORKDIR || '/app', container, 'php', '-r', 'echo require "tests/lookupKeys.php";'], { encoding: 'utf8' }).stdout
+assert.match(lookupKeys, /^\d+:/, 'synthetic LOOKUP_KEYS unavailable')
+const env = { ...process.env, APP_KEY: appKey, GUEST_COPY_KEY: guestKey, LOOKUP_KEYS: lookupKeys }
+const keys = ['-e', 'APP_KEY', '-e', 'GUEST_COPY_KEY', '-e', 'LOOKUP_KEYS']
+// Every response of 400 or above that the harness serves, by origin and path (tasks mode asserts none).
+const httpFailures = []
 
 function invoke(payload) {
   const result = spawnSync(
     'docker',
-    ['exec', '-i', '-w', process.env.DEV_WORKDIR || '/app', '-e', 'APP_KEY', '-e', 'GUEST_COPY_KEY', container, 'php', 'tests/p4e2b2-bridge.php'],
+    ['exec', '-i', '-w', process.env.DEV_WORKDIR || '/app', ...keys, container, 'php', 'tests/p4e2b2-bridge.php'],
     { input: JSON.stringify({ advanced: false, ...payload }), env, encoding: 'utf8', timeout: 30000 },
   )
   assert.equal(result.status, 0, 'Bridge failed: ' + result.stderr + '\n' + result.stdout)
@@ -87,6 +96,7 @@ async function wireOriginRoute(context, page, allowedOrigin) {
       cookies,
       headers: await req.allHeaders(),
     })
+    if (response.status >= 400) httpFailures.push(req.method() + ' ' + url.origin.replace('https://', '') + url.pathname + ' ' + response.status)
     await route.fulfill({
       status: response.status,
       headers: response.headers,
@@ -218,7 +228,7 @@ try {
   assert.equal(invoke({ fixture: 'reset' }).ok, true)
   const enrolCmd = spawnSync(
     'docker',
-    ['exec', '-i', '-w', process.env.DEV_WORKDIR || '/app', '-e', 'APP_KEY', '-e', 'GUEST_COPY_KEY', container, 'php', 'artisan', 'studio:enrol', '--no-ansi'],
+    ['exec', '-i', '-w', process.env.DEV_WORKDIR || '/app', ...keys, container, 'php', 'artisan', 'studio:enrol', '--no-ansi'],
     { input: 'yes\n', env, encoding: 'utf8', timeout: 15000 },
   )
   assert.equal(enrolCmd.status, 0, enrolCmd.stderr)
@@ -247,7 +257,7 @@ try {
   // =========================================================================
   if (tasks) {
     const { journey } = await import('./ownerTasks.mjs')
-    await journey({ page, browser, studioOrigin, shopOrigin, viewport, width, skus: seeded.skus, errors, wireOriginRoute, shotDir })
+    await journey({ page, browser, studioOrigin, shopOrigin, viewport, width, skus: seeded.skus, errors, httpFailures, wireOriginRoute, shotDir })
   } else if (reporting) {
     const {journey} = await import('./p4fStudio.mjs')
     assert.ok(invoke({fixture:'reminders',sku:skuA}).ok)

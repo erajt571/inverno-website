@@ -7,6 +7,7 @@ use App\Operations\Pause;
 use Illuminate\Support\Facades\DB;
 use Laravel\Passkeys\Actions\GenerateRegistrationOptions;
 use ParagonIE\ConstantTime\Base64UrlSafe;
+use RuntimeException;
 use Webauthn\PublicKeyCredential;
 use Webauthn\PublicKeyCredentialCreationOptions;
 
@@ -15,6 +16,11 @@ final class FirstOwner
     public function issue(): ?string
     {
         return DB::transaction(function (): ?string {
+            // Never on a copy whose restore stopped part way (no state row yet, or rows loaded up to
+            // first_owner but not users): an empty users table there is not a first enrolment.
+            if (Pause::unfinished()) {
+                throw new RuntimeException('This restore did not finish. Restore again into an empty database.');
+            }
             DB::table('first_owner')->where('id', 1)->lockForUpdate()->firstOrFail();
             if (User::query()->exists()) {
                 return null;

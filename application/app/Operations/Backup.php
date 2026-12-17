@@ -171,10 +171,14 @@ final class Backup
             }
             $media = self::inventory(DB::connection());
             $migrations = DB::table('migrations')->orderBy('id')->pluck('migration')->all();
+            $archive->close();
+        } catch (Throwable $e) {
+            // Released once before the partial folder is removed; the original failure is kept.
+            $archive->discard();
+            throw $e;
         } finally {
             DB::unprepared('ROLLBACK');
         }
-        $archive->close();
 
         return [$snapshot, $tables, $media, $migrations, ['sha256' => $archive->sha256(), 'bytes' => $archive->bytes()]];
     }
@@ -256,6 +260,20 @@ final class Backup
     private static function media(string $path, string $key, array $media): array
     {
         $archive = Archive::create($path, $key);
+        try {
+            self::objects($archive, $media);
+            $archive->close();
+        } catch (Throwable $e) {
+            $archive->discard();
+            throw $e;
+        }
+
+        return ['sha256' => $archive->sha256(), 'bytes' => $archive->bytes()];
+    }
+
+    /** @param list<array{digest:string,bytes:int}> $media */
+    private static function objects(Archive $archive, array $media): void
+    {
         MediaStore::exclusive(function () use ($archive, $media): void {
             foreach ($media as $object) {
                 $file = MediaStore::path($object['digest']);
@@ -280,9 +298,6 @@ final class Backup
                 }
             }
         });
-        $archive->close();
-
-        return ['sha256' => $archive->sha256(), 'bytes' => $archive->bytes()];
     }
 
     /** Exactly $length bytes. A read may return fewer bytes than asked (a network or FUSE
@@ -317,13 +332,37 @@ final class Backup
         }
     }
 
+    // Removes a folder this code created and everything in it, including names such as
+    // "..x" that a glob pattern would miss. A link, at the root or anywhere below, is removed
+    // itself and never followed into what it points at.
     public static function remove(string $dir): void
     {
-        foreach (glob($dir.'/{,.}[!.]*', GLOB_BRACE) ?: [] as $file) {
-            // A link is removed itself, never followed into what it points at.
-            is_dir($file) && ! is_link($file) ? self::remove($file) : @unlink($file);
+        $dir = rtrim($dir, '/');
+        if ($dir === '' || ! file_exists($dir) && ! is_link($dir)) {
+            return;
+        }
+        if (is_link($dir) || ! is_dir($dir)) {
+            @unlink($dir);
+
+            return;
+        }
+        // Never throws: it runs while another failure is being reported.
+        foreach (array_diff(@scandir($dir) ?: [], ['.', '..']) as $name) {
+            self::remove($dir.'/'.$name);
         }
         @rmdir($dir);
+    }
+
+    /** Every entry of a folder except "." and "..": hidden names and "..x" included.
+     * @return list<string> */
+    public static function entries(string $dir): array
+    {
+        $names = @scandir($dir);
+        if ($names === false) {
+            throw new BackupFailure('target');
+        }
+
+        return array_values(array_diff($names, ['.', '..']));
     }
 
     /**

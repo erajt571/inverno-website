@@ -23,23 +23,37 @@ import { pathToFileURL } from 'node:url'
 import assert from 'node:assert/strict'
 import { local } from './fixtureProxy.mjs'
 import { inspect, traverse, enforce, enforceKeys } from './a11y.mjs'
+import { provenance, settle } from './provenance.mjs'
 
 assert.match(process.env.APP_KEY || '', /^base64:/, 'export a synthetic APP_KEY (see the header)')
 assert.ok(process.env.LOOKUP_KEYS, 'export the synthetic LOOKUP_KEYS (see the header)')
 const site = 'https://shop.inverno.test'
 const port = Number(process.env.VISUAL_PORT || 18128)
-const dest = resolve('local-only/p5b-b1/experience')
+const dest = resolve(process.env.EXPERIENCE_OUT || 'local-only/p5b-b1/experience')
 mkdirSync(dest, { recursive: true })
 const container = process.env.DEV_CONTAINER || 'inverno-p5b-dev'
 const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge' })
 // Refused autoplay is the browser's own policy, which also stops attribute autoplay.
 const strict = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge', args: ['--autoplay-policy=user-gesture-required'] })
-const report = { browser: browser.version(), audits: [], keyboard: [], drawer: [], footer: [], silhouette: [], film: {}, faults: [] }
 // Optional focus for negative controls, e.g. EXPERIENCE_SECTIONS=audit EXPERIENCE_WIDTHS=390.
-// The default runs everything; only a default run is acceptance evidence.
-const widths = (process.env.EXPERIENCE_WIDTHS || '320,390,430,768,1440').split(',').map(Number)
-const sections = (process.env.EXPERIENCE_SECTIONS || 'audit,keyboard,drawer,footer,silhouette,film').split(',')
+// The default runs everything; only a default run is acceptance evidence. A selection must name
+// known sections and widths: an empty, misspelt or unmatched selection stops the run instead of
+// passing with nothing checked, and every selected section must show its full coverage.
+const SECTIONS = ['audit', 'keyboard', 'drawer', 'footer', 'silhouette', 'film'],
+  WIDTHS = [320, 390, 430, 768, 1440]
+const choose = (name, all, parse) => {
+  if (process.env[name] === undefined) return all
+  const picked = process.env[name].split(',').map((v) => v.trim()).filter(Boolean).map(parse)
+  assert.ok(picked.length > 0, name + ' selects nothing')
+  for (const p of picked) assert.ok(all.includes(p), name + ' names unknown ' + JSON.stringify(p) + '; known: ' + all.join(','))
+  return [...new Set(picked)]
+}
+const sections = choose('EXPERIENCE_SECTIONS', SECTIONS, String)
+const widths = choose('EXPERIENCE_WIDTHS', WIDTHS, Number)
 const want = (s) => sections.includes(s)
+const fixtureIdentity = process.env.P5B_FIXTURE ? JSON.parse(process.env.P5B_FIXTURE) : { note: 'not supplied: fixture prepared by hand' }
+const report = { provenance: provenance('experience', fixtureIdentity), selection: { sections, widths, complete: sections.length === SECTIONS.length && widths.length === WIDTHS.length },
+  browser: browser.version(), audits: [], keyboard: [], drawer: [], footer: [], silhouette: [], film: {}, faults: [] }
 const SILHOUETTE = '4caff8d83a46e2fa2e359d60721d8385bc2d308fc76227dfeec516180e8072f1'
 
 async function open(width, path, { mode = 'normal', height = 844 } = {}) {
@@ -111,6 +125,7 @@ const scrollThrough = (page) =>
     scrollTo(0, 0)
   })
 
+let failure = null
 try {
   const piece = await (async () => {
     const { page, context } = await open(390, '/shop')
@@ -151,15 +166,33 @@ try {
           dialog = document.querySelector('dialog[open]')
         if (!el || el === document.body) return 'body'
         if (!dialog.contains(el)) return 'outside ' + el.tagName + ' ' + (el.getAttribute('aria-label') || el.textContent || '').trim().slice(0, 30)
+        if (el === dialog) return 'dialog'
         const all = [...dialog.querySelectorAll('*')]
         return 'inside ' + all.indexOf(el) + ' ' + el.tagName + ' ' + (el.getAttribute('aria-label') || el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 30)
       })
-    entry.focusIn = (await where()).startsWith('inside')
-    for (const key of [...Array(24).fill('Tab'), ...Array(24).fill('Shift+Tab')]) {
+    const opened = await where()
+    entry.focusIn = opened.startsWith('inside') || opened === 'dialog'
+    // Every descendant the keyboard should reach: rendered, enabled and not removed from the tab order.
+    entry.tabbable = await page.evaluate(() => {
+      const dialog = document.querySelector('dialog[open]'),
+        all = [...dialog.querySelectorAll('*')]
+      return all
+        // Rendered and reachable: not inert or hidden, and not inside the body of a closed <details>
+        // (its summary stays reachable), which keeps layout boxes but is skipped by the browser.
+        .filter((el) => el.tabIndex >= 0 && !el.disabled && el.checkVisibility({ contentVisibilityAuto: true, visibilityProperty: true }) && !el.closest('[inert],[hidden]'))
+        .filter((el) => { const closed = el.closest('details:not([open])'); return !closed || el.closest('summary')?.parentElement === closed })
+        .filter((el) => el.matches('a[href],button,input,select,textarea,summary,[tabindex]') && (el.type !== 'radio' || el.checked || !el.name))
+        .map((el) => String(all.indexOf(el)))
+    })
+    for (const key of [...Array(entry.tabbable.length + 4).fill('Tab'), ...Array(entry.tabbable.length + 4).fill('Shift+Tab')]) {
       await page.keyboard.press(key)
       entry.path.push(await where())
     }
-    entry.distinct = new Set(entry.path.filter((p) => p.startsWith('inside')).map((p) => p.split(' ')[1])).size
+    const reached = new Set(entry.path.filter((p) => p.startsWith('inside')).map((p) => p.split(' ')[1]))
+    entry.distinct = reached.size
+    entry.dialogFocused = opened === 'dialog' || entry.path.includes('dialog')
+    entry.missed = entry.tabbable.filter((i) => !reached.has(i))
+    entry.unexpected = [...reached].filter((i) => !entry.tabbable.includes(i))
     entry.outside = entry.path.filter((p) => p.startsWith('outside'))
     // The browser may take focus to its own UI between the last and first dialog control,
     // which leaves document.body active for one step; it must never stay there.
@@ -280,6 +313,9 @@ try {
       state.recovered = await hero(page)
     }
     if (mode === 'normal') {
+      // N-02: normal playback may follow Playwright's own user activation (its evaluations count
+      // as a gesture); recorded, not claimed as passive autoplay. Only deny mode is passive.
+      state.firstPlayActivated = / active$/.test(state.plays[0] || '')
       await page.waitForFunction(() => document.querySelector('#film').currentTime > 1)
       const control = page.locator('#play')
       const box = await control.boundingBox()
@@ -337,7 +373,11 @@ try {
     assert.ok(d.focusIn, d.width + ' focus did not move into the drawer')
     assert.deepEqual(d.outside, [], d.width + ' focus reached the page behind the drawer')
     assert.equal(d.bodyRuns, false, d.width + ' focus stayed on the document body')
-    assert.ok(d.distinct >= 4, d.width + ' drawer focus visited ' + d.distinct + ' controls')
+    // N-01: every tabbable descendant is reached and nothing else; the dialog element is counted apart.
+    assert.ok(d.tabbable.length >= 4, d.width + ' drawer has ' + d.tabbable.length + ' tabbable controls')
+    assert.deepEqual(d.missed, [], d.width + ' drawer controls never reached by Tab and Shift+Tab')
+    assert.deepEqual(d.unexpected, [], d.width + ' focus reached a drawer element outside the tab order')
+    assert.equal(d.distinct, d.tabbable.length)
     assert.ok(d.closed && d.lastIsChart && d.sameSource && d.restored, JSON.stringify(d))
     assert.ok(d.soldOut.some((t) => /Sold out/.test(t)), d.width + ' no disabled sold-out size')
     assert.deepEqual([d.addBefore, d.addAfterSoldOut, d.addAfterAvailable], [true, true, false], d.width + ' add to bag availability')
@@ -382,8 +422,34 @@ try {
   assert.equal(film.afterRefusal.status, 404)
   }
   assert.deepEqual(report.faults, [])
+  // M-03: every selected section ran in full; nothing passes by having checked nothing.
+  const coverage = {
+    audit: () => assert.equal(report.audits.length, widths.length * (pages.length + 1), 'audit coverage'),
+    keyboard: () => assert.equal(report.keyboard.length, 4, 'keyboard coverage'),
+    drawer: () => assert.equal(report.drawer.length, 2, 'drawer coverage'),
+    footer: () => assert.equal(report.footer.length, widths.length, 'footer coverage'),
+    silhouette: () => assert.equal(report.silhouette.length, 2, 'silhouette coverage'),
+    film: () => assert.ok(['deny', 'reduce', 'save', 'normal', 'withdrawn', 'republish', 'afterRefusal'].every((k) => report.film[k]), 'film coverage'),
+  }
+  for (const s of sections) coverage[s]()
+  report.summary = {
+    audits: report.audits.length,
+    overlaySamples: report.audits.reduce((n, a) => n + a.overlays.samples.length, 0),
+    overlaySkipped: report.audits.flatMap((a) => a.overlays.skipped.map((x) => a.width + ' ' + a.path + ' ' + a.mode + ': ' + x.text + ' (' + x.reason + ')')),
+    lowestP05: Math.min(...report.audits.flatMap((a) => a.overlays.samples.map((x) => x.p05))),
+    lowestMin: Math.min(...report.audits.flatMap((a) => a.overlays.samples.map((x) => x.min))),
+    belowMin: report.audits.flatMap((a) => a.overlays.belowMin.map((x) => a.width + ' ' + a.path + ' ' + a.mode + ': ' + x)),
+    inlineExempt: [...new Set(report.audits.flatMap((a) => a.inlineExempt))],
+    userAgentSized: [...new Set(report.audits.flatMap((a) => a.userAgentSized))],
+    noH1: report.audits.filter((a) => a.h1 === 0).map((a) => a.width + ' ' + a.path),
+  }
   console.log('experience checks passed')
+} catch (e) {
+  failure = e
+  throw e
 } finally {
+  settle(report.provenance, failure)
+  console.log('PROVENANCE ' + JSON.stringify(report.provenance))
   writeFileSync(dest + '/report.json', JSON.stringify(report, null, 2))
   await browser.close()
   await strict.close()

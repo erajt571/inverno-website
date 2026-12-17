@@ -6,6 +6,7 @@ use App\Catalogue\Film;
 use App\Catalogue\MediaStore;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 final class AuditMedia extends Command
 {
@@ -17,12 +18,18 @@ final class AuditMedia extends Command
     {
         return MediaStore::exclusive(function () {
             $ids = DB::table('media')->pluck('id')->all();
-            if (! MediaStore::complete($ids)) {
+            try {
+                // A missing film object or a malformed film entry is damaged media, said as such.
+                $films = MediaStore::complete($ids) ? Film::retained() : null;
+            } catch (HttpExceptionInterface) {
+                $films = null;
+            }
+            if ($films === null) {
                 $this->error('Missing or damaged catalogue objects. Stop publication and restore the verified backup.');
 
                 return self::FAILURE;
             }
-            $known = DB::table('media_files')->distinct()->pluck('digest')->merge(Film::retained())->flip();
+            $known = DB::table('media_files')->distinct()->pluck('digest')->merge($films)->flip();
             $count = 0;
             $root = MediaStore::root();
             foreach (glob($root.'/[a-f0-9][a-f0-9]/*') ?: [] as $file) {

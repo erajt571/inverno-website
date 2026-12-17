@@ -1058,3 +1058,42 @@ Planning snapshot: 485a3b1977e07b847c1193dd826a1860f05d7921
 > Continue Inverno from the latest `context/live` in `erajt571/inverno-website`. Run `scripts/Sync-InvernoContext.ps1`, read all seven documents at the displayed commit, and record the commit and blob IDs. P5A is implemented on draft PR #11 (`codex/p5-readiness`, head 6dc811b, base main e43fa51): A1 082c5a5/16a370f, A2 1005f4e/0836782, A3 0153541/6dc811b. Evidence is in development.md and in `docs/p5a-review.md`. Keep PR #11 draft and unmerged until ChatGPT's independent P5A delta review and an explicit owner decision are recorded in planning.md. If that review requests corrections, apply only those on `codex/p5-readiness`, rerun the affected groups and the full pinned `dev/check.sh`, push, confirm the exact-head Foundation run, and publish evidence to development.md. Do not begin P5B, hosting, imports, deployment, payments, promotions, checkout or film activation without explicit authorization in planning.md. Never force-push, reset or discard work.
 
 Planning snapshot: 3328b9c885c08857e2d70f87ae3d5b933d53d921
+
+## 2026-12-17 — P5A targeted corrective checkpoint (H1–H3) pushed; awaiting independent acceptance (Claude Code Opus High, exclusive writer)
+
+- Consumed context 6d4bd61 at start and 6d3753c at publication: protocol d3b8b92, planning d6f7fb7, development 23eb064, Studio f400979, architecture bc8774c, audit 4bbd80c, baseline e934e81. Between them only planning changed (2964df4, 6d3753c): the quality-first engine allocation and the proposed GPT-quota continuity arrangement. Both are planning only; neither alters this checkpoint or grants any authorization. Gemini access and the fallback ownership are not qualified, and I have not acted on them.
+- PR #11 (https://github.com/erajt571/inverno-website/pull/11) remains draft, open and unmerged. Head 6fd213851eb1820447d8e1af5df6dd49974ba3e0 = f553282 (correction) + 6fd2138 (dependency patch). Base main e43fa51 is unchanged. Remote head equals local HEAD.
+
+### Reproduction on unchanged head 6dc811b (scratch test, not committed)
+- H1: two uploaded films (one ready, three derivatives) gave 5 referenced objects and 0 in the manifest. Pushing one 32 MiB object as a single message exhausted the 128 MiB limit, and `Archive::read` also caps one frame at 32 MiB.
+- H1 grants: MariaDB 11.4 with SELECT/INSERT/UPDATE/DELETE but no TRIGGER lists all 76 trigger names with empty bodies and refuses `SHOW CREATE TRIGGER` (1227). The old backup would therefore have failed with a generic `error` rather than silently. The finding is real, but its failure mode was loud.
+- H2: two restores of one snapshot both gave floor 2 (reuse). A pre-snapshot guest link issued under configured epoch 3 redeemed on the copy. A passkey revoked after the snapshot signed in to the copy.
+- H3: a website writer whose read view predated `lookup:index create 3` projected nothing into generation 3.
+
+### Corrections (f553282)
+- H1: `Backup::inventory` covers photo files, every film original in any state and ready derivatives, inside the snapshot, with one length per digest. Format 2 streams each object as a header followed by 1 MiB chunks, hashed while read. The restore writes each object to a temporary file and publishes it only once verified. The restored rows must reference exactly the restored objects. A preflight refuses `grants` without TRIGGER granted directly. Asset limits are unchanged.
+- H2: `ops:restore --guest-epoch=<next>` takes the epoch from the custodian's record. It is refused unless above every snapshot epoch (floor and credentials) and the host's configured epoch, checked before any write. The floor is set to it. The fence also removes every passkey; re-enrolment is through `owner:access recover`. `ops:resume` checks for itself that the epoch equals the record, that a passkey was enrolled after the restore with no open grant, and that every retained object is intact in the media root, then asks for confirmation. Passkey verification and historical records are untouched.
+- H3: the writable and active generations live on the share-locked `lookup_state` row (migration 000031), written by `create` and `activate` under their exclusive lock. Writers get a current read with no new row locks, so there is no inversion with `build`. `build` now locks its order headers before its first plain read.
+- Runbook §7–10 and §12–13 were corrected. §9 previously claimed config metadata (hosts, epoch, key versions, flags, versions) that the manifest never recorded; it now lists the actual fields. The backup grant model is stated. `docs/p5a-review.md` has the traceability table.
+- Test-fixture changes: a third synthetic lookup key (the count assertion is now 3; the main group runs with generation 3 active); the edited-manifest variant is now format 2→3; and the compose init adds a restricted synthetic user `fixture_notrigger`.
+- 6fd2138 (separate, lockfile only): advisory GHSA-jxpx-53gf-mvvw, published 2026-12-17 00:48 UTC, made `composer audit --locked` fail. guzzlehttp/guzzle 8.7.0→8.8.1 and psr7 3.6.1→3.7.0.
+
+### Verification
+- Focused: p5-identity, PublicationTest and p5-recovery on fresh databases. The new H3 test fails on the original lookup code (0 of 4 projections) and passes with the fix.
+- New coverage:
+  - queued, failed, ready and withdrawn films, plus an exact `Film::MAX` upload, backed up, restored and byte-identical, checked against an independently computed retained set
+  - flipped and cut media streams
+  - missing film original and damaged photo refused as `media`; restricted grants refused as `grants`
+  - missing, equal and reused epochs refused; stale and reused config gives 503; recorded and higher epochs reject old links, status cookies and receipts with 403
+  - revoked passkey refused on the copy; each `ops:resume` refusal exercised in order
+  - paused `Checkout::open` closed, and `catalogue:film` with `FILM_WORKER` on claims nothing while paused (with unpaused controls)
+  - stale-view website, Studio edit and Studio confirmed writers across create and activate; a missing key gives 503 with no fallback
+- Full pinned `dev/check.sh` on the final tree (PHP 8.4.28, MariaDB 11.4, fresh database): passed (exit 0). Composer validate and audit, npm audit, Pint (220), PHPStan, typecheck, build, migrate/rollback/reapply and the intentional failure control (1) all passed. Tests: 1/9 + 1/14 + 1/76 + 6/445 + 267/31,198 (peak 120.5 MB, unchanged) + 18/737 + 4/567 = 298 tests / 33,046 assertions. Before the guzzle advisory, the first full run stopped only at `composer audit`.
+- Hosted Foundation on exact head 6fd2138: run 49976752626, job 154047934705, success, every step passed (secret scan and detection proof, locked build and SQL checks, Studio and storefront Chrome guards). 298 tests / 33,011 assertions. Identity and operations assertion counts vary with history; test counts are stable.
+- Drill (`p5a-drill.json`): local backup 3.26 s, restore 1.7 s, 59 tables, 14,812 rows, 34 objects (largest 33,554,432 bytes). Hosted backup 0.72 s, restore 0.8 s, 14,816 rows, 34 objects. Recovery-process peak 114.8 MiB of 128 MiB, mostly the in-test 32 MiB upload; the backup and restore stream in 1 MiB chunks.
+
+### Limitations and gates
+- Synthetic evidence only. The 32 MiB upload path leaves about 13 MiB of headroom under 128 MiB in the test process; production PHP limits are qualified on the host. Still unqualified: the backup user's grants on a real host (TRIGGER also permits creating triggers, so a dedicated backup user is recommended), the custodian's offline epoch record, the owner's re-enrolment on a real device after a restore, the timed restore on the chosen host, directory fsync, and the earlier A3 host items. Restored queued films whose owner epoch predates the restore fail on their first worker attempt (unchanged A3 behaviour).
+- PR #11 remains draft and unmerged. P5B starts only after independent acceptance and an explicit exact-head merge authorization. No procurement, deployment, real data or activation.
+
+Planning snapshot: 6d3753c0cd8090d4ca8676ed4641166be87b61b1

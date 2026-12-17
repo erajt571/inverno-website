@@ -1072,3 +1072,7 @@ Confirmed: Eraj wants completion by morning if mandatory gates permit, minimal p
 
 ## 2026-12-18 — Immediate P6 execution scope approved
 Eraj selects getinverno as primary domain name direction (getinverno.com proposed, availability and clearance pending). Explicitly approves shortlisted provider contact, domain selection preparation and essential P6 technical corrections by Claude in parallel, per preceding approval offer. No purchase, deployment, real-data import or activation approved. Minimize planning; morning target conditional on mandatory gates. Claude scope: accepted P5 carry-forward checklist reconciliation, focused Archive/Backup/AuditMedia fault fixes, network DB timeout and isolated retry proof, guarded host probe and necessary deployment preparation; exact-head CI, independent delta review, separate merge approval. No speculative enhancements or repeated general audit.
+
+
+## 2026-12-18 — Hosting enquiries sent
+With Eraj's explicit approval, urgent pre-sales technical qualification enquiries successfully sent separately to SNBD (BDIX Business) and SoftoChain (Starter). Requested runtime/extensions, SQL/grants, cron/FFmpeg, resource limits, TLS/proxy/logs, off-host backup/restore and permitted synthetic probes, first-year/renewal all-in costs and earliest provisioning. Responses pending; no order or commitment made. getinverno.com availability remains unverified.

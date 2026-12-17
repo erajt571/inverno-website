@@ -1248,3 +1248,83 @@ Planning snapshot: 8c0d07166a573a16f47bdf94b4c56c0a6b26b927
 - No merge, deployment, activation, provider contact, spend, B2 or P6. PR #12 stays draft pending independent B1 review and an explicit exact-head merge approval.
 
 Planning snapshot: 4a15de33c0d1b75063a0351d19e9c484e5222cc1
+
+## 2026-12-17 — P5B B1-R corrective checkpoint (F-01 to F-05) pushed; packet ready; awaiting independent review (Claude Code Opus, exclusive writer)
+
+- Read context/live 0b339fc6cd41aacb15292085f57195de957cb8f6 (protocol ca2dbcb, planning a1eb3ee, development 669c958, Studio f400979, architecture bc8774c, integrated audit 4bbd80c, baseline e934e81). Rechecked before publication: unchanged.
+- Approval: "B1-R explicitly approved" (planning 2026-12-17), covering F-01 to F-05. F-06 stays with B2/P6.
+- Refs: draft PR #12, branch codex/p5b-experience. Audited head 252a77a → new head ec9975c39b4a721c9392f51d36d7244c519cf47c (tree c793499ba8affad2fd52e3d8bf4845528aeb664f). PR base main 9215548.
+- Scope: no product code changed. Two fixtures, three harness files, two documents.
+
+### Findings
+
+- **F-01, root cause.** A script that boots Laravel's console kernel without running a command reports any uncaught exception and exits 0. Reproduced with RuntimeException and abort(422); plain PHP exits 255. The committed `film.php --withdraw` withdrew the rights, then the republish failed with 422. It never printed "withdrawn", yet exited 0, both directly and through the wrapper; the wrapper only execs and masked nothing. The live checks passed because the withdrawal had already committed in its own operation.
+- **F-01, fix.**
+  - `film.php` and `edition.php` exit 1 on any exception.
+  - `--withdraw` only withdraws: no republication, edition unchanged, prints `withdrawn <digest> edition <n>`.
+  - `--republish` must print `republish refused 422 edition <n>`.
+  - Approval stays digest-bound. Prepared cuts stand in for the FFmpeg worker, which is not qualified.
+  - `experience.mjs` calls the fixture directly with documented synthetic keys; the wrapper is retired.
+  - Verified: approved direct 200 and Range 206; after withdrawal, no film markup, 0 requests, poster kept, direct and Range 404; all `no-store, private` from `App\Http\Surface`; republication refused with the clip still 404.
+- **F-02 and F-05.** The new `tests/a11y.mjs` enforces every finding:
+  - landmarks, h1 count and skipped levels, alt text, ids, labels and names;
+  - 2.5.8 spacing, circle-to-target and circle-to-circle;
+  - contrast, and image-backed text sampled from real pixels (the `.heropair` included);
+  - full keyboard traversal past the footer, with the skip link first;
+  - overflow.
+
+  Dispositions: a page without an h1 (two or a skipped level still fail), inline links, and one native unsized checkbox. Results:
+  - 45 audits; 96–99 image-text samples, lowest 5th-percentile contrast 5.01:1;
+  - home 54/55 keyboard stops, product 34/35;
+  - drawer 17 distinct dialog controls, no escape, no body focus, Escape restores;
+  - sold out: Add stays disabled after a forced click and enables for an available size;
+  - refused autoplay comes from Edge's own policy (NotAllowedError before any user activation): poster, control, note and recovery asserted, no request-count claim;
+  - reduced motion and Save-Data: 0 video requests.
+- **F-03.** Owner tasks at 390 and 320 audit 14 guest and Studio screens and fail on any guest or Studio browser error. T7 records the REDX bank settlement from Home: 2 screens, 3 taps, 2 typed amounts, with the exact-match confirmation kept. Counts for T1–T6 are unchanged, as are the receipt, clipboard, private-link and token checks.
+- **F-04.** All eight discrepancies are corrected in `docs/p5b-review.md` and `docs/p5b-traceability.md`:
+  - hash claim;
+  - commerce.mjs is not in Foundation;
+  - withdrawal description;
+  - denied-autoplay request claim;
+  - header attribution;
+  - counts;
+  - footer reference;
+  - 04-03 is now a gate; AUD-02 → WorkflowTest expired-offer test; AUD-05 → InsightsTest reminders, the P4F drill-down and code reading.
+
+  A sanitized private-artifact hash inventory is added (67 files; path, size and SHA-256 only).
+
+### Negative controls
+
+Logs are in local-only. Each control fails on its intended assertion:
+
+- A: playable ignores the latest decision.
+- B: republish guard removed.
+- C: the 252a77a fixture.
+- D1: missing alt.
+- D2: unnamed control.
+- E: spacing geometry.
+- F: non-modal drawer.
+- G: guest console.error.
+
+Failed and invalid iterations are retained:
+
+- a G attempt aimed at `public.ts`, which the guest pages do not load;
+- flaky deny sampling, caused by Playwright evaluates acting as a user gesture;
+- one final-run attempt served by a stale server, not counted.
+
+### Verification
+
+- experience.mjs passed on committed head ec9975c, from the documented prerequisites (fresh keys, migrate:fresh, edition, film, server).
+- Owner tasks: 390 on ec9975c; 320 on the same harness before the commit.
+- visual.mjs passed on a freshly seeded fixture.
+- Local pinned pipeline: exit 0, 305 tests, 34,963 assertions.
+- Hosted Foundation 50048382398 at the exact head: success, 305 tests, 33,554 assertions, identical tree.
+- Gitleaks: clean.
+- Packet P5B-B1R-ec9975c is generated in local-only, pinned to the context revision this entry creates.
+
+### Limits and next step
+
+- Not claimed: WCAG certification, physical devices, screen readers, Instagram WebView, the FFmpeg worker. Host, commercial, legal, rights, custody, AUD-01 and launch gates are unchanged.
+- No merge, deployment, activation, provider contact, real data, B2 or P6. PR #12 stays draft pending independent B1-R review and an explicit exact-head merge approval.
+
+Planning snapshot: 0b339fc6cd41aacb15292085f57195de957cb8f6

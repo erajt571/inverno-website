@@ -1,15 +1,21 @@
 <?php
 
 // Explicit CLI fixture only, after tests/edition.php in the same isolated database.
-// Publishes the opening with the prepared Edition II Bolero cuts and a synthetic rights
-// decision so the browser can exercise film presentation. --withdraw records a withdrawal
-// and republishes. Never a production seeder: real film permission is a separate gate.
+//   php tests/film.php <original>  publishes the opening with the prepared Edition II Bolero cuts
+//                                  and a synthetic rights approval (re-approves after a withdrawal);
+//   php tests/film.php --withdraw  records a withdrawal only; the published edition is untouched,
+//                                  so public playback must stop on the live decision alone;
+//   php tests/film.php --republish tries to republish the live content and must be refused (422).
+// Prepared derivatives stand in for the FFmpeg worker, which this fixture does not qualify.
+// Never a production seeder: real film permission is a separate gate. Exit status is non-zero
+// on any failure; Laravel's console handler would otherwise report an exception and exit 0.
 use App\Catalogue\Film;
 use App\Catalogue\MediaStore;
 use App\Catalogue\Site;
 use App\Integrity\Operation;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Support\Facades\DB;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 if (PHP_SAPI !== 'cli' || getenv('APP_ENV') !== 'testing' || ! isset($argv[1])) {
     exit(2);
@@ -20,6 +26,11 @@ $app->make(Kernel::class)->bootstrap();
 if (config('database.connections.mariadb.host') !== 'sql' || DB::connection()->getDatabaseName() !== 'inverno_testing') {
     exit(2);
 }
+set_exception_handler(function (Throwable $e): never {
+    fwrite(STDERR, $e::class.' '.($e instanceof HttpExceptionInterface ? $e->getStatusCode().' ' : '').$e->getMessage().PHP_EOL);
+    exit(1);
+});
+$published = fn () => (int) DB::table('site_state')->where('id', 1)->value('published');
 $epoch = (int) DB::table('users')->where('id', 1)->value('epoch');
 $op = fn (string $action, string $request, Closure $write) => (new Operation)->run('owner:1', 'catalogue.'.$action, random_bytes(32), $request, $write);
 $publish = function (array $content) use ($op, $epoch): void {
@@ -28,17 +39,29 @@ $publish = function (array $content) use ($op, $epoch): void {
     $review = json_decode($op('site', 'review', fn ($id) => json_encode(Site::change(['action' => 'review', 'version' => $version + 1], $id, $epoch))), true);
     $op('site', 'publish', fn ($id) => json_encode(Site::change(['action' => 'publish', 'version' => $version + 1, 'approved' => true, 'proof' => $review['proof']], $id, $epoch)));
 };
-if ($argv[1] === '--withdraw') {
+if (in_array($argv[1], ['--withdraw', '--republish'], true)) {
     $film = Site::read()['opening']['film'] ?? exit(3);
-    $op('rights', $film.':withdraw', function ($id) use ($film, $epoch) {
-        Film::decide($film, (int) Film::decision($film)->id, false, $id, $epoch);
+    $edition = $published();
+    if ($argv[1] === '--withdraw') {
+        $op('rights', $film.':withdraw', function ($id) use ($film, $epoch) {
+            Film::decide($film, (int) Film::decision($film)->id, false, $id, $epoch);
 
-        return $film;
-    });
-    $content = Site::read();
-    $publish($content);
-    echo 'withdrawn '.$film.PHP_EOL;
-    exit(0);
+            return $film;
+        });
+        Film::decision($film)->approved && exit(4);
+        $published() === $edition || exit(5);
+        echo 'withdrawn '.$film.' edition '.$edition.PHP_EOL;
+        exit(0);
+    }
+    try {
+        $publish(Site::read());
+    } catch (HttpExceptionInterface $e) {
+        $published() === $edition || exit(5);
+        echo 'republish refused '.$e->getStatusCode().' edition '.$edition.PHP_EOL;
+        exit($e->getStatusCode() === 422 ? 0 : 1);
+    }
+    echo 'republish accepted'.PHP_EOL;
+    exit(1);
 }
 // $argv[1]: the private original film, kept outside the application.
 $original = file_get_contents($argv[1]);
@@ -59,11 +82,13 @@ $op('film', $film, function ($id) use ($film, $original, $files, $epoch) {
 
     return $film;
 });
-$op('rights', $film.':approve', function ($id) use ($film, $epoch) {
-    Film::decide($film, (int) (Film::decision($film)->id ?? 0), true, $id, $epoch);
+if (! (Film::decision($film)->approved ?? false)) {
+    $op('rights', $film.':approve', function ($id) use ($film, $epoch) {
+        Film::decide($film, (int) (Film::decision($film)->id ?? 0), true, $id, $epoch);
 
-    return $film;
-});
+        return $film;
+    });
+}
 $asset = fn (int $ref) => DB::table('media')->where('provenance', 'like', 'edition-ii:'.$ref.' %')->value('id') ?? exit(4);
 $products = DB::table('products')->whereIn('slug', DB::table('products')->pluck('slug')->filter(fn ($s) => preg_match('/^(co-ords|bolero-set)-/', $s)))->orderBy('id')->pluck('id')->all();
 $content = Site::read();

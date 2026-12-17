@@ -1,6 +1,6 @@
 # P5B B1 traceability: 58 decisions, D1–D6 and later approvals
 
-Each row names the build baseline S13 decision, the accepted phase evidence and the named tests in `application/tests` that exercise it. "B1" marks new P5B evidence in [the B1 review](p5b-review.md). "Gate" marks a requirement held behind an external qualification or activation gate; no pass is claimed for it. This mapping supports independent review. It is not a replay of every historical case.
+Each row names the build baseline S13 decision, the accepted phase evidence and the named tests in `application/tests` that exercise it. "B1" marks P5B evidence; "B1-R" marks evidence from the corrective checkpoint in [the B1 review](p5b-review.md). "Gate" marks a requirement held behind an external qualification or activation gate; no pass is claimed for it. This mapping supports independent review. It is not a replay of every historical case.
 
 ## The 58 S13 decisions
 
@@ -19,7 +19,7 @@ Each row names the build baseline S13 decision, the accepted phase evidence and 
 | INV-01 | First confirmation reserves | P3E. WorkflowTest `test_competing_confirmations_last_unit_and_atomic_direct_instagram_failure` | B1 T1 |
 | 01-08 | Direct count | P3A–P3C. InventoryTest `test_unknown_zero_audited_changes_and_exact_replay`; StudioCommerceTest `test_verified_count_and_batch_final_checks` | AUD-01 real stock gate |
 | 06-03 | Guest status | P3F. StorefrontCommerceTest `test_current_status_and_historical_receipt_after_edit_and_cancel` | B1 private status after checkout |
-| 04-03 | Estimate after confirm | P3F. WorkflowTest `test_policy_and_fee_move_together_only_on_recalculation` | |
+| 04-03 | Delivery estimate starts at owner confirmation (draft 2–3 / 3–5 days, subject to REDX feasibility) | No delivery-time estimate exists in code. P3F WorkflowTest `test_policy_and_fee_move_together_only_on_recalculation` covers the delivery fee only, not timing. | Gate: P6 verified REDX zone and timing. No pass claimed. |
 | 04-06 | COD and manual bKash gated | AdvancedIntegrationTest `test_synthetic_http_checkout_status_studio_compatibility_and_inactive_public_activation` | Gate: compliant payment channel; personal bKash stays disabled |
 | 04-05 | Verified advance and balance | P4A. FinanceTest `test_split_sources_partial_refund_and_linked_reversals`; StorefrontCommerceTest `test_private_balance_omits_payment_identifiers_and_keeps_exact_poisha` | |
 | 04-08 | Batch settlement | P4C. SettlementTest (all seven tests) | |
@@ -44,7 +44,7 @@ Each row names the build baseline S13 decision, the accepted phase evidence and 
 | 07-06 | Reports | P4F. InsightsTest (16 tests) | |
 | 07-07 | Alerts | P4F. InsightsTest `test_reminder_counts_match_drilldowns_and_alert_read_never_hides_work` | |
 | 02-01 | Navigation | P2, AG-02. `storefrontGuard.mjs` (CI) | B1 keyboard order, skip link, focus |
-| 02-05 | Local bag and favourites | P3D. `commerce.mjs` | B1 named, reachable bag and favourites controls |
+| 02-05 | Local bag and favourites | P3D. `commerce.mjs` (local journey, accepted at P3D; it does not run in Foundation and was not rerun in B1 or B1-R); `storefrontGuard.mjs` (Foundation) | B1 named, reachable bag and favourites controls |
 | 01-05/07 | Sold out, no preorder | P3D. StorefrontCommerceTest `test_stock_is_private_and_quantity_is_validated_on_quote_and_submit`; PendingOrderTest `test_unknown_blocked_zero_retired_mismatched_and_unpublished_skus` | B1 drawer: sold-out option visible and disabled, add disabled until a choice |
 | 02-02/03 | Search, filter, sort | P3E, AG-03. `storefrontGuard.mjs` (CI) | |
 | 02-07 | Shop the look | P2, P4G. `visual.mjs` look and street checks | B1 visual rerun |
@@ -58,11 +58,11 @@ Each row names the build baseline S13 decision, the accepted phase evidence and 
 | 07-08 | Backups and exports | P4F, P5A. BackupRestoreTest (nine tests); InsightsTest `test_csv_cells_are_formula_safe_and_aggregate_only` | Gate: real host restore |
 | SEC-01 | Low-hassle secure sign-in | P1, P5A. AccessTest, EnrolmentTest, KeyLifecycleTest | Gate: native passkeys on physical devices |
 | SEC-02 | Verified link replacement | P3F. StorefrontCommerceTest `test_verified_recovery_rotation_revoke_and_expiry` | |
-| 09-06 | Adaptive quality | P2, P4G | B1 film: zero video requests under reduced motion and Save-Data; poster first. B2 performance. |
-| AUD-02 | Honour a valid snapshot | P4D, P4E2A. AdvancedPersistenceTest `test_m1_coherent_null_compatibility_substitution_and_stale_initial_snapshot_rejected_in_sql_and_php`; WorkflowTest `test_zone_specific_best_offer_is_sealed_and_preserved_after_pause` | |
+| 09-06 | Adaptive quality | P2, P4G | B1-R film: zero video requests under reduced motion and Save-Data; poster first. Refused autoplay keeps the poster, control and note and recovers on play; its video request is not restricted. B2 performance. |
+| AUD-02 | A valid submitted offer survives expiry while pending | P4D, P4E2A. WorkflowTest `test_expired_offer_pending_agreement_zero_cod_and_rollback`; AdvancedPersistenceTest `test_d2_multi_campaign_redemption_shared_v2_v3_capacity_partial_failure_and_concurrency` | |
 | AUD-03 | Lawful promotional return | P4E2A-R. AdvancedAfterSalesD4Test examples 1–3 | |
 | AUD-04 | Exchange difference | P4X1. ReplacementReturnFoundationTest `test_mandatory_golden_financial_example_and_subsequent_exchange_conservation` | |
-| AUD-05 | Flag, no automatic release | P3F, P4B2. InventoryTest `test_strict_inputs_bounds_and_shortage_arithmetic`; AfterSalesTest `test_shortage_blocks_fulfillment_and_release_preserves_inspected_credit` | |
+| AUD-05 | Flag unresponsive confirmed customers; never auto-release stock or auto-cancel | P4F. InsightsTest `test_reminder_counts_match_drilldowns_and_alert_read_never_hides_work` (the order stays open after the alert is read); `p4fStudio.mjs` "Confirmed, not packed" overdue drill-down. Code reading: `StudioRead::reminders` only counts; the only scheduled jobs (`ops:prune` of cache, locks, sessions and refused-access tallies, `ops:backup`, `catalogue:film`) touch no orders or stock. | B1 P4F 390 journey rerun |
 | AUD-06 | Refused loss and recovery | P4B2. AfterSalesTest `test_refused_recovery_is_separately_agreed_and_paid`, `test_refused_no_second_credit` | |
 
 AUD-01 (actual sellable SKU and stock truth) stays a separate gate. Unknown stock is not zero. An ambiguous pool blocks stock and commerce activation, not all product display.
@@ -82,10 +82,10 @@ AUD-01 (actual sellable SKU and stock truth) stays a separate gate. Unknown stoc
 
 | Approval | Evidence or gate |
 |---|---|
-| Open Notes row 29: slightly smaller mobile footer links | B1 footer measurement (below) |
+| Open Notes row 29: slightly smaller mobile footer links | B1-R `experience.mjs` section 4: below 768 px the largest footer link size must not exceed the study's at the same width (+0.5 px) and targets stay at least 44 px high. Readings in [the review](p5b-review.md#visual-comparison-against-edition-ii). |
 | Open Notes row 30: BDT 5,000 annual target | Gate: host qualification. Not spend permission. |
 | Open Notes row 31: remove the visible AI-assisted caption | B1 text scan of every public page at five widths. Internal provenance stays in `media.provenance`. Legal disclosure duties stay a gate. |
-| Film rights (P4 exit) | PublicationTest; B1 browser approval, withdrawal and direct/Range refusal |
+| Film rights (P4 exit) | PublicationTest; B1-R `experience.mjs` sections 5–7: approved direct and Range, live withdrawal without republication (direct and Range 404, no film markup or requests, poster kept, `no-store, private` from the Surface middleware), and republication of content that names the withdrawn film refused with 422 |
 | Exact public stock privacy (P3 exit) | StorefrontCommerceTest `test_stock_is_private_and_quantity_is_validated_on_quote_and_submit`; B1 drawer shows status only |
 | P4X1/P4X2 after-sales corrections | ReplacementReturnFoundationTest, ReplacementReturnIntegrationTest; B1 journey reruns |
 | P5A A1–A3 safeguards | OperationsSafetyTest, KeyLifecycleTest, BackupRestoreTest (accepted at 884d7f8) |

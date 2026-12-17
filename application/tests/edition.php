@@ -18,6 +18,11 @@ $app->make(Kernel::class)->bootstrap();
 if (config('database.connections.mariadb.host') !== 'sql' || DB::connection()->getDatabaseName() !== 'inverno_testing') {
     exit(2);
 }
+// Laravel's console handler reports an uncaught exception and exits 0; a fixture must fail visibly.
+set_exception_handler(function (Throwable $e): never {
+    fwrite(STDERR, $e::class.' '.$e->getMessage().PHP_EOL);
+    exit(1);
+});
 $pieces = [
     ['Pointelle cardigan', [148, 151, 152, 153]], ['Argyle cardigan', [58, 57, 55, 56]],
     ['Crochet sweater', [201, 301, 302, 303, 204, 304, 305, 306]], ['Multicolour Crewneck', [310, 311, 312, 314, 313, 202]],

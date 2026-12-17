@@ -1559,3 +1559,80 @@ Planning snapshot: 6bb477ce7027a717876f28a552020116359456cb
 - Continuity v2 stays on standby. GPT coordinates P6 separately.
 
 Planning snapshot: 913233b5a1a3b4fda8f170a66ef2bc7c262cf01e
+
+## 2026-12-18 — P6 carry-forward corrections, guarded host probe and deployment preparation: draft PR #13 pushed; packet ready; awaiting independent delta review (Claude Code Opus, exclusive writer)
+
+- Read context/live 8be47a3e341abdc153e1eb92d76a29f05092ac72 at the start (protocol ca2dbcb, planning c034982).
+  - Rechecked before publication: df691bb2446be073eeb47a6890ce21dfa848ddf9. Only planning changed (840d649), with three entries: hosting enquiries sent, domain cart evidence, and domain purchased.
+  - Reconciled: getinverno.com is recorded as registered (owner-confirmed; DNS, TLS and registrar settings not verified), and HO-01 records the two enquiries, replies pending. This is commit c5b671e, comments and documentation only. No authorisation is inferred.
+- Approval: planning "2026-12-18 — Immediate P6 execution scope approved", and the owner's P6 instruction (essential technical corrections and deployment preparation; no merge, procurement, deployment, real-data import or activation).
+- Refs: draft PR #13, branch codex/p6-hardening, base main d7dae139daa0be20b6403d5fda13aa6e4efd6808. Commits b3685ef, 6c88594, c5b671e. Head c5b671e58c26ccc1e798c8a4bd4eeaae59700914 (tree 4e36781c7ff9732697e7744cf0d59b0323f1e0d9).
+
+### Corrections
+
+- **m-01 / HO-06:** `PDO::ATTR_TIMEOUT` from `DB_CONNECT_TIMEOUT` (default 3 s) on the `mariadb` and `restore` connections.
+  - `App\Operations\FailFastConnector`, bound as `db.connector.mariadb`, remembers a lost-connection connect failure per DSN for 10 s in the PHP process. Laravel's connect retry and query retry therefore no longer multiply the wait.
+  - Portable readings, using a stalled local listener and never a stopped shared database:
+    - Before: `GET /health` took 12.2 s with the 3 s timeout (four connect waits).
+    - After: about 3.1 s (`/health` 503, `/shop` 500, `POST /checkout` 500).
+    - The identical retry and replay after recovery place exactly one order, and stock events are unchanged.
+  - DatabaseOutageTest. Host readings stay HO-06.
+- **m-02:** Three fixes, each with a fault test:
+  - `Archive::create` releases the archive when the header cannot be written.
+  - `Backup::database` releases the archive and records the failure when the snapshot fails to start.
+  - `ops:audit-media` reports JSON the decoder refuses as damaged media.
+- **HO-02 / RS-04:** `php artisan ops:probe [--json] [--durability]`.
+  - Read-only: database reads run in a rolled-back `READ ONLY` transaction.
+  - `--durability` writes, syncs, renames and removes one file on the backup disk.
+  - Prints no host, path, user name or key. HostProbeTest.
+- **m-05:** The single restore-safety process exceeded the pinned 128M after the full suite: it stopped in the malformed-film test. In the same container, it peaked at 124.5 MB alone at d7dae13 and 125.0 MB at b3685ef.
+  - Split into `p5-restore-safety` (9 tests) and `p6-restore-safety` (5 tests). `dev/restore-safety.sh` runs each from a fresh database. The limit is unchanged.
+- **Reconciliation:**
+  - `docs/p6-qualification.md`: DV-01, DV-05, MD-01, MD-02, MD-05, HO-01, HO-02, HO-04, HO-06, the RS rows, OF-04 and LG-06, with the custodian distinct from the business owner, plus a G1 table for these corrections.
+  - `docs/p5b-traceability.md`: counts labelled by head, and gates mapped to the new items.
+- **Deployment preparation**, none of it run on a host:
+  - `dev/release.sh <commit>`: builds a reviewed commit, never the working tree.
+  - `dev/install-release.sh`: stages and probes the approved commit only. The switch needs `--switch` and a matching `APP_RELEASE`.
+  - `application/.env.production.example` (placeholders) and `docs/p6-deployment.md`.
+
+### Verification
+
+- **Local pinned pipeline** at 6c88594, on a fresh database (`down`, then `run --rm check`). c5b671e changes only comments and documentation.
+  - Exit 0: 318 tests and 35,618 assertions across 11 PHPUnit processes.
+  - Pint 226 files and PHPStan clean. Composer and npm audits 0. Fixture-failure checks as expected.
+  - Peak memory: main 123.0 MB, p5-restore-safety 99.0 MB, p6-restore-safety 112.5 MB, p6 68.5 MB. Restore drill peak 115.5 MiB.
+  - Earlier iterations kept as evidence:
+    - Iteration 1 was not counted: the stack's database kept development data, and a rollback refused to discard inventory history before any test ran.
+    - Iteration 2 at b3685ef: every group passed until restore-safety ran out of memory (m-05, above).
+- **Standalone restore-safety** (`dev/restore-safety.sh`), run alone: 95.0 MB and 106.5 MB.
+- **Negative controls** (`dev/b2-negative.php`): note1-audit-exception, p6-audit-json, p6-archive-header, p6-fail-fast, p6-connect-timeout and media-film-limit each fail with their intended message.
+  - Proposed control p6-snapshot-start did not discriminate (the mutated code passed: PHP releases the unreferenced archive during unwinding). It was removed and is disclosed.
+  - The p6-fail-fast expected message was corrected after its first run.
+- **Hosted Foundation** at the head: run 50151338742, job 154649533649, success. It checked out merge a798f8a (parents d7dae13 and c5b671e), whose tree 4e36781 is identical to the head tree. 318 tests and 34,096 assertions, plus both standalone restore-safety processes (9 tests and 527 assertions; 5 tests and 138 assertions). Peak memory: main 123.0 MB, restore-safety 99.0 and 112.5 MB, and 95.0 and 106.5 MB alone. Run 50150951207 at 6c88594 also succeeded.
+- **Release build:** `dev/release.sh 6c88594` produced `inverno-6c88594d5acf.tar.gz`, SHA-256 42b4e240f5437aa6a21c2f95830ac0b42331e09d760d762c612bb56447f412f2. It stays in local-only and was not uploaded.
+  - RELEASE.json names the commit and tree. It contains no `.env` except the examples, no tests, no local-only material and no storage files. All 7,798 entries in SHA256SUMS verified.
+  - Reproducibility of a second build is not verified.
+- **Secret scans:** gitleaks clean in the commit hook on every commit. `dev/secrets.sh` was run over origin/main..HEAD, with the synthetic credential rejected (42).
+
+### Audit packet (local-only, not committed)
+
+- Label `P6-hardening-c5b671e`: head c5b671e, base main d7dae13, context revision df691bb, hosted run 50151338742.
+- `05-PACKET-MANIFEST.md` SHA-256 cb49c91f2741f4fdffbc991dc3a53762ef4fe8ae42f4f796a63fdcdcb0fee58a. 10 numbered parts plus the manifest, about 2.3 MB, with nothing truncated. Sources come from committed revisions only, with 16 named dependencies.
+- 12 evidence items, including the three pipeline iterations, both negative-control runs, the secret scans, the release build and its inspection, and the two exploratory scripts. Failed iterations and the non-discriminating control are disclosed.
+- Gitleaks over the packet: 1 finding, the planning sentence on backup-key failure cases, already accepted in B1-R and B2. It was read again, accepted as a non-secret and listed in the manifest.
+- Manual screen: no e-mail address, local user name or key material. The only token-like value is the committed synthetic `ghp_` control in `dev/secrets.sh`.
+- Generator stops:
+  - The first attempt stopped before writing, because the release inspection log's `ls -la` owner column held the local user name. That column is masked in the evidence copy, and the provenance says so.
+  - The second attempt was quarantined on the reviewed prose finding. That copy was removed, and the packet was regenerated.
+- Not committed and not uploaded anywhere. The owner transfers it.
+
+
+### Limits and next step
+
+- Not done, and not authorised: merge, ready-for-review, deployment, DNS, TLS, procurement, real data, activation, shared-host load and production capacity or RPO/RTO claims.
+- Nothing ran on a host. HO-01 to HO-06, RS-01 to RS-04 and every G2–G5 gate remain open. The main suite's 123.0 MB peak is tracked under m-05.
+- Next: the owner transfers the packet to the independent reviewer for an exact-head delta verdict. Merging needs separate explicit approval.
+
+Planning snapshot: df691bb2446be073eeb47a6890ce21dfa848ddf9
+
+Planning snapshot: df691bb2446be073eeb47a6890ce21dfa848ddf9

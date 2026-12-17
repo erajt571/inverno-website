@@ -1002,3 +1002,7 @@ Gemini successfully reported reading full numbered source/diffs and raw CI packe
 
 ## 2026-12-17 — Permanent continuity arrangement approved
 Eraj explicitly approved the proposed permanent fallback arrangement. Protocol v2 records mode declaration, Gemini interim coordination/independent packet acceptance, Claude exclusive implementation and restricted attributed context transcription, exact-head verification and explicit Eraj approvals. Normal mode remains active unless Eraj elects fallback or declares GPT unavailable. No new implementation, merge, procurement, deployment or activation authorization. P5A F01–F08 corrective checkpoint remains outstanding acceptance; P5B already approved conditional on accepted merged baseline. Remaining phase instructions must derive from current live planning and actual accepted code, not stale prompts. Preserve all requirements and external gates.
+
+
+## 2026-12-17 — Normal-mode continuation preference
+Eraj confirms normal GPT-led coordination continues using Instant by default, higher effort authorized whenever necessary for quality, heavy work delegated to Gemini and Claude. Approved fallback remains standby, not activated. GPT should proactively recommend fresh conversations before context degradation and supply complete standalone continuation prompts grounded in latest synchronized state. No new implementation or consequential authorization.

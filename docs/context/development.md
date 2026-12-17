@@ -1223,3 +1223,28 @@ Planning snapshot: c6f3ef3c7a6e7d1edf6b0b0ab43d91175c1105b3
 Planning snapshot: 8c0d07166a573a16f47bdf94b4c56c0a6b26b927
 
 Planning snapshot: 8c0d07166a573a16f47bdf94b4c56c0a6b26b927
+
+## 2026-12-17 — P5B B1 integrated experience checkpoint ready for independent review (Claude Code Opus, exclusive writer)
+
+- Read context/live 4a15de33c0d1b75063a0351d19e9c484e5222cc1 (protocol ca2dbcb, planning 5058e2e, development a7a7114, Studio f400979, architecture bc8774c, integrated audit 4bbd80c, baseline e934e81). Rechecked before publication: unchanged. Base main 9215548 (tree 99c886a). Branch codex/p5b-experience, draft PR #12, head 252a77adb73b8ee04ce2fca9068122d693e76aa3. B1 only. B2 has not started.
+- Product defect fixed: from 768 px up, the footer "Type credits" link floated away from its colophon sentence (legacy `.ending a { float: right }`). `edition.css` now unfloats only that link. Negative control: the new check fails on the pre-fix build (768: float right, gap 112 px; 1440: 407 px) and passes after the fix (gap 0 at every width).
+- Test defect fixed: `visual.mjs` still expected the film after the P4 rights gate. It now checks the poster-first opening by default and keeps the film checks under VISUAL_FILM=1.
+- New evidence, all with synthetic data and the authorised local-only Edition II assets:
+  - `tests/experience.mjs`: 8 pages at 320/390/430/768/1440. Automated WCAG 2.2 AA checks found no failures. Covered: keyboard and focus, the drawer (trap, size guide as the last frame from the same source, sold-out option disabled, Escape restores focus), the footer (row 29), no visible AI caption (row 31), silhouette hash 4caff8d8 at 768×1024, and the film under deny, reduced motion, Save-Data and normal playback. Rights approval gave direct 200 and Range 206; withdrawal gave 404 with 0 requests.
+  - `tests/film.php`: the rights-path fixture.
+  - `tests/ownerTasks.mjs`: six owner tasks at 390 and 320. Each takes at most 3 screens. Taps: confirm 3, pack 4, handover 4, delivery 3, collection 3, Instagram order 8 plus 5 typed fields. Receipt copy and the denied-clipboard selection fallback both work, the token stays out of the URL, and the status link is redeemed. No product change was needed.
+  - Accepted journeys P4X1, P4X2 (390/320), P4F 390 and P4G (390/320) were rerun on this branch: all pass.
+  - `docs/p5b-review.md` and `docs/p5b-traceability.md`: 58 decisions, D1–D6 and rows 29–31, with gated rows marked as gates.
+- Verification:
+  - Local pinned pipeline: 305 tests, 34,919 assertions, pass. A first run failed only because the shared tmpfs database still held the film fixture; the 027 rollback trigger correctly refused. It passed after a database reset.
+  - Hosted Foundation 50022937379 at the exact head: success, 305 tests, 33,557 assertions, identical trees.
+  - Gitleaks: clean.
+- Audit packet P5B-B1-252a77a is in local-only (11 files). Manifest SHA-256 c5afaeafec1a72bee448e77f8d72749fda610716105e2761b4df5e9e2bc6b6c4. Two Gitleaks false positives were reviewed and listed: a log SHA-256 and planning prose.
+  - The generator's local-path redaction now also covers backslash and URL-encoded forms, and it stops if the user name remains. The earlier draft packets were regenerated, not shared.
+  - Private screenshots, images, fonts and the film are excluded. Their hashes are listed.
+- Advisory findings, not changed: listing and product pages start at h2; the home page lacks a meta or og description (owner copy).
+- Limitations: portable desktop browser only. Physical devices, screen readers, Instagram WebView to Safari, real networks and field Core Web Vitals are not covered. Lab readings are single observations.
+- Gates unchanged: host, devices and media, owner facts, AUD-01 stock truth, legal, rights, payment and activation.
+- No merge, deployment, activation, provider contact, spend, B2 or P6. PR #12 stays draft pending independent B1 review and an explicit exact-head merge approval.
+
+Planning snapshot: 4a15de33c0d1b75063a0351d19e9c484e5222cc1

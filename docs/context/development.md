@@ -1509,3 +1509,53 @@ Planning snapshot: e7b709b1b04434a2e9b91531a58656bc6b39445a
 - Next: the owner transfers the packet to the independent reviewer. GPT coordinates and gives final acceptance.
 
 Planning snapshot: 6bb477ce7027a717876f28a552020116359456cb
+
+## 2026-12-18 — P5 closed: PR #12 merged at the accepted head (Claude Code Opus, exclusive writer)
+
+- Read context/live 913233b5a1a3b4fda8f170a66ef2bc7c262cf01e (protocol ca2dbcb).
+  - Independent acceptance: planning "2026-12-18 — P5B B2 portable acceptance; exact-head merge approval pending" (dc9c292). Gemini's static packet verdict was ACCEPT WITH NAMED NON-BLOCKING ITEMS, and GPT gave final acceptance.
+  - Merge authorization: planning "2026-12-18 — PR #12 exact-head merge explicitly approved" (913233b), from the owner.
+  - Rechecked before publication: unchanged.
+- Verified remotely before the merge, all matching:
+  - PR #12 was open, draft, MERGEABLE/CLEAN, head 45d807cf042472ac3730a1815e63d851ad417afd.
+  - Base and main were both 9215548ed76088e9aad4e0208ba0e7e7ca573490.
+  - Branch tree 7300941d5c14b6e72e7248249aea95008fcf73c1.
+  - Hosted Foundation run 50108819344, job 154499947883: success at that head. It checked out merge 39ecea6 (parents 9215548 and 45d807c), whose tree is 7300941.
+- Merge: PR #12 marked ready, then merged with a merge commit, as for PR #11, pinned to the accepted head (`--match-head-commit`).
+  - Merge commit d7dae139daa0be20b6403d5fda13aa6e4efd6808, "Merge pull request #12 from erajt571/codex/p5b-experience", parents 9215548 and 45d807c.
+- Verified after the merge: origin/main is d7dae13, the accepted head is an ancestor, and the main tree is 7300941d5c14b6e72e7248249aea95008fcf73c1, identical to the accepted tree. The workflow runs on pull requests, so no new hosted run was triggered for the push to main. The tested merge tree is the same tree.
+- Nothing was modified or rerun in this task: no source, documentation or branch changes, and no tests, audits or benchmarks.
+
+### P6 carry-forward (retained from planning dc9c292; not executed)
+
+- **Checklist reconciliation before P6 execution**, superseding `docs/p6-qualification.md` where they conflict:
+  - DV-05: an independent tester runs the seven Studio tasks on a real phone. No mandatory business-owner rehearsal.
+  - DV-01: muted inline autoplay by default where permitted, with a discreet control or poster fallback. Respect reduced motion and browser restrictions.
+  - B07: restore the ten-file real iPhone upload and conversion gate (HEIC/HEVC/Live Photo/portrait/orientation/EXIF-GPS).
+  - 04-03: verified Dhaka and outside-zone map, and REDX timing.
+  - 01-06: explicit approval before activating a promotion.
+  - The technical custodian is distinct from the business owner, including in the passkey, recovery and backup custody rows.
+  - Traceability is corrected to match.
+- **M-02:** latency margin is not host resource headroom.
+  - Measure CPU, RAM, entry processes and database connections within provider permissions (HO-02, HO-04).
+  - Qualify active FFmpeg overlap, prune, and an interrupted worker or lease under traffic (MD-01 and host resilience). No shared-host load without permission.
+  - Keep the independent timed restore and RPO/RTO targets.
+- **m-01, HO-06:** a short PDO connect timeout for a network database (proposed 3–5 s), with DNS handled separately. Prove failure within 10 s and exactly-once retry on isolated staging. Never stop a shared provider database.
+- **m-02, proposed hardening, needs P6 implementation approval:**
+  - `Archive::create` header-failure handle cleanup.
+  - `Backup::database` cleanup when the transaction fails before its try block.
+  - `AuditMedia` JsonException handling.
+  - Each with focused fault tests.
+- **m-03:** no rerun is needed solely for the benchmark offset. The per-request traces are inventoried but were not independently inspected.
+- **m-04:** correct the historical versus final counts and the manifest labels. Follow up interaction latency in HO-05 and on real devices.
+- **m-05:** track the 128M CI ceiling, splitting processes if needed. MD-02: high-DPR transfer (697,797 bytes at 1440, ratio 2) and cut selection. The 720 film cut is 1.392 MB, which meets 1.5 MB without the 30 % margin. MD-04: the actual contrast minimum of 4.22:1 and the bright film frames.
+- **Also carried:** HO-02 (where stderr goes) and the SafeLog production check.
+- **All external gates stay open:** host, domain and cost; devices; media rights; stock (AUD-01); legal and payment; custody; cutover; activation; launch.
+- **Preserved:** the 58 decisions, D1–D6, Edition II and the owner-simplicity requirement.
+
+### Limits
+
+- No P6 execution, corrective implementation, procurement, provider contact, deployment, real-data import or activation.
+- Continuity v2 stays on standby. GPT coordinates P6 separately.
+
+Planning snapshot: 913233b5a1a3b4fda8f170a66ef2bc7c262cf01e

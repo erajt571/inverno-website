@@ -52,7 +52,9 @@ final class Archive
     {
         $sealed = sodium_crypto_secretstream_xchacha20poly1305_push($this->state, '', '', SODIUM_CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_TAG_FINAL);
         $this->write(pack('N', strlen($sealed)).$sealed);
-        if (! fflush($this->handle) || ! fsync($this->handle) || ! fclose($this->handle)) {
+        $synced = fflush($this->handle) && fsync($this->handle);
+        // Closed exactly once, synced or not.
+        if (! fclose($this->handle) || ! $synced) {
             throw new BackupFailure('disk');
         }
         $this->digest = hash_final($this->hash);

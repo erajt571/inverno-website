@@ -5,6 +5,7 @@ namespace App\Http;
 use App\Identity\Ceremony;
 use App\Identity\OwnerAccess;
 use App\Models\User;
+use App\Operations\Pause;
 use App\Operations\SecurityTally;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -28,6 +29,8 @@ final class AccessController
 
     public function login(Request $request, Ceremony $ceremony): Response
     {
+        // A copy whose restore stopped part way never signs anyone in.
+        abort_if(Pause::unfinished(), 503, 'Restore did not finish');
         try {
             [$user, $keyId] = $this->verify($ceremony);
         } catch (HttpException $e) {

@@ -3,6 +3,7 @@
 namespace App\Identity;
 
 use App\Models\User;
+use App\Operations\Pause;
 use Illuminate\Support\Facades\DB;
 use Laravel\Passkeys\Actions\GenerateRegistrationOptions;
 use ParagonIE\ConstantTime\Base64UrlSafe;
@@ -31,6 +32,7 @@ final class FirstOwner
     public function claim(#[\SensitiveParameter] string $grant, string $session): PublicKeyCredentialCreationOptions
     {
         return DB::transaction(function () use ($grant, $session): PublicKeyCredentialCreationOptions {
+            abort_if(Pause::unfinished(), 503, 'Restore did not finish');
             $row = DB::table('first_owner')->where('id', 1)->lockForUpdate()->firstOrFail();
             abort_unless($row->expires > now()->timestamp && is_string($row->verifier)
                 && hash_equals($row->verifier, hash('sha256', $grant)), 403);
@@ -49,6 +51,7 @@ final class FirstOwner
     public function bootstrap(string $session, PublicKeyCredential $credential, PublicKeyCredentialCreationOptions $options): void
     {
         DB::transaction(function () use ($session, $credential, $options): void {
+            abort_if(Pause::unfinished(), 503, 'Restore did not finish');
             $row = DB::table('first_owner')->where('id', 1)->lockForUpdate()->firstOrFail();
             // A first owner, or an existing owner after supervised recovery revoked every passkey.
             abort_unless(self::open(), 404);

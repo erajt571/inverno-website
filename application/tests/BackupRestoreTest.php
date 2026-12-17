@@ -8,10 +8,12 @@ use App\Catalogue\Film;
 use App\Catalogue\MediaStore;
 use App\Finance\RedxBook;
 use App\Identity\Emergency;
+use App\Identity\FirstOwner;
 use App\Identity\GuestSecret;
 use App\Integrity\Operation;
 use App\Operations\Backup;
 use App\Operations\BackupFailure;
+use App\Operations\Pause;
 use App\Operations\Restore;
 use App\Operations\Status;
 use App\Orders\Checkout;
@@ -24,7 +26,8 @@ use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\Group;
 
 // P5A checkpoint A3: encrypted, authenticated backup of the populated test history and
-// a timed restore into a separate empty database. Runs last, after every other group.
+// a timed restore into a separate empty database. Runs last, after every other group;
+// the P5A corrective restore-safety tests (F-01 to F-06) run in a process of their own.
 #[Group('p5-recovery')]
 final class BackupRestoreTest extends OrderTestCase
 {
@@ -268,6 +271,18 @@ final class BackupRestoreTest extends OrderTestCase
             self::assertArrayHasKey($table, $sums);
         }
         $retained = self::retained('mariadb');
+        // Complete inventory: exactly the set the media audit protects from quarantine (every
+        // media_files object and Film::retained()), and no object file on disk that any row
+        // references (media_files, media.source_hash, studio_films id or files) is outside it.
+        $protected = DB::table('media_files')->distinct()->pluck('digest')->merge(Film::retained())->unique()->values()->all();
+        $inventory = array_keys($retained);
+        sort($protected, SORT_STRING);
+        sort($inventory, SORT_STRING);
+        self::assertSame($protected, $inventory);
+        foreach (array_diff(array_map('basename', glob(MediaStore::root().'/[a-f0-9][a-f0-9]/*') ?: []), $inventory) as $loose) {
+            self::assertSame(0, DB::table('media_files')->where('digest', $loose)->count() + DB::table('media')->where('source_hash', $loose)->count()
+                + DB::table('studio_films')->where('id', $loose)->orWhere('files', 'like', "%$loose%")->count(), "$loose is referenced but not backed up");
+        }
         $decision = Film::decision($films['ready']);
         self::assertSame(0, $decision->approved, 'The ready film ends withdrawn.');
         $started = hrtime(true);
@@ -642,5 +657,262 @@ final class BackupRestoreTest extends OrderTestCase
         self::assertTrue(Checkout::open());
         self::assertSame(0, Artisan::call('catalogue:film'));
         self::assertNotSame($before, $films(), 'Control: unpaused, the worker claims a film.');
+    }
+
+    // The next custodied guest epoch: above every epoch the live history and this host hold.
+    private static function nextEpoch(): int
+    {
+        return 1 + max((int) DB::table('guest_credentials')->max('restore_epoch'),
+            (int) DB::table('ops_state')->where('id', 1)->value('guest_epoch_floor'), (int) config('commerce.restore_epoch'));
+    }
+
+    // F-01: a backup taken from a copy that was itself restored and resumed carries that copy's
+    // completion marker. Restoring it never shows the marker at any point of the load, and a
+    // copy whose load stopped part way cannot sign in, enrol, recover or resume.
+    #[Group('p5-restore-safety')]
+    public function test_an_interrupted_second_generation_restore_never_shows_a_completion_marker_signs_in_or_resumes(): void
+    {
+        self::assertSame(1, DB::table('passkeys')->count(), 'The owner passkey enrolled by setUp is in the snapshot.');
+        DB::table('ops_state')->where('id', 1)->update(['restored_from' => 'first-generation']);
+        try {
+            $dir = $this->backup();
+        } finally {
+            DB::table('ops_state')->where('id', 1)->update(['restored_from' => null]);
+        }
+        $manifest = json_decode((string) file_get_contents("$dir/manifest.json"), true, flags: JSON_THROW_ON_ERROR);
+        self::assertSame('ops_state', array_key_first($manifest['tables']), 'Operational state is loaded first.');
+        $last = array_key_last(array_filter($manifest['tables'], fn (array $t) => $t['rows'] > 0));
+        $epoch = self::nextEpoch();
+        $copy = DB::connection('restore');
+        $seen = [];
+        $observe = function (string $table) use (&$seen, $copy): void {
+            $state = $copy->table('ops_state')->first();
+            $seen[$table] = [$state === null ? null : [(int) $state->paused, $state->restored_from], $copy->table('passkeys')->count()];
+        };
+        try {
+            Restore::load($dir, 'restore', $this->media, $this->keypair, $this->verify, $epoch, function (string $table) use ($observe, $last): void {
+                $observe($table);
+                if ($table === $last) {
+                    throw new \RuntimeException('interrupted');
+                }
+            });
+            self::fail('The interruption was ignored.');
+        } catch (\RuntimeException $e) {
+            self::assertSame('interrupted', $e->getMessage());
+        }
+        self::assertArrayHasKey('ops_state', $seen);
+        self::assertArrayHasKey($last, $seen);
+        foreach ($seen as $table => $state) {
+            self::assertSame([[1, null], 0], $state, "After $table: paused, no completion marker, no passkey.");
+        }
+        $state = $copy->table('ops_state')->sole();
+        self::assertSame([1, null, $epoch], [(int) $state->paused, $state->restored_from, (int) $state->guest_epoch_floor]);
+        self::assertSame(0, $copy->table('sessions')->count());
+        self::assertSame((int) DB::table('users')->value('epoch') + 1, (int) $copy->table('users')->value('epoch'));
+        self::assertNull($copy->table('first_owner')->value('verifier'));
+
+        $this->onCopy = true;
+        $this->refreshApplication();
+        try {
+            config(['commerce.restore_epoch' => $epoch]);
+            $unfinished = 'This restore did not finish. Restore again into an empty database.';
+            self::assertTrue(Pause::unfinished());
+            self::assertSame(['critical', 'Restore did not finish; restore again into an empty database'],
+                array_values(array_intersect_key(array_column(Status::report()['checks'], null, 'name')['restore'], ['state' => 1, 'detail' => 1])));
+            $this->artisan('ops:resume')->expectsOutput($unfinished)->assertFailed();
+            $this->artisan('owner:access', ['action' => 'recover'])
+                ->expectsConfirmation('Owner identity independently verified by the custodian, and full recovery authorized? Every passkey and session will be revoked.', 'yes')
+                ->expectsOutput($unfinished)->assertFailed();
+            $this->refreshApplication();
+            self::assertNull(DB::table('first_owner')->value('verifier'), 'No enrolment grant was issued.');
+            $this->denied(503, fn () => (new FirstOwner)->claim(str_repeat('A', 43), 'copy'));
+            $this->cookie = '';
+            $this->visit('/sign-in')->assertOk();
+            $this->visit('/assertion', $this->device->sign($this->challenge()))->assertStatus(503);
+            self::assertSame(0, DB::table('passkeys')->count());
+            $this->denied(503, fn () => $this->orders->submit($this->web, random_bytes(32), $this->request(), Zone::Inside));
+        } finally {
+            $this->onCopy = false;
+            $this->refreshApplication();
+        }
+
+        // The same backup restored to the end records its own id, never the inherited one.
+        $this->emptyTarget();
+        Backup::remove($this->media);
+        /** @var array<string,array{mixed,int}> $seen */
+        $seen = [];
+        $result = Restore::load($dir, 'restore', $this->media, $this->keypair, $this->verify, $epoch, $observe);
+        foreach ($seen as $table => $state) {
+            self::assertSame([[1, null], 0], $state, "After $table: paused, no completion marker, no passkey.");
+        }
+        $state = $copy->table('ops_state')->sole();
+        self::assertSame([1, $manifest['id'], $epoch], [(int) $state->paused, $state->restored_from, (int) $state->guest_epoch_floor]);
+        self::assertSame($manifest['id'], $result['id']);
+        self::assertSame(0, $copy->table('passkeys')->count());
+        self::assertSame(1, (int) DB::table('ops_state')->count(), 'The live state row is untouched.');
+
+        // Supervised recovery on the completed, still paused copy: the custodian's grant enrols
+        // the verified owner, who signs in, reads Studio and adds the advised backup passkey (an
+        // identity change, not a business write), and still cannot write until ops:resume.
+        $this->onCopy = true;
+        $this->refreshApplication();
+        try {
+            self::assertFalse(Pause::unfinished());
+            $grant = Emergency::recover();
+            $this->cookie = '';
+            $this->visit('/enrol')->assertOk();
+            $options = $this->visit('/enrol/options', json_encode(['grant' => $grant], JSON_THROW_ON_ERROR))->assertOk()->json();
+            $owner = new Authenticator;
+            $this->visit('/enrol', $owner->register($options))->assertNoContent();
+            $this->cookie = '';
+            $this->loginWith($owner);
+            $spare = new Authenticator;
+            $options = $this->visit('/backup/options', '{}')->assertOk()->json();
+            $this->visit('/backup', $spare->register($options))->assertNoContent();
+            self::assertSame(2, DB::table('passkeys')->where('user_id', 1)->count());
+            $this->cookie = '';
+            $this->loginWith($spare);
+            config(['commerce.restore_epoch' => $epoch]);
+            $this->denied(503, fn () => $this->orders->submit($this->web, random_bytes(32), $this->request(), Zone::Inside));
+            self::assertTrue(rename($this->media, MediaStore::root()));
+            $this->artisan('ops:resume')->expectsConfirmation("Restore of {$manifest['id']} reconciled with the owner and verified?", 'yes')->assertSuccessful();
+            self::assertSame(0, (int) DB::table('ops_state')->value('paused'));
+        } finally {
+            $this->onCopy = false;
+            $this->refreshApplication();
+        }
+    }
+
+    // F-02: the media target is compared as a canonical path, so a folder that does not exist
+    // yet is still kept apart from the live root through any alias or link, and a genuinely
+    // separate clean folder is accepted even when the live root does not exist either.
+    #[Group('p5-restore-safety')]
+    public function test_the_media_target_is_canonical_separate_and_clean(): void
+    {
+        $dir = $this->backup();
+        $manifest = json_decode((string) file_get_contents("$dir/manifest.json"), true, flags: JSON_THROW_ON_ERROR);
+        $epoch = self::nextEpoch();
+        $load = fn (string $media, ?\Closure $after = null) => Restore::load($dir, 'restore', $media, $this->keypair, $this->verify, $epoch, $after);
+        $live = MediaStore::root();
+        self::assertDirectoryExists($live);
+        $links = sys_get_temp_dir().'/inverno-links-'.bin2hex(random_bytes(6));
+        mkdir("$links/empty", 0700, true);
+        symlink($live, "$links/live");
+        symlink("$links/empty", "$links/to-empty");
+        symlink("$links/absent", "$links/dangling");
+        file_put_contents("$links/file", 'x');
+        $listing = fn (): array => array_map('basename', glob($live.'/{,.}[!.]*', GLOB_BRACE) ?: []);
+        $before = $listing();
+        $tables = fn (): int => (int) DB::connection('restore')->scalar('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?', ['inverno_restore']);
+        try {
+            foreach (["$live/new", "$live/new/deeper", "$live/../catalogue/new", "$links/live", "$links/live/new", "$links/empty/../live/new",
+                "$links/to-empty", "$links/to-empty/", "$links/dangling", "$links/dangling/new", "$links/absent/../new",
+                "$links/file", "$links/file/new", dirname($live), dirname($live).'/sibling/../catalogue'] as $unsafe) {
+                $this->refused('target', fn () => $load($unsafe));
+            }
+            self::assertSame($before, $listing(), 'Nothing was created in the live media root.');
+            self::assertSame(0, $tables(), 'Refused before the target database was touched.');
+
+            // A genuinely separate folder that does not exist yet, even while the live root does not exist either.
+            $storage = storage_path();
+            $this->app->useStoragePath($this->storage);
+            try {
+                self::assertDirectoryDoesNotExist(MediaStore::root());
+                self::assertSame(count($manifest['media']), $load($this->media)['media']);
+            } finally {
+                $this->app->useStoragePath($storage);
+            }
+            self::assertCount(count($manifest['media']), glob($this->media.'/*/*') ?: []);
+            $this->emptyTarget();
+            // An existing empty folder, named by its own path.
+            self::assertSame(count($manifest['media']), $load("$links/empty")['media']);
+            $this->emptyTarget();
+        } finally {
+            foreach (['live', 'to-empty', 'dangling'] as $link) {
+                @unlink("$links/$link");
+            }
+            Backup::remove($links);
+        }
+        self::assertDirectoryExists($live);
+        self::assertSame($before, $listing());
+    }
+
+    // F-05: the final name of the first object is taken while the rows load. That object is
+    // refused as a target failure, its file is closed exactly once, and no partial file remains.
+    #[Group('p5-restore-safety')]
+    public function test_an_object_the_restore_refuses_is_closed_once_and_leaves_no_partial_file(): void
+    {
+        $dir = $this->backup();
+        $first = json_decode((string) file_get_contents("$dir/manifest.json"), true, flags: JSON_THROW_ON_ERROR)['media'][0]['digest'];
+        $taken = $this->media.'/'.substr($first, 0, 2).'/'.$first;
+        try {
+            Restore::load($dir, 'restore', $this->media, $this->keypair, $this->verify, self::nextEpoch(), function () use ($taken): void {
+                if (! is_dir($taken)) {
+                    mkdir($taken, 0700, true);
+                }
+            });
+            self::fail('A taken object name was ignored.');
+        } catch (BackupFailure $e) {
+            self::assertSame('target', $e->reason);
+        }
+        self::assertDirectoryExists($taken);
+        self::assertSame([], glob($this->media.'/*/*.part') ?: [], 'No partial file remains.');
+        self::assertNull(DB::connection('restore')->table('ops_state')->value('restored_from'), 'The refused restore never completed.');
+    }
+
+    // F-06: no operational state row reads as no floor, never as floor 0. Guest epochs, sign-in
+    // and resume all fail closed, as for any restore that stopped part way.
+    #[Group('p5-restore-safety')]
+    public function test_a_missing_operational_state_row_fails_closed(): void
+    {
+        config(['commerce.restore_epoch' => 1]);
+        self::assertSame(1, GuestAccess::restoreEpoch(), 'Control: the row is present.');
+        $row = (array) DB::table('ops_state')->sole();
+        DB::table('ops_state')->delete();
+        try {
+            $this->denied(503, fn () => GuestAccess::restoreEpoch());
+            self::assertTrue(Pause::active() && Pause::unfinished());
+            $this->artisan('ops:resume')->expectsOutput('This restore did not finish. Restore again into an empty database.')->assertFailed();
+            $this->cookie = '';
+            $this->visit('/sign-in')->assertOk();
+            $this->visit('/assertion', $this->device->sign($this->challenge()))->assertStatus(503);
+        } finally {
+            DB::table('ops_state')->insert($row);
+        }
+        $this->cookie = '';
+        $this->loginWith($this->device);
+    }
+
+    // F-04: a filesystem may return fewer bytes than asked. The backup accumulates exact chunks,
+    // so what it publishes restores; a stream that ends early stops the backup instead.
+    #[Group('p5-restore-safety')]
+    public function test_short_media_reads_are_accumulated_into_exact_chunks(): void
+    {
+        $largest = (string) DB::table('studio_films')->orderByDesc('bytes')->value('id');
+        self::assertGreaterThan(Backup::CHUNK, (int) DB::table('studio_films')->where('id', $largest)->value('bytes'));
+        $storage = storage_path();
+        stream_wrapper_register(ShortReads::SCHEME, ShortReads::class);
+        $this->app->useStoragePath(ShortReads::SCHEME.'://'.$storage);
+        try {
+            $handle = fopen(MediaStore::path($largest), 'rb');
+            self::assertIsResource($handle);
+            self::assertSame(ShortReads::MOST, strlen((string) fread($handle, Backup::CHUNK)), 'Control: one read returns less than asked.');
+            fclose($handle);
+            $dir = $this->backup();
+        } finally {
+            $this->app->useStoragePath($storage);
+            stream_wrapper_unregister(ShortReads::SCHEME);
+        }
+        $manifest = Restore::verify($dir, $this->keypair, $this->verify)['manifest'];
+        self::assertContains($largest, array_column($manifest['media'], 'digest'));
+
+        $short = fopen('php://memory', 'w+b');
+        self::assertIsResource($short);
+        fwrite($short, 'abc');
+        rewind($short);
+        $this->refused('media', fn () => Backup::chunk($short, 4));
+        rewind($short);
+        self::assertSame('abc', Backup::chunk($short, 3));
+        fclose($short);
     }
 }

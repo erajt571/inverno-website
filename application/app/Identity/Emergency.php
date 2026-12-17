@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Identity;
 
+use App\Operations\Pause;
 use Illuminate\Support\Facades\DB;
 use ParagonIE\ConstantTime\Base64UrlSafe;
 use RuntimeException;
@@ -41,6 +42,10 @@ final class Emergency
     public static function recover(): string
     {
         return DB::transaction(function (): string {
+            // Never on a copy whose restore stopped part way: restore again instead.
+            if (Pause::unfinished()) {
+                throw new RuntimeException('This restore did not finish. Restore again into an empty database.');
+            }
             DB::table('first_owner')->where('id', 1)->lockForUpdate()->sole();
             DB::table('users')->where('id', 1)->lockForUpdate()->first() ?? throw new RuntimeException('No owner is enrolled.');
             DB::table('passkeys')->where('user_id', 1)->delete();

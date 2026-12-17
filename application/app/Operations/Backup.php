@@ -195,7 +195,8 @@ final class Backup
             }
             $objects[$digest] = (int) $bytes;
         };
-        foreach ($db->table('media_files')->whereNotNull('digest')->where('length', '>', 0)->get(['digest', 'length']) as $file) {
+        // Every row: a malformed one stops the backup rather than being skipped.
+        foreach ($db->table('media_files')->get(['digest', 'length']) as $file) {
             $add($file->digest, $file->length);
         }
         foreach ($db->table('studio_films')->get(['id', 'bytes', 'files']) as $film) {
@@ -267,10 +268,7 @@ final class Backup
                     $archive->push($object['digest'].pack('J', $object['bytes']));
                     $hash = hash_init('sha256');
                     for ($left = $object['bytes']; $left > 0; $left -= strlen($chunk)) {
-                        $chunk = fread($handle, min(self::CHUNK, $left));
-                        if (! is_string($chunk) || $chunk === '') {
-                            throw new BackupFailure('media');
-                        }
+                        $chunk = self::chunk($handle, min(self::CHUNK, $left));
                         hash_update($hash, $chunk);
                         $archive->push($chunk);
                     }
@@ -287,10 +285,34 @@ final class Backup
         return ['sha256' => $archive->sha256(), 'bytes' => $archive->bytes()];
     }
 
+    /** Exactly $length bytes. A read may return fewer bytes than asked (a network or FUSE
+     * filesystem, a signal), so accumulate; the restore expects every chunk at full size.
+     *
+     * @param resource $handle */
+    public static function chunk($handle, int $length): string
+    {
+        $chunk = '';
+        while (($missing = $length - strlen($chunk)) > 0) {
+            $part = fread($handle, $missing);
+            if (! is_string($part) || $part === '') {
+                throw new BackupFailure('media');
+            }
+            // The usual single full read is kept as is, with no second copy.
+            $chunk = $chunk === '' ? $part : $chunk.$part;
+        }
+
+        return $chunk;
+    }
+
     private static function file(string $path, string $bytes): void
     {
         $handle = @fopen($path, 'xb');
-        if ($handle === false || @fwrite($handle, $bytes) !== strlen($bytes) || ! fflush($handle) || ! fsync($handle) || ! fclose($handle)) {
+        if ($handle === false) {
+            throw new BackupFailure('disk');
+        }
+        $written = @fwrite($handle, $bytes) === strlen($bytes) && fflush($handle) && fsync($handle);
+        // Closed exactly once, written or not; the partial folder is removed on failure.
+        if (! fclose($handle) || ! $written) {
             throw new BackupFailure('disk');
         }
     }
@@ -298,7 +320,8 @@ final class Backup
     public static function remove(string $dir): void
     {
         foreach (glob($dir.'/{,.}[!.]*', GLOB_BRACE) ?: [] as $file) {
-            is_dir($file) ? self::remove($file) : @unlink($file);
+            // A link is removed itself, never followed into what it points at.
+            is_dir($file) && ! is_link($file) ? self::remove($file) : @unlink($file);
         }
         @rmdir($dir);
     }

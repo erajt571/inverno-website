@@ -36,7 +36,7 @@ final class Status
         $proxies = count(Proxies::allowlist());
         $checks[] = self::check('proxies', 'normal', $proxies ? "$proxies trusted proxy entries" : 'No forwarded headers trusted');
         $checks[] = Pause::active()
-            ? self::check('restore', 'critical', DB::table('ops_state')->where('id', 1)->value('restored_from') === null
+            ? self::check('restore', 'critical', Pause::unfinished()
                 ? 'Restore did not finish; restore again into an empty database' : 'Writes paused after a restore until ops:resume')
             : self::check('restore', 'normal', 'Writes enabled');
         // The decryption key belongs offline with the custodian, never on the live server.

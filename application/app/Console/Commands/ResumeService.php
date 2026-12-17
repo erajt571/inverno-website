@@ -20,12 +20,13 @@ final class ResumeService extends Command
     public function handle(): int
     {
         $state = DB::table('ops_state')->where('id', 1)->first();
-        if ($state === null || ! $state->paused) {
+        if ($state !== null && ! $state->paused) {
             $this->info('Service is not paused.');
 
             return self::SUCCESS;
         }
-        if ($state->restored_from === null) {
+        // No state row, or no completion marker: the load stopped part way.
+        if ($state === null || $state->restored_from === null) {
             $this->error('This restore did not finish. Restore again into an empty database.');
 
             return self::FAILURE;

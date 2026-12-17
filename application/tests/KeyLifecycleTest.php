@@ -28,7 +28,7 @@ use Symfony\Component\Process\Process;
 
 // P5A checkpoint A2: versioned lookup generations over a populated history, key
 // rotation without rewriting sealed records, guest copy resealing and supervised
-// owner emergency access. Runs before the main group and leaves generation 3
+// owner emergency access. Runs before the main group and leaves generation 4
 // active, so every later order test also exercises the projections.
 #[Group('p5-identity')]
 final class KeyLifecycleTest extends OrderTestCase
@@ -91,7 +91,7 @@ final class KeyLifecycleTest extends OrderTestCase
     public function test_lookup_generations_build_resumably_activate_only_when_complete_and_fail_closed(): void
     {
         $env = config('keys.lookup');
-        self::assertCount(3, Keys::lookup(), 'dev/test.sh supplies three synthetic lookup key versions.');
+        self::assertCount(4, Keys::lookup(), 'dev/test.sh supplies four synthetic lookup key versions.');
         self::assertFalse(DB::table('lookup_generations')->exists(), 'Run this group before any generation exists.');
         $a = $this->pending();
         $b = $this->pending();
@@ -491,5 +491,128 @@ final class KeyLifecycleTest extends OrderTestCase
         config(['keys.lookup' => $env]);
         self::assertSame(['retired', 'retired', 'active'], DB::table('lookup_generations')->orderBy('version')->pluck('state')->all());
         self::assertContains($manual, $this->search($phone));
+    }
+
+    // F-03: order writes take their generations only from lookup_state. A missing or malformed
+    // value stops the write with 503; it never falls back to the legacy index or skips one.
+    public function test_a_missing_or_malformed_lookup_state_stops_every_order_write(): void
+    {
+        $good = (string) DB::table('lookup_state')->where('id', 1)->value('generations');
+        $current = json_decode($good, true, flags: JSON_THROW_ON_ERROR);
+        self::assertSame([['version' => 3, 'state' => 'active']], array_map(fn ($g) => ['version' => $g['version'], 'state' => $g['state']], $current));
+        $active = $current[0];
+        $orders = DB::table('orders')->count();
+        $damaged = [
+            null, '{}', '"generations"', '[1]', '{"a":'.json_encode($active).'}', '[{"version":3}]',
+            json_encode([['version' => '3'] + $active]), json_encode([['state' => 'retired'] + $active]),
+            json_encode([['key_check' => null] + $active]), json_encode([$active, ['version' => 4] + $active]),
+            json_encode([['version' => 2, 'state' => 'building'] + $active, ['version' => 2] + $active]),
+            json_encode([$active, ['version' => 2, 'state' => 'building'] + $active]),
+        ];
+        foreach ($damaged as $value) {
+            DB::table('lookup_state')->where('id', 1)->update(['generations' => $value]);
+            try {
+                $this->denied(503, fn () => $this->pending());
+                $this->denied(503, fn () => DB::transaction(fn () => Lookup::writing()));
+            } finally {
+                DB::table('lookup_state')->where('id', 1)->update(['generations' => $good]);
+            }
+        }
+        self::assertSame($orders, DB::table('orders')->count(), 'No order was written through damaged state.');
+        // An empty list is the legitimate state before the first generation: the legacy index.
+        DB::table('lookup_state')->where('id', 1)->update(['generations' => '[]']);
+        try {
+            self::assertSame(['writable' => [], 'active' => null], DB::transaction(fn () => Lookup::writing()));
+        } finally {
+            DB::table('lookup_state')->where('id', 1)->update(['generations' => $good]);
+        }
+        $this->pending();
+        self::assertSame($orders + 1, DB::table('orders')->count());
+    }
+
+    // F-07: a Studio edit holding its order header, a build holding its generation row and an
+    // activation holding lookup_state form a real three-way lock cycle. Once it clears, the edit's
+    // foreign-key check on the generation row can meet the build again (a two-way cycle). MariaDB
+    // rolls back one participant each time, the bounded retry (three attempts) completes, and every
+    // projection matches the sealed history.
+    public function test_a_three_way_lock_cycle_of_edit_build_and_activation_retries_without_corruption(): void
+    {
+        self::assertSame('active', DB::table('lookup_generations')->where('version', 3)->value('state'), 'Runs after the H3 test.');
+        config(['database.connections.peer' => config('database.connections.mariadb')]);
+        $peer = DB::connection('peer');
+        self::assertSame(0, $this->lookup('create', 4), Artisan::output());
+        $edited = $this->pending();
+        $order = $this->order($edited);
+        $edit = ['reference' => $edited, 'action' => 'edit', 'version' => $order->version, 'revision' => 1, 'items' => [['sku' => $this->sku, 'quantity' => 2]]];
+        $edit += ['agreed' => true, 'fingerprint' => (new Lifecycle)->preview($this->manual, $edit)['proposal']['fingerprint']];
+        $deadlocks = fn (): int => (int) $peer->selectOne("SHOW GLOBAL STATUS LIKE 'Innodb_deadlocks'")->Value;
+        $before = $deadlocks();
+        $build = new Process([PHP_BINARY, 'artisan', 'lookup:index', 'build', '4', '--apply', '--batch=2000'], base_path());
+        $activate = new Process([PHP_BINARY, 'artisan', 'lookup:index', 'activate', '4'], base_path());
+        $blocked = function (Process $process, string $table) use ($peer): void {
+            for ($i = 0; ! $peer->table('information_schema.PROCESSLIST')->where('INFO', 'like', "%`$table`%for update%")->where('TIME_MS', '>=', 300)->exists(); $i++) {
+                self::assertTrue($process->isRunning() && $i < 400, "Never blocked on $table: ".$process->getErrorOutput().$process->getOutput());
+                usleep(25000);
+            }
+        };
+        $started = false;
+        $headers = 0;
+        DB::listen(function ($event) use (&$started, &$headers, $build, $activate, $blocked): void {
+            // Right after the edit locks its order header, before it share-locks lookup_state.
+            if ($event->connectionName === 'mariadb' && DB::transactionLevel() > 0
+                && str_contains($event->sql, 'from `orders` where `id` = ?') && str_contains($event->sql, 'for update')) {
+                $headers++;
+            }
+            if (! $started && $headers === 1) {
+                $started = true;
+                $build->start();
+                $blocked($build, 'orders');
+                $activate->start();
+                $blocked($activate, 'lookup_generations');
+            }
+        });
+        $key = random_bytes(32);
+        $result = (new Lifecycle)->perform($this->manual, $key, $edit);
+        self::assertTrue($started);
+        self::assertSame(0, $build->wait(), $build->getErrorOutput().$build->getOutput());
+        $activated = $activate->wait();
+        $detected = $deadlocks() - $before;
+        self::assertGreaterThan(0, $detected, 'MariaDB detected the cycle and rolled one transaction back.');
+        // Evidence only: what this run observed. Edit attempts above 1 mean the edit was rolled back.
+        file_put_contents(storage_path('logs/p5a-lock-cycle.json'), json_encode(['deadlocks_detected' => $detected,
+            'edit_attempts' => $headers, 'build_exit' => $build->getExitCode(), 'activation_exit' => $activated], JSON_PRETTY_PRINT));
+        // Whichever was rolled back retried. A rolled-back build lets activation run first and find
+        // the generation incomplete, which it refuses; nothing half-written becomes active.
+        self::assertTrue($activated === 0 || str_contains($activate->getErrorOutput().$activate->getOutput(), 'is incomplete'),
+            $activate->getErrorOutput().$activate->getOutput());
+        self::assertSame($result, (new Lifecycle)->perform($this->manual, $key, $edit), 'The edit replays its single committed result.');
+        self::assertSame($order->version + 1, $this->order($edited)->version);
+        self::assertSame(2, DB::table('order_revisions')->where('order_id', $order->id)->count());
+        if ($activated !== 0) {
+            do {
+                self::assertSame(0, $this->lookup('build', 4, ['--apply' => true, '--batch' => 500]), Artisan::output());
+            } while (! self::built());
+            self::assertSame(0, $this->lookup('activate', 4), Artisan::output());
+        }
+        self::assertSame(['retired', 'retired', 'retired', 'active'], DB::table('lookup_generations')->orderBy('version')->pluck('state')->all());
+
+        // Every projection of generation 4 matches the sealed history, recomputed here.
+        $key4 = Keys::lookup()[4];
+        foreach (DB::table('order_revisions')->orderBy('id')->get(['id', 'contact']) as $revision) {
+            $contact = json_decode(Crypt::decryptString($revision->contact), true, flags: JSON_THROW_ON_ERROR);
+            $digests = DB::table('lookup_digests')->where('generation', 4)->where('revision_id', $revision->id)->get(['purpose', 'digest']);
+            self::assertSame([Lookup::phone($key4, $contact['phone'])], $digests->where('purpose', 'phone')->pluck('digest')->all());
+            self::assertEqualsCanonicalizing(Lookup::names($key4, $contact['name']), $digests->where('purpose', 'name')->pluck('digest')->all());
+        }
+        $orders = 0;
+        foreach (DB::table('orders')->whereNotNull('revision')->get(['id', 'revision']) as $row) {
+            $current = DB::table('order_revisions')->where('order_id', $row->id)->where('revision', $row->revision)->sole(['id', 'contact']);
+            $contact = json_decode(Crypt::decryptString($current->contact), true, flags: JSON_THROW_ON_ERROR);
+            self::assertSame(Lookup::duplicate($key4, $contact['phone'], Snapshot::lines($current->id)),
+                DB::table('order_duplicates')->where('generation', 4)->where('order_id', $row->id)->value('digest'));
+            $orders++;
+        }
+        self::assertSame($orders, DB::table('order_duplicates')->where('generation', 4)->count());
+        self::assertContains($edited, $this->search('fixture guest'));
     }
 }

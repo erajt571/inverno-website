@@ -35,10 +35,20 @@ final class Lookup
     {
         abort_unless(DB::transactionLevel() > 0, 409);
         $state = DB::table('lookup_state')->where('id', 1)->sharedLock()->sole();
+        // Migration 000031 and every create or activate write a list, empty only before the first
+        // generation. Anything else is damage: stop, never fall back to the legacy index.
+        // A JSON array only: decoded without assoc first, so an empty object is not an empty list.
+        $rows = is_string($state->generations) && is_array(json_decode($state->generations)) ? json_decode($state->generations, true) : null;
+        abort_unless(is_array($rows) && array_is_list($rows), 503, 'Search is paused');
         $writable = [];
         $active = null;
-        foreach (json_decode((string) ($state->generations ?? '[]'), true, flags: JSON_THROW_ON_ERROR) as $row) {
-            $generation = ['version' => (int) $row['version'], 'key' => self::key((int) $row['version'], (string) $row['key_check'])];
+        $last = 0;
+        $states = [];
+        foreach ($rows as $row) {
+            abort_unless(is_array($row) && is_int($row['version'] ?? null) && $row['version'] > $last && is_string($row['key_check'] ?? null)
+                && in_array($row['state'] ?? null, ['building', 'active'], true) && ! isset($states[$row['state']]), 503, 'Search is paused');
+            $states[$row['state']] = $last = $row['version'];
+            $generation = ['version' => $row['version'], 'key' => self::key($row['version'], $row['key_check'])];
             $writable[] = $generation;
             if ($row['state'] === 'active') {
                 $active = $generation;

@@ -1683,3 +1683,34 @@ Options for a later approved change, smallest first:
 Planning snapshot: abe6ce1c4a771f9404c5270c055e0c37277d593c
 
 Planning snapshot: abe6ce1c4a771f9404c5270c055e0c37277d593c
+
+## 2026-12-18 — P6 portable preparation merged: PR #13 at the accepted head (Claude Code Opus, exclusive writer)
+
+- Read context/live 606e259a46c64d1352ee3eeb1ee1dcee4dd02430 (protocol ca2dbcb). Planning entries "P6 corrective checkpoint review" (GPT accepted the probe correction and recommended a conditional merge) and "PR #13 merge approved" (from the owner). Rechecked before publication: unchanged.
+- Verified before the merge, all matching the approval:
+  - PR #13 was open, draft, MERGEABLE/CLEAN, head c8b05841deca5c64b04bea24082949b32f971c4b.
+  - Base and main were both d7dae139daa0be20b6403d5fda13aa6e4efd6808.
+  - Branch tree b5af789d8499cad56912b572b3c2a996100d1f60.
+  - Hosted Foundation run 50155807489: success at that head. Its checkout merge 990a363 has tree b5af789.
+- Merge: PR #13 marked ready, then merged with a merge commit, as for PRs #11 and #12, pinned to the accepted head (`--match-head-commit`).
+  - Merge commit fd9ee99e6add63f14ca60f09d700bb252f5454ed, "Merge pull request #13 from erajt571/codex/p6-hardening", parents d7dae13 and c8b0584.
+- Verified after the merge: origin/main is fd9ee99, the accepted head is an ancestor, and the main tree is b5af789d8499cad56912b572b3c2a996100d1f60, identical to the accepted tree. The workflow runs on pull requests, so the push to main triggered no new run. The tested merge tree is the same tree.
+- Nothing else was changed or rerun: no source, documentation, tests or builds.
+
+### Deployment blockers retained (not resolved by this merge)
+
+- **Release integrity:** `dev/install-release.sh` reuses an existing `releases/<commit>` without verifying its contents, identity (`RELEASE.json`) or `.env` and `storage` links.
+- **Artifact authenticity:** nothing outside the artifact binds its bytes to the approved commit.
+- Before any deployment, either of these is required:
+  - a trusted, independently recorded artifact digest, plus verification of the actual destination's contents, identity and links;
+  - fresh verified staging with no unchecked reuse.
+- Both need separate approval.
+
+### Limits
+
+- Portable preparation only. All external qualification gates stay open: host, DNS and TLS, devices, media rights, stock (AUD-01), legal and payment, custody, cutover, activation and launch.
+- No procurement, deployment, real-data import, activation or further implementation. Stopped after the merge closure.
+
+Planning snapshot: 606e259a46c64d1352ee3eeb1ee1dcee4dd02430
+
+Planning snapshot: 606e259a46c64d1352ee3eeb1ee1dcee4dd02430

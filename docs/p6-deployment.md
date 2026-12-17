@@ -6,7 +6,7 @@ Roles: the **business owner** approves and supplies facts. The **technical custo
 
 ## 1. Host names (proposal)
 
-getinverno.com is the owner's preferred domain. Its availability, registration and brand clearance are still pending (planning, 2026-12-18). Until the owner confirms it, the names below are a proposal.
+getinverno.com is registered (owner-confirmed, planning 2026-12-18). The charged amount, renewal settings, DNS, TLS and registrar configuration are not yet verified, and brand clearance is not certified. DNS and deployment are not authorised. The host names below are the plan for that domain.
 
 | Name | Use | Setting |
 |---|---|---|
@@ -95,4 +95,4 @@ If no migration ran, repoint `current` at the previous release in one rename (`l
 
 ## 10. Still gated
 
-Domain registration and DNS, host procurement, every G2 item on the host, devices (G3), owner facts and cutover (G4), and legal, payment, rights, activation and launch (G5). See [the checklist](p6-qualification.md).
+DNS, TLS and registrar verification for the registered domain, host procurement (enquiries sent; replies pending), every G2 item on the host, devices (G3), owner facts and cutover (G4), and legal, payment, rights, activation and launch (G5). See [the checklist](p6-qualification.md).

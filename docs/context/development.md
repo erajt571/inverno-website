@@ -1458,3 +1458,54 @@ All on the isolated `inverno-bench` stack: app and database 1 CPU and 1 GiB each
 - Next: checkpoint III, the final integrated regression and P5 exit traceability, then the sanitized audit packet for ec9975c..final.
 
 Planning snapshot: e7b709b1b04434a2e9b91531a58656bc6b39445a
+
+## 2026-12-17 — P5B B2 checkpoint III: P6 qualification checklist, final integrated regression and P5 exit traceability; sanitized audit packet produced (Claude Code Opus, exclusive writer)
+
+- Read context/live 6bb477ce7027a717876f28a552020116359456cb (protocol ca2dbcb, planning 88d3b2f). Rechecked before publication: unchanged.
+- Approval: the owner-approved "P5B B2 — Consolidated Implementation and P5 Exit Verification" assignment.
+- Refs: draft PR #12, branch codex/p5b-experience. Final head 45d807cf042472ac3730a1815e63d851ad417afd (tree 7300941d5c14b6e72e7248249aea95008fcf73c1). B2 commits since the B1-R head ec9975c: 1de802d, 92ca742, ec934c9, 45d807c. PR base main 9215548.
+
+### Checkpoint III
+
+- `docs/p6-qualification.md`: the P6 checklist, grouped into five gate categories:
+  - G1 portable lab;
+  - G2 host;
+  - G3 devices and media;
+  - G4 owner facts;
+  - G5 legal, rights, payment and activation.
+
+  Each item lists preconditions, procedure, expected outcome, evidence and responsible party. Every item is "Not started". Checkpoint II added HO-02 (where stderr goes), HO-06 (database failure timing) and MD-02 (film cut and transfer readings).
+- `docs/p5b-traceability.md`: the 58 decision rows, D1–D6, Open Notes 29–31, film rights, the B2 SafeLog correction and the A07 measurement outcome. The exit summary maps every gate to one category and checklist item. AUD-01 stays a gate (G4 / OF-01). The categories stay distinct, and portable-lab evidence stands in for none of the others. P5 acceptance is not self-certified.
+
+### Final integrated regression
+
+- Local pinned pipeline at ec934c9, on a fresh database. 45d807c changes only `docs/p5b-traceability.md`.
+  - Exit 0: 313 tests and 35,350 assertions.
+  - Pint 222 files and PHPStan clean. Composer and npm audits 0. Fixture-failure checks as expected.
+  - Peak memory 120.5 MB in main and 126.5 MB in p5-restore-safety, under the unchanged 128M.
+- Hosted Foundation at the final head: run 50108819344, job 154499947883, success.
+  - 313 tests and 33,901 assertions, plus the standalone restore-safety step (11 tests, 628 assertions).
+  - The merge tree matches head tree 7300941.
+- Exact-head evidence harnesses at 45d807c (`p5bEvidence.mjs`: experience, tasks-390, tasks-320, visual): all exit 0, exactHead true, nothing dirty. 45 audits, 99 overlay samples, 0 skipped, lowest 5th percentile 4.57:1 and minimum 4.22:1 ("Inverno / A knitwear study" at 1440, P6 MD-04). Drawer: 16 focusable descendants at 390 and 1440. No faults. All 7 owner tasks pass at 390 and 320. Visual LCP: 2,020 ms on the first cold page at 390, 164–296 ms for the rest.
+- Secret scans: gitleaks clean in the commit hook on every B2 commit. `dev/secrets.sh` was run over each pushed range, with the synthetic credential rejected (42).
+
+### Audit packet (local-only, not committed)
+
+- Label `P5B-B2-45d807c`: head 45d807c, correction base ec9975c, context revision 6bb477c, hosted run 50108819344.
+- `05-PACKET-MANIFEST.md` SHA-256 73bb8423a6f1d12d01e8a22d0900a125fb76eea8d1a85c22674529d2dcb82b77. 14 numbered parts plus the manifest, about 3.5 MB, with nothing truncated. Sources come from committed revisions only, including the four previously omitted migrations.
+- 62 evidence items, including failed iterations, the measured results and a SHA-256 inventory of the raw benchmark files. Private images, fonts, film, screenshots and the bench keys are withheld.
+- Gitleaks over the packet: 2 findings, both read and accepted as non-secrets and listed in the manifest. One is a log-file digest; the other is planning prose already accepted in B1-R.
+- Manual screen: no email address, local user name, key material or private asset. Phone-like values are committed dummies.
+- Generator corrections:
+  - The first attempt stopped before writing, because JSON-escaped paths kept the local user name. The local-only generator now also redacts that form.
+  - The second attempt was quarantined on the two findings above. That copy was removed after review, and the packet was regenerated.
+- Not committed and not uploaded anywhere. The owner transfers it.
+
+### Limits and next step
+
+- Not done, and not authorised: merge, ready-for-review, deployment, activation, provider contact, procurement, real data, rights approval, shared-host load, live restore, and production capacity or RPO/RTO claims.
+- Continuity v2 fallback is not activated.
+- All G2–G5 gates are unchanged. PR #12 stays draft.
+- Next: the owner transfers the packet to the independent reviewer. GPT coordinates and gives final acceptance.
+
+Planning snapshot: 6bb477ce7027a717876f28a552020116359456cb

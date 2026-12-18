@@ -13,6 +13,12 @@ if (preg_match('#^/build/assets/[\w-]+\.(css|js)$#', $_SERVER['REQUEST_URI'], $m
     readfile(__DIR__.'/../public'.$_SERVER['REQUEST_URI']);
     exit;
 }
+// The host serves public/ directly; this stands in for it for the one static file there.
+if ($_SERVER['REQUEST_URI'] === '/favicon.ico') {
+    header('Content-Type: image/x-icon');
+    readfile(__DIR__.'/../public/favicon.ico');
+    exit;
+}
 $_SERVER['HTTPS'] = 'on';
 $_SERVER['SERVER_PORT'] = '443';
 require __DIR__.'/../public/index.php';

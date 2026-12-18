@@ -24,6 +24,122 @@ const connection = (
 ).connection
 const elements = (el: ParentNode, selector: string) =>
   Array.from(el.querySelectorAll<HTMLElement>(selector))
+const conserving = () =>
+  motion.matches ||
+  Boolean(connection?.saveData) ||
+  matchMedia('(prefers-reduced-data:reduce)').matches
+const clamp = (v: number) => Math.min(1, Math.max(0, v))
+// Landscape phones keep the static chapters: the pinned blocks cannot fit their height.
+const short = matchMedia('(orientation:landscape) and (max-height:550px)')
+// CR-04: shown progress follows the scroll position at a capped rate, so a fast flick still
+// plays the sequence out, finishing about a second later. Scrolling itself is never held.
+function follower(apply: (value: number) => void) {
+  let shown = -1,
+    goal = 0,
+    last = 0,
+    frame = 0
+  function step(now: number) {
+    frame = 0
+    const dt = Math.min(0.05, Math.max(0, now - last) / 1000)
+    last = now
+    const gap = goal - shown
+    const rate = Math.min(1.25, Math.abs(gap) / 0.1)
+    shown =
+      Math.abs(gap) < 0.002
+        ? goal
+        : shown + Math.sign(gap) * Math.min(Math.abs(gap), rate * dt)
+    apply(shown)
+    if (shown !== goal) frame = requestAnimationFrame(step)
+  }
+  return {
+    to(value: number) {
+      goal = value
+      if (shown < 0) {
+        shown = value
+        apply(value)
+      } else if (!frame && shown !== goal) {
+        last = performance.now()
+        frame = requestAnimationFrame(step)
+      }
+    },
+    stop() {
+      cancelAnimationFrame(frame)
+      frame = 0
+      shown = -1
+    },
+  }
+}
+// CR-04/DF-02: the section is sized from the pinned block's measured height, so enlarged text or
+// page zoom cannot collapse the scroll distance. A block taller than the screen is held with its
+// lower edge at the bottom of the screen. The last fifth of the distance holds the finished state.
+function pinned(
+  section: HTMLElement,
+  pin: HTMLElement,
+  enabled: () => boolean,
+  apply: (progress: number) => void,
+  reset: () => void,
+) {
+  const follow = follower(apply)
+  let on = false,
+    top = 0,
+    travel = 1,
+    pad = 0,
+    queued = false
+  // Never while the drawer locks the page (its scrollbar change would resize the section under
+  // the visitor); and the section height is written only when it changes.
+  function measure() {
+    if (drawer.open) return
+    on = enabled() && !short.matches
+    if (!on) {
+      section.style.removeProperty('height')
+      section.style.removeProperty('min-height')
+      pin.style.removeProperty('top')
+      follow.stop()
+      reset()
+      return
+    }
+    const style = getComputedStyle(section)
+    pad = parseFloat(style.paddingTop) || 0
+    const extra =
+      style.boxSizing === 'border-box'
+        ? pad + (parseFloat(style.paddingBottom) || 0)
+        : 0
+    const height = pin.offsetHeight
+    pin.style.removeProperty('top')
+    top = Math.min(parseFloat(getComputedStyle(pin).top) || 0, innerHeight - height)
+    travel = Math.round(innerHeight * 1.1)
+    pin.style.top = top + 'px'
+    section.style.minHeight = '0'
+    const total = height + travel + extra + 'px'
+    if (section.style.height !== total) section.style.height = total
+    update()
+  }
+  function update() {
+    queued = false
+    if (!on) return
+    const passed = top - section.getBoundingClientRect().top - pad
+    follow.to(clamp(passed / travel / 0.8))
+  }
+  addEventListener(
+    'scroll',
+    () => {
+      if (!queued) {
+        queued = true
+        requestAnimationFrame(update)
+      }
+    },
+    { passive: true },
+  )
+  addEventListener('resize', measure)
+  for (const query of [motion, short, connection])
+    query?.addEventListener('change', measure)
+  new ResizeObserver(measure).observe(pin)
+  new MutationObserver(measure).observe(drawer, {
+    attributes: true,
+    attributeFilter: ['open'],
+  })
+  return measure
+}
 function pressed(nodes: HTMLElement[], selected: HTMLElement) {
   for (const node of nodes)
     node.setAttribute('aria-pressed', String(selected === node))
@@ -65,6 +181,7 @@ function film() {
   let visible = false,
     manual = false,
     denied = false,
+    chosen = false,
     anim = 0,
     attempt = 0,
     playing = false
@@ -77,6 +194,10 @@ function film() {
   }
   function reveal() {
     cancelAnimationFrame(anim)
+    if (motion.matches) {
+      section.style.setProperty('--reveal', '1')
+      return
+    }
     const z = Math.min(1, Math.max(0, (video.currentTime - 0.88) / 0.68))
     section.style.setProperty('--reveal', String(z * z * (3 - 2 * z)))
     if (video.currentTime < 1.6 && !video.paused)
@@ -93,19 +214,17 @@ function film() {
   function fallback() {
     denied = true
     suspend()
-    section.classList.add('posterOnly')
+    section.classList.add('posterOnly', 'posterRest')
     section.style.setProperty('--reveal', '0')
     note.textContent = 'Film paused. Use play to try again.'
   }
+  // CR-01: a conserve preference keeps the poster and shows the play control; the film is
+  // requested only after the visitor presses it.
   function sync() {
-    const conserve =
-      motion.matches ||
-      connection?.saveData ||
-      matchMedia('(prefers-reduced-data:reduce)').matches
-    toggle.hidden = Boolean(conserve)
-    if (conserve) {
+    toggle.hidden = false
+    if (conserving() && !chosen) {
       suspend()
-      section.classList.add('posterOnly')
+      section.classList.add('posterOnly', 'posterRest')
       section.style.setProperty('--reveal', '0')
       if (video.hasAttribute('src')) {
         video.removeAttribute('src')
@@ -136,7 +255,7 @@ function film() {
       .play()
       .then(() => {
         if (current !== attempt) return
-        section.classList.remove('posterOnly')
+        section.classList.remove('posterOnly', 'posterRest')
         note.textContent = ''
         label(true)
         reveal()
@@ -146,6 +265,7 @@ function film() {
       })
   }
   toggle.onclick = () => {
+    if (!playing) chosen = true
     manual = playing
     denied = false
     sync()
@@ -181,37 +301,47 @@ function film() {
   else window.addEventListener('load', observe, { once: true })
 }
 if (byId('film')) film()
+const smooth = (v: number) => v * v * (3 - 2 * v)
 const company = byId('company')
 if (company) {
   const phone = matchMedia('(max-width:720px)')
   const frames = elements(company, '.companyFrames a')
+  const enter = (el: HTMLElement) => (value: number) =>
+    el.style.setProperty('--enter', smooth(value).toFixed(4))
+  const follow = frames.map((el) => follower(enter(el)))
   let frame = 0
   function updateStudio() {
     frame = 0
     const height = window.innerHeight
     const positions = frames.map((el) => el.getBoundingClientRect().top)
-    frames.forEach((el, i) => {
-      const value = Math.min(
-        1,
-        Math.max(0, (positions[i] / height - 0.11) / 0.89),
-      )
-      el.style.setProperty(
-        '--enter',
-        (value * value * (3 - 2 * value)).toFixed(4),
-      )
-    })
+    frames.forEach((_, i) =>
+      follow[i].to(clamp((positions[i] / height - 0.11) / 0.89)),
+    )
   }
   function scheduleStudio() {
     if (!frame) frame = requestAnimationFrame(updateStudio)
   }
-  let visible = false
+  // CR-03: wider screens pin the three frames, which rise into place one after another.
+  const remeasure = pinned(
+    company,
+    company.querySelector<HTMLElement>('.companyPin')!,
+    () => !phone.matches && !conserving(),
+    (p) =>
+      frames.forEach((el, i) =>
+        el.style.setProperty(
+          '--enter',
+          (1 - smooth(clamp((p - i * 0.12) / 0.76))).toFixed(4),
+        ),
+      ),
+    () => frames.forEach((el) => el.style.removeProperty('--enter')),
+  )
+  let visible = false,
+    running = false
   function monitor() {
-    const enabled =
-      visible &&
-      phone.matches &&
-      !motion.matches &&
-      !connection?.saveData &&
-      !matchMedia('(prefers-reduced-data:reduce)').matches
+    const enabled = visible && phone.matches && !conserving()
+    if (enabled === running) return
+    running = enabled
+    follow.forEach((f) => f.stop())
     if (enabled) {
       addEventListener('scroll', scheduleStudio, { passive: true })
       addEventListener('resize', scheduleStudio)
@@ -221,7 +351,8 @@ if (company) {
       removeEventListener('resize', scheduleStudio)
       cancelAnimationFrame(frame)
       frame = 0
-      frames.forEach((el) => el.style.removeProperty('--enter'))
+      if (phone.matches)
+        frames.forEach((el) => el.style.removeProperty('--enter'))
     }
   }
   new IntersectionObserver(
@@ -231,35 +362,21 @@ if (company) {
     },
     { rootMargin: '160px' },
   ).observe(company)
+  phone.addEventListener('change', remeasure)
   for (const query of [phone, motion, connection])
     query?.addEventListener('change', monitor)
 }
 const diamond = byId('diamond')
 if (diamond) {
-  let scheduled = false
-  function update() {
-    scheduled = false
-    const distance =
-      diamond.offsetHeight -
-      diamond.querySelector<HTMLElement>('.pin')!.offsetHeight
-    const v = Math.min(
-      1,
-      Math.max(
-        0,
-        (62 - diamond.getBoundingClientRect().top) / Math.max(1, distance),
-      ),
-    )
-    diamond.style.setProperty('--progress', String(v))
-  }
-  function queue() {
-    if (!scheduled) {
-      scheduled = true
-      requestAnimationFrame(update)
-    }
-  }
-  addEventListener('scroll', queue, { passive: true })
-  addEventListener('resize', queue)
-  update()
+  // CR-02: the right photograph starts at the left one's closest zoom and opens out as the
+  // left closes in (edition.css); DF-02: sized by pinned(), so it also runs at 200% zoom.
+  pinned(
+    diamond,
+    diamond.querySelector<HTMLElement>('.pin')!,
+    () => !motion.matches,
+    (p) => diamond.style.setProperty('--progress', p.toFixed(4)),
+    () => diamond.style.removeProperty('--progress'),
+  )
   const choices = elements(diamond, '[data-crochet]')
   for (const button of choices)
     button.onclick = () => {
@@ -295,7 +412,8 @@ if (street) {
         refs[index]
       ],
     )
-    byId('locationLooks').hidden = index !== 0
+    // DF-01: hidden but still laid out (edition.css), so the arrows never move.
+    byId('locationLooks').classList.toggle('off', index !== 0)
     byId('stitle').textContent = frame.name
     byId('scount').textContent = index + 1 + ' / ' + refs.length
     const figure = street.querySelector('figure')!

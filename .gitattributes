@@ -2,3 +2,4 @@
 dev/* text eol=lf
 application/** text eol=lf
 .github/workflows/* text eol=lf
+application/**/*.ico binary

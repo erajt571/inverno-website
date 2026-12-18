@@ -1,6 +1,6 @@
 @if(isset($chapters['opening']))
 @php($opening=$chapters['opening'])
-<section class="hero posterOnly customOpening"><div class="heropair">
+<section class="hero posterOnly customOpening{{ $opening['clips'] ? '' : ' posterRest' }}"><div class="heropair">
 <div class="heroStill">@include('picture',['photo'=>$opening['still'],'sizes'=>'(max-width:720px) 100vw, 60vw','eager'=>true])</div>
 <div class="motion">@include('picture',['photo'=>$opening['fallback'],'sizes'=>'(max-width:720px) 100vw, 50vw','eager'=>true])
 @if($opening['clips'])
@@ -49,20 +49,20 @@
 @if(isset($slots[82]))
 <section class="street" id="street" data-piece="5" data-look="82" data-photos="{{ json_encode(array_intersect_key($slots,array_flip([82,87,79,117,154,160,121]))) }}">
 <div class="stext"><span class="micro">The location edit</span><h2>Out <br><i>of doors.</i></h2><h3 id="stitle">{{ $slots[82]['name'] }}</h3>
+<a class="link" data-quick id="sopen" href="{{ $slots[82]['url'] }}?frame=82">View piece <span>↗</span></a>
+<div class="srow"><div class="sctrl"><button id="prevStreet" aria-label="Previous location photograph">←</button><span id="scount"></span><button id="nextStreet" aria-label="Next location photograph">→</button></div>
 <div id="locationLooks" role="group" aria-label="Location photographs">
 @foreach([82,87,79] as $n)@isset($slots[$n])<button data-look="{{ $n }}" aria-pressed="{{ $n===82?'true':'false' }}">{{ $slots[$n]['colour'] }}</button>@endisset @endforeach
-</div>
-<a class="link" data-quick id="sopen" href="{{ $slots[82]['url'] }}?frame=82">View piece <span>↗</span></a>
-<div class="sctrl"><button id="prevStreet" aria-label="Previous location photograph">←</button><span id="scount"></span><button id="nextStreet" aria-label="Next location photograph">→</button></div></div>
+</div></div></div>
 <figure>@include('picture',['photo'=>$slots[82]])</figure></section>
 @endif
 @if(isset($slots[73],$slots[323],$slots[125]))
-<section class="company" id="company"><div class="companyTitle"><span class="micro">The studio edit</span><h2>In good <i>company.</i></h2></div>
+<section class="company" id="company"><div class="companyPin"><div class="companyTitle"><span class="micro">The studio edit</span><h2>In good <i>company.</i></h2></div>
 <div class="companyFrames">
 @foreach([73,323,125] as $n)
 <a data-quick class="study-{{ $n }}" href="{{ $slots[$n]['url'] }}?frame={{ $n }}">
 @include('picture',['photo'=>$slots[$n],'sizes'=>'(orientation:landscape) and (max-width:720px) 70vw, '.($n===323?'(max-width:720px) 86vw, 33vw':'(max-width:720px) 100vw, 33vw')])
 <span data-number="0{{ $loop->iteration }}">{{ $slots[$n]['name'] }} ↗</span></a>
 @endforeach
-</div></section>
+</div></div></section>
 @endif

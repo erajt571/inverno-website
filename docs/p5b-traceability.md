@@ -58,7 +58,7 @@ Each row names the build baseline S13 decision, the accepted phase evidence and 
 | 07-08 | Backups and exports | P4F, P5A, P6. BackupRestoreTest (nine tests at the P5A acceptance head 884d7f8; 15 at d7dae13; 17 in P6, with the two m-02 fault tests); InsightsTest `test_csv_cells_are_formula_safe_and_aggregate_only` | Gate: real host restore |
 | SEC-01 | Low-hassle secure sign-in | P1, P5A. AccessTest, EnrolmentTest, KeyLifecycleTest | Gate: native passkeys on physical devices |
 | SEC-02 | Verified link replacement | P3F. StorefrontCommerceTest `test_verified_recovery_rotation_revoke_and_expiry` | |
-| 09-06 | Adaptive quality | P2, P4G | B1-R film: zero video requests under reduced motion and Save-Data; poster first. Refused autoplay keeps the poster, control and note and recovers on play; its video request is not restricted. B2 performance. |
+| 09-06 | Adaptive quality | P2, P4G | B1-R film: zero video requests under reduced motion and Save-Data until the visitor presses play (P6 CR-01: the poster now shows the play control); poster first. Refused autoplay keeps the poster, control and note and recovers on play; its video request is not restricted. B2 performance. |
 | AUD-02 | A valid submitted offer survives expiry while pending | P4D, P4E2A. WorkflowTest `test_expired_offer_pending_agreement_zero_cod_and_rollback`; AdvancedPersistenceTest `test_d2_multi_campaign_redemption_shared_v2_v3_capacity_partial_failure_and_concurrency` | |
 | AUD-03 | Lawful promotional return | P4E2A-R. AdvancedAfterSalesD4Test examples 1–3 | |
 | AUD-04 | Exchange difference | P4X1. ReplacementReturnFoundationTest `test_mandatory_golden_financial_example_and_subsequent_exchange_conservation` | |

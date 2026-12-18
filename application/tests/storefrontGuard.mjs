@@ -30,6 +30,18 @@ function invoke(input) {
   return JSON.parse(result.stdout)
 }
 
+// P6 CR-04: scroll-linked motion eases toward the scroll position, so wait until it stops.
+async function rest(page, read) {
+  let last = null
+  for (let same = 0, i = 0; i < 80 && same < 3; i++) {
+    await page.waitForTimeout(60)
+    const now = await read()
+    same = now === last ? same + 1 : 0
+    last = now
+  }
+  return last
+}
+
 async function settle(page) {
   await page.evaluate(
     () =>
@@ -218,15 +230,12 @@ async function verifyCompanyViewports() {
         const pose = () =>
           page.locator('.study-323 picture').evaluate((n) => getComputedStyle(n).transform)
         await page.evaluate((pos) => window.scrollTo(0, pos), Math.round(y))
-        await settle(page)
-        const before = await pose()
+        const before = await rest(page, pose)
         await page.evaluate((pos) => window.scrollTo(0, pos), Math.round(y + 120))
-        await settle(page)
-        const moved = await pose()
+        const moved = await rest(page, pose)
         assert.notEqual(moved, before, 'Expected reversible scroll transform on study-323')
         await page.evaluate((pos) => window.scrollTo(0, pos), Math.round(y))
-        await settle(page)
-        assert.equal(await pose(), before, 'Expected study-323 transform to reverse cleanly')
+        assert.equal(await rest(page, pose), before, 'Expected study-323 transform to reverse cleanly')
         if (captureDir) {
           mkdirSync(captureDir, { recursive: true })
           await page.locator('#company').scrollIntoViewIfNeeded()
@@ -255,6 +264,31 @@ async function verifyCompanyViewports() {
           [424, 461],
           [305, 302],
         ])
+        // P6 CR-03: desktop pins the frames; they start lowered, the third lowest, and settle.
+        const at = (q) =>
+          page.evaluate((q) => {
+            const c = document.querySelector('#company'),
+              pin = c.querySelector('.companyPin')
+            const pad = parseFloat(getComputedStyle(c).paddingTop) || 0
+            return c.getBoundingClientRect().top + scrollY + pad - parseFloat(pin.style.top) + q * 0.8 * Math.round(innerHeight * 1.1)
+          }, q)
+        const lowered = () =>
+          page.evaluate(() =>
+            [...document.querySelectorAll('#company .companyFrames a')]
+              .map((a) => Math.round(new DOMMatrix(getComputedStyle(a).transform).f))
+              .join(),
+          )
+        const travel = await page.evaluate(() => {
+          const c = document.querySelector('#company')
+          return c.offsetHeight - c.querySelector('.companyPin').offsetHeight
+        })
+        assert.ok(travel >= height, `Expected a pinned Company distance, got ${travel}`)
+        await page.evaluate((y) => window.scrollTo(0, y), Math.round(await at(0)))
+        const start = (await rest(page, lowered)).split(',').map(Number)
+        assert.ok(start[0] > 0 && start[0] < start[1] && start[1] < start[2], `Expected lowered frames, got ${start}`)
+        await page.evaluate((y) => window.scrollTo(0, y), Math.round(await at(1.1)))
+        assert.equal(await rest(page, lowered), '0,0,0', 'Expected the frames to settle in place')
+        report.ag01.companyDesktop = { travel, start }
       }
       if (width === 768) {
         assert.deepEqual(boxes, [

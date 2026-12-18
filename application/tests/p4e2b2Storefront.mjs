@@ -33,6 +33,12 @@ function invoke(payload) {
 const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge' })
 const errors = []
 
+// P6 CR-06: district and area are drop-downs; pick the option case-insensitively.
+async function choose(select, text) {
+  const value = await select.evaluate((s, t) => [...s.options].find((o) => o.value.toLowerCase() === t.toLowerCase())?.value, text)
+  assert.ok(value !== undefined, 'no option ' + text)
+  await select.selectOption(value)
+}
 async function makeContext(viewport = { width: 390, height: 844 }, reducedMotion = 'no-preference') {
   const context = await browser.newContext({
     viewport,
@@ -122,8 +128,8 @@ try {
     await page.waitForURL(origin + '/checkout')
     await page.getByLabel('Full name').fill('Ordinary Shopper')
     await page.getByLabel('Mobile number').fill('01722223333')
-    await page.getByLabel('District').fill('Dhaka')
-    await page.getByLabel('Area').fill('Gulshan')
+    await choose(page.getByLabel('District'), 'Dhaka')
+    await choose(page.getByLabel('Area'), 'Gulshan')
     await page.getByLabel('Street, house and apartment').fill('House 8, Road 2')
     await page.getByText('৳1,280').first().waitFor()
     await page.getByLabel(/I agree to the quotation above/).check()
@@ -220,8 +226,8 @@ try {
     await page.waitForURL(origin + '/checkout')
     await page.getByLabel('Full name').fill('Amina Chowdhury')
     await page.getByLabel('Mobile number').fill('01733334444')
-    await page.getByLabel('District').fill('Dhaka')
-    await page.getByLabel('Area').fill('Gulshan')
+    await choose(page.getByLabel('District'), 'Dhaka')
+    await choose(page.getByLabel('Area'), 'Gulshan')
     await page.getByLabel('Street, house and apartment').fill('Flat 4B, Road 11')
     await page.getByLabel('Coupon (optional)').fill('INVALID99')
     await page.getByText('Coupon not applied. Your best available price is shown.').waitFor()
@@ -284,8 +290,8 @@ try {
     await page.waitForURL(origin + '/checkout')
     await page.getByLabel('Full name').fill('Tahmid Hasan')
     await page.getByLabel('Mobile number').fill('01744445555')
-    await page.getByLabel('District').fill('Dhaka')
-    await page.getByLabel('Area').fill('Gulshan')
+    await choose(page.getByLabel('District'), 'Dhaka')
+    await choose(page.getByLabel('Area'), 'Gulshan')
     await page.getByLabel('Street, house and apartment').fill('House 3, Lane 5')
     await page.getByText('৳560').first().waitFor()
     await page.getByLabel(/I agree to the quotation above/).check()

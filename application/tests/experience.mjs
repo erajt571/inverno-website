@@ -401,9 +401,11 @@ try {
   assert.equal(deny.control, 'Play opening film')
   assert.equal(deny.note, 'Film paused. Use play to try again.')
   assert.ok(!deny.recovered.posterOnly && !deny.recovered.paused && deny.recovered.note === '' && deny.recovered.control === 'Pause opening film', 'play recovers ' + JSON.stringify(deny.recovered))
+  // P6 CR-01 (supersedes "no control"): the poster with the play control, and no film request
+  // until the visitor presses it (tests/p6Device.mjs covers the press).
   for (const [name, s] of [['reduce', reduce], ['save', save]]) {
     assert.equal(s.videoRequests, 0, name + ' video requests')
-    assert.ok(s.posterOnly && s.poster && s.control === null && s.src === false, name + ' ' + JSON.stringify(s))
+    assert.ok(s.posterOnly && s.poster && s.control === 'Play opening film' && s.src === false, name + ' ' + JSON.stringify(s))
   }
   assert.ok(normal.videoRequests > 0 && !normal.posterOnly && normal.pausedByKey && normal.pausedOffscreen, JSON.stringify(normal))
   assert.deepEqual(normal.controlSize, [44, 44])

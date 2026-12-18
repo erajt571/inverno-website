@@ -39,6 +39,28 @@
     padding: 13px 0 0;
     font-size: 13px;
   }
+  /* CR-03: public.ts pins this block and lowers each frame by --enter; they rise in turn. */
+  .company {
+    overflow: clip;
+  }
+  .companyPin {
+    position: sticky;
+    top: 63px;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .companyFrames a {
+      transform: translate3d(0, calc(var(--enter, 0) * var(--rise)), 0);
+    }
+    .companyFrames a:nth-child(1) {
+      --rise: 12svh;
+    }
+    .companyFrames a:nth-child(2) {
+      --rise: 24svh;
+    }
+    .companyFrames a:nth-child(3) {
+      --rise: 36svh;
+    }
+  }
 }
 
 /* The three frames stay in the document flow. Their edges move inside the
@@ -195,21 +217,22 @@
       aspect-ratio: 1.18;
     }
   }
+  /* CR-03: about twice the earlier movement. */
   @media (prefers-reduced-motion: no-preference) {
     .study-73 img {
       transform-origin: 50% 18%;
-      transform: scale(calc(1 + 0.055 * var(--enter, 0)));
+      transform: scale(calc(1 + 0.12 * var(--enter, 0)));
     }
     .study-323 picture {
-      transform: translate3d(calc(5vw * var(--enter, 0)), 0, 0);
+      transform: translate3d(calc(11vw * var(--enter, 0)), 0, 0);
     }
     .study-323 img {
       transform-origin: 50% 33%;
-      transform: scale(calc(1.06 + 0.075 * var(--enter, 0)));
+      transform: scale(calc(1.06 + 0.16 * var(--enter, 0)));
     }
     .study-125 img {
       transform-origin: 50% 66%;
-      transform: scale(calc(1.055 + 0.15 * var(--enter, 0)));
+      transform: scale(calc(1.055 + 0.3 * var(--enter, 0)));
     }
   }
 }

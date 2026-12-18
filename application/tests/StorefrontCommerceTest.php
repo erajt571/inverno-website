@@ -83,6 +83,32 @@ final class StorefrontCommerceTest extends OrderTestCase
         $this->shop('/order', '{"code":"invalid"}')->assertStatus(429);
     }
 
+    public function test_district_and_area_choices_come_from_zones(): void
+    {
+        // P6 CR-06: listed areas for a mapped district, one zone for a whole district, matched case-insensitively.
+        config(['commerce.zones' => ['Sample' => ['Example' => 'inside', 'Other' => 'outside'], 'Far District' => 'outside']]);
+        self::assertSame(['Sample' => ['Example', 'Other'], 'Far District' => []], Checkout::choices());
+        $this->shop('/checkout')->assertOk()->assertSee('<select name="contact[district]"', false)
+            ->assertSee('<option value="Far District"', false)->assertSee('<optgroup label="Sample"><option value="Example"', false)
+            ->assertDontSee('<input name="contact[district]"', false)->assertDontSee('<input name="contact[area]"', false);
+        $quote = fn (string $district, string $area) => $this->shop('/checkout/quote',
+            json_encode(['items' => $this->items, 'district' => $district, 'area' => $area], JSON_THROW_ON_ERROR))->assertOk();
+        $quote('sample', ' EXAMPLE ')->assertJsonPath('terms.fee_max', 8000)->assertJsonPath('terms.delivery_agreed', true);
+        $quote('Sample', 'Other')->assertJsonPath('terms.fee_min', 12000)->assertJsonPath('terms.delivery_agreed', true);
+        $quote('Sample', '')->assertJsonPath('terms.delivery_agreed', false);
+        $quote('Sample', 'Unlisted')->assertJsonPath('terms.delivery_agreed', false);
+        $far = $quote('far  district', 'ignored')->assertJsonPath('terms.fee_max', 12000)->assertJsonPath('terms.delivery_agreed', true);
+        $quote('Far District', '')->assertJsonPath('fingerprint', $far->json('fingerprint'));
+        $contact = fn (string $district, string $area) => $this->body($this->orders->quote($this->web, $this->items, Zone::Outside), [
+            'fingerprint' => $far->json('fingerprint'),
+            'contact' => ['name' => 'Fixture Guest', 'phone' => '01700000000', 'district' => $district, 'area' => $area, 'address' => 'Test lane'],
+        ]);
+        $this->shop('/checkout', $contact('Sample', ''))->assertStatus(422);
+        $this->shop('/checkout', $contact('Far District', ''))->assertNoContent();
+        config(['commerce.zones' => ['Sample' => 'nearby']]);
+        self::assertFalse(Checkout::open());
+    }
+
     public function test_private_coupon_quote_and_committed_replay(): void
     {
         OfferFixture::publish($this->manual, $this->sku, ['type' => 'percent', 'value' => 1500, 'coupon' => 'SAMPLE15']);

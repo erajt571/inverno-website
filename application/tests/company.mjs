@@ -14,9 +14,21 @@ async function settle(page) {
       ),
   )
 }
+// P6 CR-04: scroll-linked values ease toward the scroll position; wait until they stop.
+const motionState = () =>
+  [...document.querySelectorAll('#company .companyFrames a, #diamond')]
+    .map((el) => el.style.getPropertyValue('--enter') + el.style.getPropertyValue('--progress'))
+    .join()
 async function position(page, y) {
   await page.evaluate((y) => window.scrollTo(0, y), Math.round(y))
   await settle(page)
+  let last = await page.evaluate(motionState)
+  for (let same = 0, i = 0; i < 60 && same < 2; i++) {
+    await page.waitForTimeout(50)
+    const now = await page.evaluate(motionState)
+    same = now === last ? same + 1 : 0
+    last = now
+  }
 }
 async function prepare(page, staticPage = false) {
   const section = page.locator('#company')
@@ -133,7 +145,13 @@ export async function companyCheck(page, dest, width, mode = 'actual') {
         box.x + box.width / 2,
         (Math.max(header, box.y) + Math.min(height, box.y + box.height)) / 2,
       )
-    } else await link.locator('img').click()
+    } else {
+      // P6 CR-03: desktop frames may start lowered past the screen edge; click a visible point
+      // without moving the page (a locator click would scroll first).
+      const box = await link.locator('img').boundingBox()
+      assert.ok(box)
+      await page.mouse.click(box.x + box.width / 2, (Math.max(header, box.y) + Math.min(height, box.y + box.height)) / 2)
+    }
     await page.locator('dialog[open] .imagePlate img.gallery').waitFor()
     assert.equal(page.url(), shot.href)
     assert.equal(

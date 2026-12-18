@@ -244,7 +244,7 @@ final readonly class PendingOrders
             }
             abort_unless(is_string($value) && mb_strlen($value) <= $limit && ! preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $value), 422);
             $value = trim((string) preg_replace('/\s+/u', ' ', $value));
-            abort_if($value === '' && $field !== 'note', 422);
+            abort_if($value === '' && $field !== 'note' && ! ($field === 'area' && Checkout::whole($result['district'])), 422);
             $result[$field] = $value;
         }
         $result['phone'] = self::phone($result['phone']);

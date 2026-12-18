@@ -94,6 +94,12 @@ async function shot(p, name) {
     animations: 'disabled',
   })
 }
+// P6 CR-06: district and area are drop-downs; pick the option case-insensitively.
+async function choose(select, text) {
+  const value = await select.evaluate((s, t) => [...s.options].find((o) => o.value.toLowerCase() === t.toLowerCase())?.value, text)
+  assert.ok(value !== undefined, 'no option ' + text)
+  await select.selectOption(value)
+}
 async function fill(p) {
   for (const [field, value] of Object.entries({
     name: 'Fixture',
@@ -102,7 +108,8 @@ async function fill(p) {
     area: 'Garden',
     address: 'Test lane',
   }))
-    await p.locator('[name="contact[' + field + ']"]').fill(value)
+    if (field === 'district' || field === 'area') await choose(p.locator('[name="contact[' + field + ']"]'), value)
+    else await p.locator('[name="contact[' + field + ']"]').fill(value)
 }
 async function shop() {
   const p = await visit(390, 844)

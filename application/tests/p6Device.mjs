@@ -41,6 +41,13 @@ async function open({ width, height, dpr = 2, reduce = false, save = false, deny
     await context.addInitScript(() =>
       Object.defineProperty(navigator, 'connection', { value: { saveData: true, addEventListener() {} } }),
     )
+  // CR-05: the resting layout must not arrive as a layout shift.
+  await context.addInitScript(() => {
+    window.shift = 0
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) if (!e.hadRecentInput) window.shift += e.value
+    }).observe({ type: 'layout-shift', buffered: true })
+  })
   const page = await context.newPage()
   page.setDefaultTimeout(30000)
   const requests = []
@@ -127,6 +134,7 @@ function heroState() {
     stillImg: box(hero.querySelector('.heroStill img')),
     motionImg: box(hero.querySelector('.motion img')),
     width: innerWidth,
+    shift: Number(window.shift.toFixed(4)),
   }
 }
 function diamondState() {
@@ -239,11 +247,12 @@ try {
       check(!after.posterOnly && !after.posterRest && after.control === 'Pause opening film', tag + ': playing state ' + JSON.stringify(after))
       if (mode === 'reduce') check(after.reveal === '1', tag + ': no reveal animation under reduced motion, --reveal ' + after.reveal)
       if (width <= 720) {
+        // The visible poster is the picture; its box moves with a transform and is clipped by the hero.
         const [, stillRight] = before.still,
-          [motionLeft, motionRight, motionWidth] = before.motion
+          [motionLeft, motionRight, motionWidth] = before.motionImg
         check(motionLeft >= stillRight - 1, `CR-05 ${width} ${mode}: poster starts after the still (${motionLeft} < ${stillRight})`)
-        check(motionRight <= width + 1 && motionWidth <= width * 0.5, `CR-05 ${width} ${mode}: poster within the right half ${JSON.stringify(before.motion)}`)
-        check(before.motionImg[0] >= motionLeft - 1 && before.motionImg[1] <= motionRight + 1, `CR-05 ${width} ${mode}: poster image inside its frame ${JSON.stringify(before.motionImg)}`)
+        check(motionRight <= width + 1 && motionWidth <= width * 0.5, `CR-05 ${width} ${mode}: poster within the right half ${JSON.stringify(before.motionImg)}`)
+        check(before.shift < 0.01, `CR-05 ${width} ${mode}: no layout shift into the resting layout (${before.shift})`)
         check(after.motion[2] >= width - 1, `CR-05 ${width} ${mode}: film plays full width ${JSON.stringify(after.motion)}`)
       }
       await context.close()
@@ -255,7 +264,7 @@ try {
     const s = await page.evaluate(heroState)
     report.filmDeny = s
     check(report.firstPlay === '__play NotAllowedError', 'the browser refused the first play() ' + report.firstPlay)
-    check(s.posterRest && s.control === 'Play opening film' && s.motion[0] >= s.still[1] - 1, 'CR-05 refused autoplay rests side by side ' + JSON.stringify(s))
+    check(s.posterRest && s.control === 'Play opening film' && s.motionImg[0] >= s.still[1] - 1 && s.shift < 0.01, 'CR-05 refused autoplay rests side by side ' + JSON.stringify(s))
     await context.close()
   }
   {

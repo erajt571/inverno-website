@@ -1772,11 +1772,13 @@ select {
     transform: translate3d(calc(6% * (1 - var(--reveal))), 0, 0);
   }
   /* CR-05: when the film will not start by itself, the poster sits beside the still instead
-     of under it, so the split never covers either subject. */
+     of under it, so the split never covers either subject. A transform and a narrower picture
+     move it there, so a late switch is not a layout shift. */
   .hero.posterRest .motion {
-    left: 52%;
-    width: auto;
-    transform: none;
+    transform: translate3d(52%, 0, 0);
+  }
+  .hero.posterRest .motion :is(img, video) {
+    width: 48%;
   }
   .hero .heroText {
     left: 6%;

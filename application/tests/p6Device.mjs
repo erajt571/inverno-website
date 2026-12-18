@@ -202,11 +202,22 @@ const finishedAt = (samples, goal) => {
   return i < 0 ? null : samples[i][0]
 }
 
+// Each part records an exception as a failure and the run goes on, so a negative control
+// reports every item.
+async function part(name, run) {
+  try {
+    await run()
+  } catch (e) {
+    failures.push(name + ': ' + String(e.message).split('\n')[0])
+  }
+}
+
 let failure
 try {
   // CR-01: conserve preferences keep the poster with the play control and request nothing
   // until the visitor presses it; the film then plays. CR-05: in that resting state the poster
   // sits beside the still on phones, never under it.
+  await part('CR-01 film', async () => {
   report.film = []
   for (const [width, height] of [[390, 844], [320, 640], [1440, 900]])
     for (const mode of ['reduce', 'save']) {
@@ -215,8 +226,8 @@ try {
       const before = await page.evaluate(heroState)
       before.clips = requests.filter((p) => p.startsWith('/clips/')).length
       await shot(page, `cr01-${width}-${mode}-poster`)
-      await page.locator('#play').click()
-      await page.waitForFunction(() => document.querySelector('#film').currentTime > 0.3, null, { timeout: 15000 }).catch(() => {})
+      if (before.control) await page.locator('#play').click()
+      await page.waitForFunction(() => document.querySelector('#film').currentTime > 0.3, null, { timeout: before.control ? 15000 : 1000 }).catch(() => {})
       const after = await page.evaluate(heroState)
       after.clips = requests.filter((p) => p.startsWith('/clips/')).length
       report.film.push({ width, mode, before, after })
@@ -257,9 +268,11 @@ try {
     check(s.time > 1 && !s.posterOnly && s.motion[2] >= 389, 'CR-01 normal autoplay plays full width ' + JSON.stringify(s))
     await context.close()
   }
+  })
 
   // CR-02/CR-04/DF-02: diamond. The right photograph mirrors the left (left + right = 2.82),
   // from 1.82 down to 1, for both crochet colours; progress follows scrolling at a capped rate.
+  await part('diamond', async () => {
   report.diamond = []
   const viewports = [
     ['390', 390, 844],
@@ -310,8 +323,10 @@ try {
     report.diamond.push(entry)
     await context.close()
   }
+  })
 
   // CR-03: company. Desktop pins the frames, which rise in turn; phones move about twice as far.
+  await part('CR-03 company desktop', async () => {
   report.company = []
   for (const [width, height] of [[1440, 900], [768, 1024]]) {
     const { page, context } = await open({ width, height })
@@ -336,6 +351,8 @@ try {
     check(done !== null && done <= 1800, `CR-04 company ${width}: finishes after the flick, ${done} ms`)
     await context.close()
   }
+  })
+  await part('CR-03 company phones', async () => {
   for (const [width, height] of [[390, 844], [320, 640]]) {
     const { page, context } = await open({ width, height })
     const top = await page.evaluate(() => document.querySelector('.study-323').getBoundingClientRect().top + scrollY)
@@ -356,8 +373,10 @@ try {
     check(!low.inlineHeight, `${tag}: phones are not pinned`)
     await context.close()
   }
+  })
 
   // Static presentations: reduced motion; landscape phones; company under Save-Data.
+  await part('static', async () => {
   report.static = []
   for (const [name, opts] of [
     ['reduce-390', { width: 390, height: 844, reduce: true }],
@@ -382,9 +401,11 @@ try {
     check(!c.inlineHeight && c.enter.every((e) => e === ''), `static ${name}: company ${JSON.stringify(c)}`)
     await context.close()
   }
+  })
 
   // DF-01: the arrows and the rest of the street text keep one place for all five pieces; the
   // co-ords colours sit to the right of the arrows and show only on the co-ords photograph.
+  await part('DF-01 street', async () => {
   report.street = []
   for (const [width, height] of [[390, 844], [320, 640], [1440, 900], [768, 1024]]) {
     const { page, context } = await open({ width, height })
@@ -428,6 +449,7 @@ try {
     await shot(page, `df01-${width}-coords`)
     await context.close()
   }
+  })
 
   // Favicon on both host names (served from public/ by the host; tests/router.php here).
   report.favicon = { shop: await http('/favicon.ico'), studio: await http('/favicon.ico', 'studio.inverno.test') }

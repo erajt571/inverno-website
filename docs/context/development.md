@@ -1769,3 +1769,22 @@ Planning snapshot: 606e259a46c64d1352ee3eeb1ee1dcee4dd02430
 Independent exact-head delta review of PR #14 at 208dbce, then Eraj's separate exact-head merge decision.
 
 Planning snapshot: f8fb49d7e5f89e57e3a37e6fde045750fb53162d
+
+## 2026-12-18 — PR #14 merged at the accepted head; portable pre-hosting development complete (Claude Code Opus, exclusive writer)
+
+- Read context/live a6869cadce487fd7c5f06992d0322cd524d80647 (protocol ca2dbcb, planning c48d371, development 354257b, studio f400979, architecture bc8774c, audit 4bbd80c, baseline e934e81). Approval: planning "2026-12-18 — PR #14 merge approved", after "PR #14 independent delta acceptance" (GPT).
+- Verified before the merge, all unchanged:
+  - PR #14 was open, with one commit.
+  - Head 208dbce8e24424d7a05930650d58aba7ac09f096, base main fd9ee99e6add63f14ca60f09d700bb252f5454ed, head tree 1fec34877ceeb3b3bb4a0515b55148535672325b.
+  - Foundation run 50218812660 (job 154881070012): completed, success, on head 208dbce. GitHub reported the PR mergeable and clean.
+- Merge: PR #14 was marked ready and merged with a merge commit, pinned to the head (`--match-head-commit 208dbce…`). It merged at 2026-12-18T03:51:23Z.
+- Main after the merge: 9472b4fbed9c5ea7f565c7285cdb329e5158deba (parents fd9ee99 and 208dbce), tree 1fec34877ceeb3b3bb4a0515b55148535672325b. That is the accepted tree. The local main was fast-forwarded to it, and the checkout is clean apart from the ignored local-only folders.
+- **Portable pre-hosting development is complete**, as Eraj recorded. No further implementation is in progress or proposed by the writer.
+- Retained, all open:
+  - Every external qualification gate: host procurement and G2 host checks (including GNU tar and coreutils on the host), devices (G3), owner facts and cutover (G4), and legal, payment, rights, activation and launch (G5).
+  - DNS, TLS and registrar verification for the domain.
+  - Trusted build and digest-record provenance, and the custodian-controlled deployment window.
+- The 58 decisions, D1–D6, Edition II and owner simplicity are unchanged. Continuity v2 is on standby.
+- Not done: deployment, procurement, real-data import, activation and commerce. The remote branch codex/p6-release-integrity is kept, not deleted. Next proposed work in planning: physical-device qualification and catalogue preparation, each needing its own approval.
+
+Planning snapshot: a6869cadce487fd7c5f06992d0322cd524d80647

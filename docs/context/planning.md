@@ -1113,3 +1113,7 @@ Eraj explicitly approves merging PR #14 at accepted head 208dbce8e24424d7a059306
 
 ## 2026-12-18 — Local device qualification scope
 Eraj confirms Android phone and development PC available, no iPhone currently available. Proceed with local Android/PC qualification only, using synthetic data and safe local network access. iPhone Safari, iOS Instagram, VoiceOver, actual iPhone media and final-domain/host-dependent checks remain open; no substitute acceptance. No source corrections, procurement, production deployment, real-data import or activation authorized. Record actual device/browser evidence and defects for separate approval.
+
+
+## 2026-12-18 — Device correction approval by reference
+Eraj explicitly approves the P6 device corrections in local-only/p6/device/handoff-prompt.md. GPT cannot inspect that local-only file or independently establish its exact contents; approval is recorded strictly by reference, not expanded or independently accepted. Claude must preserve the referenced scope, publish a sanitized itemized correction/evidence record, push a draft PR and verify exact-head hosted CI for independent review. No unrelated changes, merge, procurement, deployment, real-data import or activation authorized. Outstanding device and external gates remain open unless supported by actual evidence.

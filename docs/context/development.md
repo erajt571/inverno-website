@@ -1788,3 +1788,43 @@ Planning snapshot: f8fb49d7e5f89e57e3a37e6fde045750fb53162d
 - Not done: deployment, procurement, real-data import, activation and commerce. The remote branch codex/p6-release-integrity is kept, not deleted. Next proposed work in planning: physical-device qualification and catalogue preparation, each needing its own approval.
 
 Planning snapshot: a6869cadce487fd7c5f06992d0322cd524d80647
+
+## 2026-12-18 — P6 device-qualification corrections: draft PR #15 (ea5f130), hosted Foundation success; awaiting independent review (Claude Code Opus, exclusive writer)
+
+- Read context/live 50f0c55a2abac084efb91b40d43db47cb0128c56 (protocol ca2dbcb, planning 676f324, development ef0b8d0, studio f400979, architecture bc8774c, audit 4bbd80c, baseline e934e81). Rechecked before publishing: same revision and blobs.
+- Approval: planning "2026-12-18 — Device correction approval by reference". It approves the itemized storefront corrections in the local handoff (local-only/p6/device/handoff-prompt.md), a draft PR and exact-head CI. No merge, procurement, deployment, real-data import or activation.
+- Refs:
+  - Branch codex/p6-device-corrections from main 9472b4f, in a separate worktree. The main checkout and its running device stack were not touched.
+  - Draft PR #15, head ea5f130485a6113da1ff3c5830c8daf1b1edbaec.
+  - Commits: 93ff6cc (storefront corrections), 0fbb121 (harness), d4810e7 (CR-05 without a layout shift), ea5f130 (CR-06, server-side quoting).
+- Corrections:
+  - CR-01: Muted autoplay stays wherever the browser allows it. Under reduced motion, Save-Data or reduced data, or when autoplay is refused, the poster stays and the labelled play control is shown. No film is requested until it is pressed. No browser restriction is bypassed.
+  - CR-05: In that resting state on phones, the poster sits beside the still, so both photographs stay in frame. It moves there with a transform, so it is not a layout shift. A local probe measured CLS 0.2114 before the transform fix and 0.0004 after.
+  - CR-02: The right diamond image runs from 1.82 to 1 as the left runs from 1 to 1.82, for every colour, crochet 201 included.
+  - CR-03: Desktop pins the company frames, which rise in one after another. Phone movement is about twice what it was.
+  - CR-04: The pinned distance is 1.1 screen heights. Progress is time-smoothed with a capped rate and finishes about 1.1 s after a fast flick. Scrolling is never blocked. Reduced motion stays static.
+  - DF-01: The street arrows stay fixed for all five pieces. The co-ords colours sit to their right, so the layout does not move.
+  - DF-02: Root cause: Android Chrome applies text size as page zoom, so the viewport drops under 550 px and the static landscape rule applied. The static rule is now landscape only.
+  - Favicon: a neutral placeholder in public/.
+  - CR-06: The district drop-down and the area drop-down (only for a district with listed areas) both come from CHECKOUT_ZONES. A district may now map to a single zone. Matching ignores case, and an unlisted pair still gets an estimate. No zones or fees are supplied.
+- Verification (synthetic fixture, isolated loopback):
+  - p6Device.mjs (new): 390, 320 and 1440 px, reduced motion and Save-Data on and off, emulated 200 % and 257 % page zoom, landscape, 768 px. Pass. The negative control on main's files fails every item.
+  - StorefrontCommerceTest: 14 tests, pass. The negative control fails the new CR-06 test.
+  - Also passing: storefrontGuard (AG-01/02/03, plus a desktop CR-03 check), experience.mjs, visual.mjs (VISUAL_FILM=1, re-run after CR-05; initial bytes under 600 KB) and commerce.mjs (including the no-script purchase through the drop-downs).
+  - pint and phpstan: clean.
+  - Public JS: 7.18 kB gzip (budget 150 KB).
+  - Pinned regression: pass at ea5f130 (exit 0; pint, phpstan, typecheck, build, migrations, fixture-failure gate and all 11 PHPUnit groups, 318 tests).
+  - Foundation: run 50258369480 (job 155010551784) success on ea5f130.
+  - Gitleaks: no leaks on every commit.
+- Planning reconciliation required:
+  - DV-01/DV-02: the poster now shows the play control (CR-01).
+  - 04-03/OF-04: CR-06 adds whole-district zones. The verified Dhaka-city areas and REDX fees are still needed before activation.
+- Flagged for planning: Studio is left unchanged, by Eraj's decision. An order with an empty area shows an empty slot in its address line, and the Studio editor's Area field is still required.
+- Limits:
+  - 200 % text is emulated only. Reduced data can't be emulated. Battery saver is covered only through refused autoplay.
+  - The owner's focal points are kept: the left still's face touches the split.
+  - No-JS portrait shows the right diamond image at 1.82.
+- Not done: merge, deployment, procurement, real data, activation, promotion. G2–G5 stay open.
+- Next: independent review of the sanitized packet. After merge approval, Eraj re-checks only these items on the Pixel with local-only/p6/device/start.ps1.
+
+Planning snapshot: 50f0c55a2abac084efb91b40d43db47cb0128c56

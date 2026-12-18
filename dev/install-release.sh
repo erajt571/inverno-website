@@ -1,34 +1,72 @@
 #!/bin/sh
 # P6 host-side release staging (docs/p6-deployment.md). Run on the qualified host by the technical
 # custodian, only after the owner's explicit approval to deploy that exact commit:
-#   INVERNO_APPROVED_COMMIT=<commit> sh install-release.sh <base> <artifact.tar.gz> [--switch]
-# <base> holds releases/, shared/.env and shared/storage. Without --switch the release is only
-# verified and staged next to the live one, and the read-only host probe runs from it; nothing live
-# changes. --switch repoints <base>/current at it, which is the deployment itself: run it only inside
-# the approved window, after the verified backup, maintenance mode and migrations (deployment doc).
+#   INVERNO_APPROVED_COMMIT=<commit> INVERNO_APPROVED_TREE=<tree> INVERNO_TRUSTED_SHA256=<digest> \
+#     sh install-release.sh <base> <artifact.tar.gz> [--switch]
+# The trusted digest is the archive SHA-256 recorded with the approval, typed from that record: never
+# copied from the .sha256 file that travels with the archive. <base> holds releases/, shared/.env and
+# shared/storage. Every run verifies the archive before unpacking it and installs a fresh release
+# folder, releases/<commit>-<UTC time>; an existing path there is refused, never reused. Without
+# --switch the release is only staged next to the live one and the read-only host probe runs from
+# it; nothing live changes. --switch repoints <base>/current at the release this run just verified,
+# which is the deployment itself: run it only inside the approved window, after the verified backup,
+# maintenance mode and migrations (deployment doc). Any refusal leaves current unchanged.
 set -eu
-base=${1:?usage: install-release.sh <base> <artifact.tar.gz> [--switch]}
-artifact=${2:?usage: install-release.sh <base> <artifact.tar.gz> [--switch]}
+usage='usage: install-release.sh <base> <artifact.tar.gz> [--switch]'
+artifact=${2:?$usage}
 approved=${INVERNO_APPROVED_COMMIT:?set INVERNO_APPROVED_COMMIT to the exact approved commit}
+tree=${INVERNO_APPROVED_TREE:?set INVERNO_APPROVED_TREE to the approved commit tree}
+trusted=${INVERNO_TRUSTED_SHA256:?set INVERNO_TRUSTED_SHA256 to the archive digest recorded with the approval}
 refuse() { echo "Refused: $1" >&2; exit 2; }
-echo "$approved" | grep -Eq '^[0-9a-f]{40}$' || refuse 'INVERNO_APPROVED_COMMIT must be a full commit id'
-test -f "$base/shared/.env" && test -d "$base/shared/storage" || refuse "$base/shared/.env or $base/shared/storage is missing"
-(cd "$(dirname "$artifact")" && sha256sum -c "$(basename "$artifact").sha256") || refuse 'artifact checksum'
-stage="$base/releases/.staging-$$"
-mkdir -p "$base/releases"
-mkdir "$stage"
-trap 'rm -rf "$stage"' EXIT
-tar -xzf "$artifact" -C "$stage"
-commit=$(sed -n 's/^{"commit":"\([0-9a-f]\{40\}\)".*/\1/p' "$stage/RELEASE.json")
-test "$commit" = "$approved" || refuse "the artifact is $commit, not the approved commit"
-(cd "$stage" && sha256sum -c --quiet SHA256SUMS) || refuse 'a file in the artifact does not match SHA256SUMS'
-dest="$base/releases/$commit"
-if [ ! -e "$dest" ]; then
-    rm -rf "$stage/storage"
-    ln -s "$base/shared/storage" "$stage/storage"
-    ln -s "$base/shared/.env" "$stage/.env"
-    mv "$stage" "$dest"
-fi
+echo "$approved" | grep -Eqx '[0-9a-f]{40}' || refuse 'INVERNO_APPROVED_COMMIT must be a full commit id'
+echo "$tree" | grep -Eqx '[0-9a-f]{40}' || refuse 'INVERNO_APPROVED_TREE must be a full tree id'
+echo "$trusted" | grep -Eqx '[0-9a-f]{64}' || refuse 'INVERNO_TRUSTED_SHA256 must be 64 lowercase hex'
+base=$(cd "${1:?$usage}" && pwd -P) || refuse "$1 is not a folder"
+# The shared files and releases/ are real paths, never links that alias somewhere else.
+test -f "$base/shared/.env" && test ! -L "$base/shared/.env" || refuse 'shared/.env must be a regular file'
+test -d "$base/shared/storage" && test ! -L "$base/shared/storage" || refuse 'shared/storage must be a folder'
+test ! -L "$base/releases" || refuse 'releases/ is a link'
+test -d "$base/releases" || mkdir "$base/releases" || refuse 'releases/ cannot be created'
+test ! -e "$base/current.next" && test ! -L "$base/current.next" || refuse 'current.next already exists'
+test -f "$artifact" || refuse "$artifact is not a file"
+work="$base/releases/.staging-$$"
+mkdir "$work" || refuse "$work already exists"
+trap 'rm -rf "$work"' EXIT
+trap 'exit 2' HUP INT TERM
+# Verify a private copy, so the bytes checked are the bytes unpacked.
+cp "$artifact" "$work/artifact.tar.gz"
+test "$(sha256sum "$work/artifact.tar.gz" | cut -c1-64)" = "$trusted" || refuse 'the archive does not match the trusted digest'
+test "$(cat "$artifact.sha256" 2>/dev/null)" = "$trusted  $(basename "$artifact")" || refuse 'the .sha256 file does not match the trusted digest'
+# Only plain files and folders, with relative names that stay inside the release.
+tar -tvzf "$work/artifact.tar.gz" > "$work/list" || refuse 'the archive cannot be listed'
+! grep -qv '^[-d]' "$work/list" || refuse 'the archive holds a link or special file'
+tar -tzf "$work/artifact.tar.gz" > "$work/names"
+! grep -Eq '^/|(^|/)\.\.(/|$)' "$work/names" || refuse 'the archive holds an absolute or parent path'
+mkdir "$work/release"
+tar -xzf "$work/artifact.tar.gz" -C "$work/release" --no-same-owner
+release="$work/release"
+test -z "$(find "$release" ! -type f ! -type d)" || refuse 'the release holds a link or special file'
+test -f "$release/RELEASE.json" && test -f "$release/SHA256SUMS" || refuse 'RELEASE.json or SHA256SUMS is missing'
+identity=$(sed -n 's/^{"commit":"\([0-9a-f]\{40\}\)","tree":"\([0-9a-f]\{40\}\)",.*/\1 \2/p' "$release/RELEASE.json")
+test "$identity" = "$approved $tree" || refuse "the release is ${identity:-unidentified}, not commit $approved tree $tree"
+# SHA256SUMS lists exactly the files present, each with a matching digest.
+! grep -Evq '^[0-9a-f]{64}  \./' "$release/SHA256SUMS" || refuse 'SHA256SUMS has an unexpected line'
+cut -c67- "$release/SHA256SUMS" | LC_ALL=C sort > "$work/listed"
+(cd "$release" && find . -type f ! -name SHA256SUMS | LC_ALL=C sort) > "$work/present"
+cmp -s "$work/listed" "$work/present" || refuse 'the files present differ from SHA256SUMS'
+(cd "$release" && sha256sum -c --quiet SHA256SUMS) || refuse 'a file in the release does not match SHA256SUMS'
+# The only links: .env and storage, to the shared copies.
+test ! -e "$release/.env" || refuse 'the release ships a .env'
+rm -rf "$release/storage"
+ln -s "$base/shared/storage" "$release/storage"
+ln -s "$base/shared/.env" "$release/.env"
+test "$(find "$release" -type l | LC_ALL=C sort)" = "$(printf '%s\n' "$release/.env" "$release/storage")" \
+    && test "$(readlink "$release/.env")" = "$base/shared/.env" \
+    && test "$(readlink "$release/storage")" = "$base/shared/storage" || refuse 'the shared links are not as intended'
+name="$approved-$(date -u +%Y%m%dT%H%M%SZ)"
+dest="$base/releases/$name"
+test ! -e "$dest" && test ! -L "$dest" || refuse "releases/$name already exists"
+mv -T "$release" "$dest" || refuse "releases/$name could not be created"
 echo "Staged $dest"
 # A probe that reports a gap or cannot run (exit not 0) blocks --switch: current stays as it was.
 probe=0
@@ -36,8 +74,8 @@ probe=0
 test "$probe" -eq 0 || echo 'The probe reported gaps: resolve each before switching.'
 if [ "${3:-}" = --switch ]; then
     test "$probe" -eq 0 || refuse "the host probe failed (exit $probe); current is unchanged"
-    grep -qx "APP_RELEASE=$commit" "$base/shared/.env" || refuse 'shared/.env must set APP_RELEASE to this commit first'
-    ln -sfn "releases/$commit" "$base/current.next"
+    grep -qx "APP_RELEASE=$approved" "$base/shared/.env" || refuse 'shared/.env must set APP_RELEASE to this commit first'
+    ln -s "releases/$name" "$base/current.next"
     mv -T "$base/current.next" "$base/current"
-    echo "current -> releases/$commit"
+    echo "current -> releases/$name"
 fi

@@ -20,11 +20,13 @@ DNS for both application names stays DNS-only by default, with TLS at the origin
 
 ```
 ~/inverno/
-  releases/<commit>/     one unpacked artifact per release (read-only once staged)
-  shared/.env            from application/.env.production.example, real values from the secret store
-  shared/storage/        storage/ for every release: private media, logs, framework cache
-  current -> releases/<commit>
+  releases/<commit>-<UTC time>/   one freshly verified artifact per install run (read-only once staged)
+  shared/.env            a regular file from application/.env.production.example, real values from the secret store
+  shared/storage/        a real folder: storage/ for every release (private media, logs, framework cache)
+  current -> releases/<commit>-<UTC time>
 ```
+
+`releases/`, `shared/.env` and `shared/storage` must be real paths, not links: the installer refuses a link at any of them.
 
 The document root for both host names is `~/inverno/current/public`. If the panel cannot point a domain outside `public_html`, replace `public_html` with a link to `~/inverno/current/public`, and first confirm that the host follows links there. `.env`, `storage/`, `BACKUP_PATH` and every release folder stay outside the document root.
 
@@ -40,15 +42,20 @@ sh dev/release.sh <commit>
 
 It builds that commit's committed `application/` folder, never the working tree, in the pinned image (PHP 8.4.28, Node 24.24.0, npm 11.21.3). It installs the locked Composer packages without development packages and runs the platform and security audits, builds the assets, and removes `node_modules`, tests and every `.env` file. The output is `local-only/releases/inverno-<12 hex>.tar.gz` and its `.sha256`. Inside the archive, `RELEASE.json` names the commit, tree, runtime versions and lockfile hashes, and `SHA256SUMS` lists every file. Nothing is uploaded.
 
+The script ends by printing the commit, the tree and the archive's SHA-256. Record all three with the owner's approval for that exact commit, somewhere that does not travel with the archive. That recorded SHA-256 is the **trusted digest**. The `.sha256` file next to the archive is only a transfer check: it moves with the archive, so whoever can change one can change the other.
+
 ## 4. Stage on the host
 
-Copy the archive, its `.sha256` and `dev/install-release.sh` to the host over SSH or SFTP. Then:
+Copy the archive, its `.sha256` and `dev/install-release.sh` to the host over SSH or SFTP. Then run the following, typing the commit, tree and digest from the approval record, never from the copied `.sha256`:
 
 ```sh
-INVERNO_APPROVED_COMMIT=<commit> sh install-release.sh ~/inverno inverno-<12 hex>.tar.gz
+INVERNO_APPROVED_COMMIT=<commit> INVERNO_APPROVED_TREE=<tree> INVERNO_TRUSTED_SHA256=<digest> \
+  sh install-release.sh ~/inverno inverno-<12 hex>.tar.gz
 ```
 
-It refuses unless the archive's checksum, every file in `SHA256SUMS` and the commit in `RELEASE.json` match the approved commit. It unpacks into `releases/<commit>`, links the shared `.env` and `storage/`, and runs `php artisan ops:probe` from the new release. The live release is not touched. If `releases/<commit>` already exists, it is reused as it is, without re-verification (an open integrity concern, see the P6 development record).
+Before unpacking anything, it copies the archive to a private staging folder. It refuses unless that copy's SHA-256 equals the trusted digest and the `.sha256` file agrees with it. It also refuses an archive that holds a link, a special file, an absolute path or a `..` path. After unpacking, it refuses unless `RELEASE.json` names exactly the approved commit and tree, the files present are exactly those in `SHA256SUMS` and each one matches, and no `.env` ships in the archive. It then links the shared `.env` and `storage/` and checks that these two links, pointing at the shared copies, are the only links in the release.
+
+Each run installs a fresh folder, `releases/<commit>-<UTC time>`, and prints its path. It never reuses a release. If that path or `current.next` already exists in any form, including a dangling link, it refuses. Once the release is verified, it runs `php artisan ops:probe` from the new folder. The live release is not touched. On any refusal the staging folder is removed and `current` is unchanged (`dev/install-release-test.sh`). Remove old release folders by hand once they are no longer a rollback target.
 
 ## 5. Read-only host probe (HO-02, HO-06, RS-04)
 
@@ -82,8 +89,8 @@ In the approved window, in this order:
 
 1. Run `ops:backup`, then verify it off the server with `ops:restore --verify-only` (P5A section 10).
 2. Run `php artisan down` from the current release.
-3. Run `php artisan migrate --force` from the staged release, with the migration user's credentials supplied for that command only.
-4. Set `APP_RELEASE=<commit>` in `shared/.env`. Then run `INVERNO_APPROVED_COMMIT=<commit> sh install-release.sh ~/inverno <archive> --switch`, which repoints `current` in one rename. It refuses, and leaves `current` unchanged, if the probe reports a gap or cannot run (`dev/install-release-test.sh`).
+3. Run `php artisan migrate --force` from the release staged in section 4, with the migration user's credentials supplied for that command only.
+4. Set `APP_RELEASE=<commit>` in `shared/.env`. Then run the section 4 command again with `--switch` at the end. It verifies the same archive again, installs another fresh folder and repoints `current` at that folder, the one it has just verified, in one rename. It refuses, and leaves `current` unchanged, if any section 4 check fails or the probe reports a gap or cannot run (`dev/install-release-test.sh`).
 5. Run `php artisan config:cache` and `php artisan up` from `current`.
 6. Check `/health` (200), `php artisan ops:status` and `php artisan ops:probe`. From outside, run `curl -sS -o /dev/null -w '%{http_version} %{http_code}\n' https://getinverno.com/health`.
 
@@ -91,7 +98,7 @@ Checkout stays closed (`CHECKOUT_ENABLED=false`) until commerce activation (LG-0
 
 ## 9. Rollback
 
-If no migration ran, repoint `current` at the previous release in one rename (`ln -sfn releases/<previous> ~/inverno/current.next && mv -T ~/inverno/current.next ~/inverno/current`). Then set `APP_RELEASE` back and rerun `config:cache`. If a migration ran, follow P5A section 12.4: prefer a forward fix, or restore the pre-deploy backup into a new database. Never run `migrate:rollback` on populated data.
+If no migration ran, repoint `current` at the previous release folder in one rename (`ln -s releases/<previous folder> ~/inverno/current.next && mv -T ~/inverno/current.next ~/inverno/current`). Then set `APP_RELEASE` back and rerun `config:cache`. If a migration ran, follow P5A section 12.4: prefer a forward fix, or restore the pre-deploy backup into a new database. Never run `migrate:rollback` on populated data.
 
 ## 10. Still gated
 

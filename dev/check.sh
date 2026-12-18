@@ -26,6 +26,7 @@ vendor/bin/phpunit --no-configuration "$fixture/FailureTest.php" > "$fixture/out
 test "$result" -eq 1
 grep -q 'Failures: 1' "$fixture/output"
 echo 'Intentional failing assertion correctly rejected (1).'
-# P6: a failed host probe blocks install-release.sh --switch and leaves current unchanged.
+# P6: install-release.sh switches only to a freshly verified release (trusted digest, identity, contents,
+# destinations, links, probe) and leaves current unchanged on every refusal.
 sh /checks/install-release-test.sh
 sh /checks/test.sh

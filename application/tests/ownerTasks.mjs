@@ -11,6 +11,13 @@ import { writeFileSync } from 'node:fs'
 import { inspect, enforce } from './a11y.mjs'
 import { provenance, settle } from './provenance.mjs'
 
+// P6 CR-06: district and area are drop-downs; pick the option case-insensitively.
+async function choose(select, text) {
+  const value = await select.evaluate((s, t) => [...s.options].find((o) => o.value.toLowerCase() === t.toLowerCase())?.value, text)
+  assert.ok(value !== undefined, 'no option ' + text)
+  await select.selectOption(value)
+}
+
 export async function journey({ page, browser, studioOrigin, shopOrigin, viewport, width, skus, errors, httpFailures, wireOriginRoute, shotDir }) {
   const record = provenance('owner-tasks-' + width, process.env.P5B_FIXTURE ? JSON.parse(process.env.P5B_FIXTURE) : { bridge: 'tests/p4e2b2-bridge.php reset + seed_products' })
   const results = [],
@@ -75,7 +82,8 @@ export async function journey({ page, browser, studioOrigin, shopOrigin, viewpor
   await guest.locator('[name="contact[name]"]').waitFor()
   await check(guest, 'checkout')
   for (const [field, value] of Object.entries({ name: 'Fixture Guest', phone: '01700000000', district: 'Dhaka', area: 'Gulshan', address: 'Test lane 1' }))
-    await guest.locator('[name="contact[' + field + ']"]').fill(value)
+    if (field === 'district' || field === 'area') await choose(guest.locator('[name="contact[' + field + ']"]'), value)
+    else await guest.locator('[name="contact[' + field + ']"]').fill(value)
   await guest.locator('.agreement input:enabled').waitFor()
   await guest.locator('.agreement input').check()
   await guest.locator('#place').click()

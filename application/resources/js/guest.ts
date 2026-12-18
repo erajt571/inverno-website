@@ -198,7 +198,25 @@ function checkout(form: HTMLFormElement) {
     timer = window.setTimeout(refresh, 450)
   }
   form.hidden = false
-  coupon.oninput = field('area').oninput = field('district').oninput = revise
+  // P6 CR-06: ask for an area only when the chosen district lists areas.
+  const district = field('district') as unknown as HTMLSelectElement
+  const area = field('area') as unknown as HTMLSelectElement
+  const groups = [...area.querySelectorAll('optgroup')]
+  function areas() {
+    const group = groups.find((g) => g.label === district.value)
+    const options = group ? [...group.children].map((o) => o.cloneNode(true)) : []
+    const keep = area.value
+    area.replaceChildren(new Option('Choose area', ''), ...options)
+    area.value = options.some((o) => (o as HTMLOptionElement).value === keep) ? keep : ''
+    area.required = !!group
+    find('areaField').hidden = !group
+  }
+  areas()
+  coupon.oninput = area.oninput = revise
+  district.oninput = () => {
+    areas()
+    revise()
+  }
   window.addEventListener('storage', () => {
     if (!same()) revise()
   })
@@ -207,7 +225,7 @@ function checkout(form: HTMLFormElement) {
   function busy(active: boolean) {
     submitting = active
     form
-      .querySelectorAll<HTMLInputElement>('input,textarea')
+      .querySelectorAll<HTMLInputElement>('input,textarea,select')
       .forEach((el) => (el.disabled = active))
     place.disabled = active
     place.textContent = active ? 'Submitting…' : 'Submit order ↗'

@@ -31,10 +31,11 @@ final class Checkout
             return false;
         }
         foreach ($zones as $district => $areas) {
-            if (! is_string($district) || ! trim($district) || ! is_array($areas) || ! $areas) {
+            // A district maps to one zone, or to its verified areas (P6 CR-06).
+            if (! is_string($district) || ! trim($district) || ! (in_array($areas, ['inside', 'outside'], true) || is_array($areas) && $areas)) {
                 return false;
             }
-            foreach ($areas as $area => $zone) {
+            foreach (is_array($areas) ? $areas : [] as $area => $zone) {
                 if (! is_string($area) || ! trim($area) || ! in_array($zone, ['inside', 'outside'], true)) {
                     return false;
                 }
@@ -51,10 +52,49 @@ final class Checkout
         foreach (['district', 'area'] as $field) {
             $value = $address[$field] ?? '';
             abort_unless(is_string($value) && mb_strlen($value) <= 120, 422);
-            $keys[] = mb_strtolower(trim((string) preg_replace('/\s+/u', ' ', $value)));
+            $keys[] = self::normal($value);
         }
-        $match = config('commerce.zones')[$keys[0]][$keys[1]] ?? null;
+        $match = self::find(config('commerce.zones'), $keys[0]);
+        $match = is_array($match) ? self::find($match, $keys[1]) : $match;
 
         return is_string($match) ? (Zone::tryFrom($match) ?? Zone::Unknown) : Zone::Unknown;
+    }
+
+    // A district with one zone needs no area.
+    public static function whole(string $district): bool
+    {
+        return is_string(self::find(config('commerce.zones'), self::normal($district)));
+    }
+
+    /**
+     * Districts as the operator wrote them, each with its listed areas (none when the whole district has one zone).
+     *
+     * @return array<string,list<string>>
+     */
+    public static function choices(): array
+    {
+        $zones = config('commerce.zones');
+        $choices = [];
+        foreach (is_array($zones) ? $zones : [] as $district => $areas) {
+            $choices[(string) $district] = is_array($areas) ? array_map('strval', array_keys($areas)) : [];
+        }
+
+        return $choices;
+    }
+
+    private static function normal(string $name): string
+    {
+        return mb_strtolower(trim((string) preg_replace('/\s+/u', ' ', $name)));
+    }
+
+    private static function find(mixed $map, string $key): mixed
+    {
+        foreach (is_array($map) ? $map : [] as $name => $value) {
+            if (self::normal((string) $name) === $key) {
+                return $value;
+            }
+        }
+
+        return null;
     }
 }

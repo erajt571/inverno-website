@@ -68,7 +68,7 @@
   font-size: 13px;
   line-height: 1.45;
 }
-.folio :is(input:not([type='checkbox']), textarea) {
+.folio :is(input:not([type='checkbox']), textarea, select) {
   display: block;
   width: 100%;
   border: 0;
@@ -84,7 +84,7 @@
   resize: vertical;
   scroll-margin-block: 28px;
 }
-.folio textarea:focus-visible {
+.folio :is(textarea, select):focus-visible {
   outline: 2px solid var(--wine);
 }
 .folio .agreement {

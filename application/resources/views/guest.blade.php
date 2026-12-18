@@ -28,9 +28,21 @@
 @if(!isset($quote))<a class="quickTotal" href="#review" hidden></a>@endif
 <div class="fields">
 @foreach(['name'=>['Full name','name',100],'phone'=>['Mobile number','tel',32],'district'=>['District','address-level1',80],'area'=>['Area','address-level2',120],'address'=>['Street, house and apartment','street-address',500],'note'=>['Order note (optional)','off',500]] as $field=>[$label,$auto,$max])
-<label class="{{ in_array($field,['area','district'])?'':'wide' }}">{{ $label }}
+<label class="{{ in_array($field,['area','district'])?'':'wide' }}" @if($field==='area') id="areaField" @endif>{{ $label }}
 @php($value = is_string($contact[$field]??null) ? $contact[$field] : '')
-@if($max===500)
+@php($zones = \App\Orders\Checkout::choices())
+{{-- P6 CR-06: choices come from CHECKOUT_ZONES; only a district with listed areas asks for one. --}}
+@if($field==='district')
+<select name="contact[district]" autocomplete="{{ $auto }}" required>
+<option value="">Choose district</option>
+@foreach($zones as $name=>$areas)<option value="{{ $name }}" @selected(mb_strtolower($value)===mb_strtolower($name))>{{ $name }}</option>@endforeach
+</select>
+@elseif($field==='area')
+<select name="contact[area]" autocomplete="{{ $auto }}">
+<option value="">Not needed for other districts</option>
+@foreach(array_filter($zones) as $name=>$areas)<optgroup label="{{ $name }}">@foreach($areas as $area)<option value="{{ $area }}" @selected(mb_strtolower($value)===mb_strtolower($area))>{{ $area }}</option>@endforeach</optgroup>@endforeach
+</select>
+@elseif($max===500)
 <textarea rows="2" name="contact[{{ $field }}]" autocomplete="{{ $auto }}" maxlength="{{ $max }}" @required($field!=='note')>{{ $value }}</textarea>
 @else
 <input name="contact[{{ $field }}]" value="{{ $value }}" autocomplete="{{ $auto }}" maxlength="{{ $max }}" required @if($field==='phone') type="tel" placeholder="01… or +880…" @endif>

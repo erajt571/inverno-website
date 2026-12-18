@@ -1828,3 +1828,30 @@ Planning snapshot: a6869cadce487fd7c5f06992d0322cd524d80647
 - Next: independent review of the sanitized packet. After merge approval, Eraj re-checks only these items on the Pixel with local-only/p6/device/start.ps1.
 
 Planning snapshot: 50f0c55a2abac084efb91b40d43db47cb0128c56
+
+## 2026-12-18 — PR #15 merged at the approved head; device stack updated for the owner's recheck (Claude Code Opus, exclusive writer)
+
+- Read context/live 7d67b76321a0fc18233a9196ff6c47566ae58fd1 (protocol ca2dbcb, planning f163c72, development fe1157b, studio f400979, architecture bc8774c, audit 4bbd80c, baseline e934e81).
+- Approval: planning "2026-12-18 — PR #15 owner-directed merge approval and reconciliation". Eraj approved the merge without further corrections or independent review of the flagged items. Per planning, this is not independent technical acceptance.
+- Planning reconciled:
+  - CR-01: the play control under conserve preferences is accepted.
+  - CR-06: zones may be whole-district or area-specific; unmapped addresses stay estimates.
+  - Studio: the Area/empty-address item is deferred without correction.
+  - OF-04 stays open: no actual zones or fees.
+- Verified before the merge, all unchanged:
+  - PR #15 was open with 4 commits.
+  - Head ea5f130485a6113da1ff3c5830c8daf1b1edbaec, base main 9472b4fbed9c5ea7f565c7285cdb329e5158deba, head tree fe2e66bcc494337af0321b49bb1506cd65ece42c.
+  - Foundation run 50258369480 (job 155010551784): success on ea5f130. GitHub reported the PR mergeable and clean.
+- Merge:
+  - PR #15 was marked ready and merged with a merge commit, pinned to the head (`--match-head-commit ea5f130…`), at 2026-12-18T09:04:25Z.
+  - Main is now b982cdb4fbf85da6c13c3a8abf3dd0479c5a919a (parents 9472b4f and ea5f130), tree fe2e66bcc494337af0321b49bb1506cd65ece42c, the approved tree.
+  - The local main was fast-forwarded and is clean apart from the ignored local-only folders.
+- Local device stack (synthetic data only):
+  - Updated in place: the committed main tree, plus the build from the verified ea5f130 build (manifest f18b757…).
+  - Caches were rebuilt and the app container restarted. No migrations were pending.
+  - The synthetic database, synthetic keys and the existing Studio passkey were kept.
+  - Smoke checks on loopback: favicon 200 on both hosts; the new film control, company pin, street row and checkout drop-downs are present; Studio sign-in 200.
+- Recheck by Eraj, corrected items only: CR-01 to CR-06, DF-01, DF-02 and the favicon. Run local-only/p6/device/start.ps1 on the current network, then desktop.ps1 for the PC.
+- Not done: production deployment, procurement, real-data import, activation and commerce. G2–G5 and every other qualification gate stay open. The remote branch codex/p6-device-corrections is kept.
+
+Planning snapshot: 7d67b76321a0fc18233a9196ff6c47566ae58fd1

@@ -1109,3 +1109,7 @@ GPT inspected actual PR #14 installer/test/runbook changes and release builder, 
 
 ## 2026-12-18 — PR #14 merge approved
 Eraj explicitly approves merging PR #14 at accepted head 208dbce8e24424d7a05930650d58aba7ac09f096, base fd9ee99e6add63f14ca60f09d700bb252f5454ed, tree 1fec34877ceeb3b3bb4a0515b55148535672325b, successful Foundation run 50218812660, conditional on unchanged head/base/tree and CI. Close portable pre-hosting development after verified merge. Next proposed work is physical-device qualification and catalogue preparation; no additional implementation, procurement, deployment, real-data import or activation authorized. All external qualification gates retained.
+
+
+## 2026-12-18 — Local device qualification scope
+Eraj confirms Android phone and development PC available, no iPhone currently available. Proceed with local Android/PC qualification only, using synthetic data and safe local network access. iPhone Safari, iOS Instagram, VoiceOver, actual iPhone media and final-domain/host-dependent checks remain open; no substitute acceptance. No source corrections, procurement, production deployment, real-data import or activation authorized. Record actual device/browser evidence and defects for separate approval.

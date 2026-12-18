@@ -1714,3 +1714,58 @@ Planning snapshot: abe6ce1c4a771f9404c5270c055e0c37277d593c
 Planning snapshot: 606e259a46c64d1352ee3eeb1ee1dcee4dd02430
 
 Planning snapshot: 606e259a46c64d1352ee3eeb1ee1dcee4dd02430
+
+## 2026-12-18 — P6 final portable release-integrity correction: draft PR #14 (208dbce), hosted Foundation success; awaiting independent exact-head review (Claude Code Opus, exclusive writer)
+
+- Read context/live f8fb49d7e5f89e57e3a37e6fde045750fb53162d (protocol ca2dbcb, planning 957a25f, development eefcd33, studio f400979, architecture bc8774c, audit 4bbd80c, baseline e934e81). Rechecked before publication: unchanged.
+- Approval: planning "2026-12-18 — Final portable release-integrity correction approved" (f8fb49d) and Eraj's instruction for this checkpoint. Main verified at fd9ee99e6add63f14ca60f09d700bb252f5454ed (PR #13 merged).
+- Refs: draft PR #14, branch codex/p6-release-integrity, head 208dbce8e24424d7a05930650d58aba7ac09f096 (tree 1fec34877ceeb3b3bb4a0515b55148535672325b), base fd9ee99 (tree b5af789), one commit. Files: `dev/install-release.sh`, `dev/install-release-test.sh`, `dev/check.sh` (comment only), `docs/p6-deployment.md`. No application code changed.
+
+### Correction
+
+- **Trusted digest.** `INVERNO_TRUSTED_SHA256` (64 lowercase hex) is required. It is typed from the approval record, never from the `.sha256` that travels with the archive. A private copy of the archive must hash to it, and the sidecar must agree, before anything is listed or unpacked.
+- **Identity.** `INVERNO_APPROVED_TREE` is required. `RELEASE.json` must begin with exactly the approved commit and tree.
+- **Safe extraction and contents.** The archive listing must hold only regular files and folders, with no absolute or `..` names. After unpacking it is checked again for links and special files. The files present must equal the `SHA256SUMS` list and each must match. A shipped `.env` is refused.
+- **Shared links.** `shared/.env` must be a regular file and `shared/storage` a real folder, neither a link. After linking, `.env` and `storage` must be the only links in the release, pointing at the shared paths. The base is resolved with `pwd -P`, so the links are absolute.
+- **Destinations.** Every run installs a fresh `releases/<commit>-<UTC time>`. It refuses any existing path there or at `current.next`, dangling links included, and a link at `releases/`. It moves the folder with `mv -T`, after a pre-check. `--switch` targets only the folder this run has just verified. The previous reuse of an existing `releases/<commit>` is removed.
+- **Unchanged.** The failed-probe refusal and the `APP_RELEASE` check. Every refusal leaves `current` unchanged and removes the staging folder.
+- **Runbook** (`docs/p6-deployment.md`). How the commit, tree and digest printed by `dev/release.sh` are recorded with the approval. The new command. The fresh folder for each run. Migrate from the section 4 folder, then switch with a fresh verified one. Rollback names a release folder.
+
+### Verification
+
+- **Focused**, in the pinned image (`docker build -q dev`), all 26 cases of `dev/install-release-test.sh` pass. Each refusal case also checks that `current` is unchanged, that no staging folder is left, and, where the probe was not reached, that no release folder was created.
+  - Trusted digest: missing, malformed, incorrect.
+  - Tampering: the artifact with its original sidecar; the artifact and sidecar replaced together; the sidecar alone; no sidecar.
+  - Identity: wrong approved tree; wrong commit or tree in `RELEASE.json`.
+  - Contents: an unlisted file, an altered file, a shipped `.env`, a symlink entry, an absolute entry.
+  - Destinations: an existing folder, a dangling link, a link to a release; a pre-existing `current.next`, left as it was; linked `releases/`, `shared/storage` and `shared/.env`.
+  - Probe: exit 1 and exit 127 with `--switch` are refused; a failed probe without `--switch` only stages.
+  - Control: a successful switch, with both shared links checked.
+- **Negative controls** (same suite):
+  - main's installer: fails case 1 (exit 0 with no digest);
+  - destination pre-check removed: fails case 16 (exit 0 onto an existing empty folder);
+  - `current.next` check removed: fails case 19;
+  - both link checks around extraction removed: still refused, by the shared-link check. That layer is not tested independently.
+- `sh -n` is clean on both scripts. The full pinned pipeline was not rerun locally.
+- **Hosted Foundation** at the exact head: run 50218812660, job 154881070012, success. It checked out merge 44c060a (fd9ee99 + 208dbce), whose tree 1fec348 is identical to the head tree.
+  - The log shows all 26 installer cases and the closing line.
+  - PHPUnit: 13 OK processes, 332 tests and 34,762 assertions, including the standalone restore-safety step. The peak was 123.0 MB in the main group.
+  - Secret scan: no leaks, with the synthetic credential rejected (42). Gitleaks was also clean in the commit hook.
+- **Review evidence (local-only, not in Git):** `local-only/p6/release-integrity/` holds:
+  - `pr14.diff` (sha256 df7ca6b3e5f1…);
+  - `focused-test.log`;
+  - `ci-50218812660.log` (sha256 4790ad1bcfa2…);
+  - `review.md` (manifest and focus).
+
+### Limits
+
+- Synthetic portable checks only. It has not been run on a host, and it relies on GNU tar, coreutils `mv -T` and `sha256sum`. A host must provide them (G2).
+- A SIGKILL can still leave a `releases/.staging-*` folder (no trap runs). A probe-failed fresh folder stays as staged, but `current` never points at it.
+- The trusted digest's independence depends on the custodian's recording practice: owner approval stating the digest, kept apart from the transferred files.
+- Not done: merge, deployment, procurement, real data, activation and commerce. All P6 qualification gates, the 58 decisions, D1–D6, Edition II and owner simplicity are untouched. Continuity v2 is on standby.
+
+### Next
+
+Independent exact-head delta review of PR #14 at 208dbce, then Eraj's separate exact-head merge decision.
+
+Planning snapshot: f8fb49d7e5f89e57e3a37e6fde045750fb53162d

@@ -1875,3 +1875,13 @@ Planning snapshot: 5f859e4c095ba32e6b42844eadcc3d5d0c6369a5
 - Static inspection only. No tests rerun, no source changes, and no provider contacted or deployment performed.
 
 Planning snapshot: b5a684eb0777d61ac9edc21a75a89f6a5bed4bc1
+
+## 2026-12-20 — Studio order terms and delivery zones, draft PR #16 (Codex)
+
+- Reviewed and rechecked context 5f0f1555b388b05cf4a0b47f10edca3b29a8d95c. Blobs: protocol ca2dbcb19b0fdb16b3eb26101a8b63b26eafa659, planning f163c7234560ee9227facfeb93b6a9b05fbbad46, development c377a3cb73681b4752f1d9adce2a286cec9fe01a, Studio f400979ad796b54c13e8ec0f8e1c8287a94880ae, architecture bc8774c5666a9941868aa41fe2aff02681874557, audit 4bbd80c440ee56e067ceb629852cd9e9e5b86050, baseline e934e815e8b5e2c375f1de3d63c57de8159ee419. Scope from Eraj's direct request: implement Studio editing; explain production checkout changes.
+- Draft PR #16, branch codex/studio-order-policy, head 6392b3544a71be3b682010865df7b2602ff27a5c, based on main b982cdb4fbf85da6c13c3a8abf3dd0479c5a919a. Studio can initialize and edit checkout order terms and map whole districts or named areas to either existing delivery rate. Legacy CHECKOUT_ZONES is the fallback until Studio saves a map. Unmapped addresses stay estimates. Saves are authorized, version-checked, idempotent and audited. Checkout classifies new submissions under the policy lock, re-quotes changed terms/rates, and preserves prior agreements and committed retries.
+- Verification: local fresh MariaDB migration, typecheck, production asset build, Pint and PHPStan. Focused checkout and rate suite passed 16 tests on the implementation commit. Initial hosted PHPStan flagged a redundant replay assertion; removed it while retaining replay and persisted-history checks. Hosted Foundation run 50589529422, job 156100180460, passed at the final head, including SQL, Chrome and restore-safety checks. Staged secret checks passed.
+- Production checkout separately blocked by the test-runtime requirement in Checkout::open. A separately approved activation change must allow a qualified production runtime while retaining closed-by-default configuration, valid policy/map and guest key/epoch, and pause and recovery protections. Verify the closed and enabled paths on isolated staging with synthetic COD orders and a qualified host before the owner's separate activation approval.
+- No merge, deployment, production data, payment-channel changes, or activation. Physical-device and hosting qualification remain open. Existing application/local-only/ was outside the PR. No unpushed source changes.
+
+Planning snapshot: 5f0f1555b388b05cf4a0b47f10edca3b29a8d95c

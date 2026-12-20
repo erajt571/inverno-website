@@ -114,7 +114,8 @@ final class GuestController
     {
         abort_unless(Checkout::open(), 503);
         try {
-            $quote = (new PendingOrders(Checkout::key() ?? abort(503)))->quote($request->attributes->get('channel'), $items, Checkout::zone($contact), $coupon);
+            $delivery = array_intersect_key($contact, ['district' => true, 'area' => true]);
+            $quote = (new PendingOrders(Checkout::key() ?? abort(503)))->quote($request->attributes->get('channel'), $items, $delivery, $coupon);
         } catch (HttpException $e) {
             return $this->page($request, 'unavailable', status: $e->getStatusCode());
         }
@@ -164,7 +165,8 @@ final class GuestController
         }
         $items = $request->json('items');
         abort_unless($request->isJson() && is_array($items), 422);
-        $quote = (new PendingOrders(Checkout::key() ?? abort(503)))->quote($request->attributes->get('channel'), $items, Checkout::zone($request->json()->all()), $request->json('coupon') ?? '');
+        $delivery = $request->only(['district', 'area']);
+        $quote = (new PendingOrders(Checkout::key() ?? abort(503)))->quote($request->attributes->get('channel'), $items, $delivery, $request->json('coupon') ?? '');
 
         return response()->json($this->customerQuotePayload($quote));
     }
@@ -190,9 +192,9 @@ final class GuestController
                 return $this->withdrawn($request);
             }
             (new PendingOrders($copy ?? abort(503)))->submit($request->attributes->get('channel'),
-                $request->attributes->get('operation'), $bytes, Checkout::zone($contact), function () use ($request) {
+                $request->attributes->get('operation'), $bytes, null, function () use ($request) {
                     // Only invoked after the operation lock, never for a committed replay.
-                    abort_unless(Checkout::open(), 503, 'Checkout paused');
+                    abort_unless(Checkout::open(lock: true), 503, 'Checkout paused');
                     abort_if($request->attributes->get('expires') <= now()->timestamp + 300, 419, 'Proof expiring');
                 });
         } catch (Requote $e) {

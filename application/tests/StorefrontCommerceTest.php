@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Orders\Checkout;
 use App\Orders\GuestAccess;
 use App\Orders\Lifecycle;
+use App\Orders\OrderPolicy;
 use App\Orders\Zone;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Database\Events\QueryExecuted;
@@ -125,6 +126,55 @@ final class StorefrontCommerceTest extends OrderTestCase
         $this->shop('/checkout', $body)->assertNoContent();
         $this->shop('/receipt')->assertOk()->assertDontSee('SAMPLE15');
         self::assertStringNotContainsString('SAMPLE15', DB::table('order_revisions')->orderByDesc('id')->value('pricing'));
+    }
+
+    public function test_studio_policy_initialization_and_zone_changes_apply_to_fresh_agreements(): void
+    {
+        DB::table('order_policy')->delete();
+        self::assertSame(0, OrderPolicy::current()['version']);
+        self::assertSame('example', OrderPolicy::current()['zones'][0]['area']);
+        $zones = [
+            ['district' => 'Sample', 'area' => 'Example', 'zone' => 'outside'],
+            ['district' => ' SAMPLE ', 'area' => 'Market', 'zone' => 'inside'],
+            ['district' => 'Far District', 'area' => '', 'zone' => 'outside'],
+        ];
+        $key = random_bytes(32);
+        $change = ['version' => 0, 'terms' => 'Fixture order terms', 'zones' => $zones];
+        $this->denied(403, fn () => OrderPolicy::change($this->web, $key, $change));
+        $this->denied(422, fn () => OrderPolicy::change($this->manual, $key, ['zones' => [
+            $zones[0], ['district' => 'sample', 'area' => ' EXAMPLE ', 'zone' => 'inside'],
+        ]] + $change));
+        $this->denied(422, fn () => OrderPolicy::change($this->manual, $key, ['zones' => [
+            $zones[0], ['district' => 'Sample', 'area' => '', 'zone' => 'inside'],
+        ]] + $change));
+        self::assertSame(1, OrderPolicy::change($this->manual, $key, $change));
+        self::assertSame(1, OrderPolicy::change($this->manual, $key, $change));
+        $this->denied(409, fn () => OrderPolicy::change($this->manual, random_bytes(32), $change));
+        self::assertSame(['Sample' => ['Example', 'Market'], 'Far District' => []], Checkout::choices());
+        $this->shop('/checkout')->assertOk()->assertSee('Far District');
+
+        $payload = json_encode(['items' => $this->items, 'district' => 'SAMPLE', 'area' => 'Example'], JSON_THROW_ON_ERROR);
+        $quote = $this->shop('/checkout/quote', $payload)->assertOk()
+            ->assertJsonPath('terms.terms', 'Fixture order terms')->assertJsonPath('terms.fee_max', 12000);
+        $body = $this->body($this->orders->quote($this->web, $this->items), ['fingerprint' => $quote->json('fingerprint')]);
+
+        $zones[0]['zone'] = 'inside';
+        self::assertSame(2, OrderPolicy::change($this->manual, random_bytes(32), [
+            'version' => 1, 'terms' => 'Updated fixture terms', 'zones' => $zones,
+        ]));
+        $fresh = $this->shop('/checkout', $body)->assertConflict()->assertJsonPath('quote.terms.fee_max', 8000)
+            ->assertJsonPath('quote.terms.terms', 'Updated fixture terms');
+        $agreed = str_replace($quote->json('fingerprint'), $fresh->json('quote.fingerprint'), $body);
+        $this->shop('/checkout', $agreed)->assertNoContent();
+
+        self::assertSame(3, OrderPolicy::change($this->manual, random_bytes(32), [
+            'version' => 2, 'terms' => 'Latest fixture terms', 'zones' => [],
+        ]));
+        self::assertSame([], Checkout::choices());
+        self::assertFalse(Checkout::open());
+        $this->shop('/checkout', $agreed)->assertNoContent();
+        self::assertSame('Updated fixture terms', DB::table('order_revisions')->orderByDesc('id')->value('terms'));
+        self::assertSame(3, DB::table('order_policy_changes')->count());
     }
 
     public function test_http_stale_quote_loss_recovery_switch_and_private_status(): void

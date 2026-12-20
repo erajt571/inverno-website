@@ -34,11 +34,12 @@ final readonly class Quote
      * Lock order after operation and optional owner: policy, products, editions, SKUs, stock.
      *
      * @param  array<mixed>  $items
+     * @param  Zone|array<mixed>  $zone
      */
     public static function locked(
         Channel $channel,
         array $items,
-        Zone $zone,
+        Zone|array $zone,
         #[\SensitiveParameter] mixed $coupon = '',
         #[\SensitiveParameter] ?OverrideRequest $override = null,
     ): self {
@@ -52,6 +53,9 @@ final readonly class Quote
         Offers::lock();
         $policy = DB::table('order_policy')->where('id', 1)->sharedLock()->first();
         abort_unless($policy && trim($policy->terms) !== '', 409);
+        if (is_array($zone)) {
+            $zone = Checkout::zone($zone, Checkout::configuredZones($policy->zones) ?? []);
+        }
 
         $selection = Selection::lock(array_keys($basket));
         $lines = [];

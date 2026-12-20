@@ -32,11 +32,14 @@ final readonly class PendingOrders
         $this->secrets = new GuestSecret($copyKey);
     }
 
-    /** @param array<mixed> $items */
+    /**
+     * @param  array<mixed>  $items
+     * @param  Zone|array<mixed>  $zone
+     */
     public function quote(
         Channel $channel,
         array $items,
-        Zone $zone = Zone::Unknown,
+        Zone|array $zone = Zone::Unknown,
         #[SensitiveParameter] mixed $coupon = '',
         #[SensitiveParameter] mixed $override = null,
     ): Quote {
@@ -107,7 +110,7 @@ final readonly class PendingOrders
         Channel $channel,
         #[SensitiveParameter] string $key,
         #[SensitiveParameter] string $request,
-        Zone $zone = Zone::Unknown,
+        ?Zone $zone = Zone::Unknown,
         ?\Closure $beforeCreate = null,
     ): Receipt {
         return $this->place($channel, $key, $request, $zone, false, $beforeCreate);
@@ -124,7 +127,7 @@ final readonly class PendingOrders
         return $this->place($channel, $key, $request, $zone, true);
     }
 
-    private function place(Channel $channel, #[SensitiveParameter] string $key, #[SensitiveParameter] string $request, Zone $zone, bool $confirm, ?\Closure $beforeCreate = null): Receipt
+    private function place(Channel $channel, #[SensitiveParameter] string $key, #[SensitiveParameter] string $request, ?Zone $zone, bool $confirm, ?\Closure $beforeCreate = null): Receipt
     {
         $this->commitOrder($channel, $key, $request, $zone, $confirm, $beforeCreate);
 
@@ -142,7 +145,7 @@ final readonly class PendingOrders
         return $this->commitOrder($channel, $key, $request, $zone, $confirm, null, "studio\0".$zone->value."\0");
     }
 
-    private function commitOrder(Channel $channel, #[SensitiveParameter] string $key, #[SensitiveParameter] string $request, Zone $zone, bool $confirm, ?\Closure $beforeCreate, string $scope = ''): string
+    private function commitOrder(Channel $channel, #[SensitiveParameter] string $key, #[SensitiveParameter] string $request, ?Zone $zone, bool $confirm, ?\Closure $beforeCreate, string $scope = ''): string
     {
         abort_if(strlen($request) > 32768, 422);
 
@@ -171,8 +174,10 @@ final readonly class PendingOrders
                     && ($input['agreed'] ?? null) === true
                     && is_array($input['items'] ?? null) && is_array($input['contact'] ?? null)
                     && is_string($input['fingerprint'] ?? null) && preg_match('/\A[a-f0-9]{64}\z/', $input['fingerprint']), 422);
-                $contact = self::contact($input['contact']);
-                $quote = Quote::locked($channel, $input['items'], $zone, $input['coupon'] ?? '', $overrideReq);
+                // Public submissions classify the address under the same policy lock as the quote.
+                $zones = $zone === null ? Checkout::zones(lock: true) : null;
+                $contact = self::contact($input['contact'], $zones);
+                $quote = Quote::locked($channel, $input['items'], $zone ?? Checkout::zone($contact, $zones), $input['coupon'] ?? '', $overrideReq);
                 if (! hash_equals($quote->fingerprint, $input['fingerprint'])) {
                     throw new Requote($quote);
                 }
@@ -230,9 +235,10 @@ final readonly class PendingOrders
 
     /**
      * @param  array<mixed>  $input
+     * @param  ?array<mixed>  $zones
      * @return array<string,string>
      */
-    public static function contact(#[SensitiveParameter] array $input): array
+    public static function contact(#[SensitiveParameter] array $input, ?array $zones = null): array
     {
         $limits = ['name' => 100, 'phone' => 32, 'district' => 80, 'area' => 120, 'address' => 500, 'note' => 500];
         abort_if(array_diff(array_keys($input), array_keys($limits)) !== [], 422);
@@ -244,7 +250,7 @@ final readonly class PendingOrders
             }
             abort_unless(is_string($value) && mb_strlen($value) <= $limit && ! preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $value), 422);
             $value = trim((string) preg_replace('/\s+/u', ' ', $value));
-            abort_if($value === '' && $field !== 'note' && ! ($field === 'area' && Checkout::whole($result['district'])), 422);
+            abort_if($value === '' && $field !== 'note' && ! ($field === 'area' && Checkout::whole($result['district'], $zones)), 422);
             $result[$field] = $value;
         }
         $result['phone'] = self::phone($result['phone']);

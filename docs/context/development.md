@@ -1855,3 +1855,13 @@ Planning snapshot: 50f0c55a2abac084efb91b40d43db47cb0128c56
 - Not done: production deployment, procurement, real-data import, activation and commerce. G2–G5 and every other qualification gate stay open. The remote branch codex/p6-device-corrections is kept.
 
 Planning snapshot: 7d67b76321a0fc18233a9196ff6c47566ae58fd1
+
+## 2026-12-20 — Project status report (Codex)
+
+- Read the seven-file context snapshot at 5f859e4c095ba32e6b42844eadcc3d5d0c6369a5. Blob IDs: protocol ca2dbcb19b0fdb16b3eb26101a8b63b26eafa659, planning f163c7234560ee9227facfeb93b6a9b05fbbad46, development c676537aa7162ec1a1d7ce6ae634307610640c92, Studio f400979ad796b54c13e8ec0f8e1c8287a94880ae, architecture bc8774c5666a9941868aa41fe2aff02681874557, integrated audit 4bbd80c440ee56e067ceb629852cd9e9e5b86050, baseline e934e815e8b5e2c375f1de3d63c57de8159ee419.
+- Portable pre-hosting development closed with PR #14. Local main records PR #15 merged at b982cdb4fbf85da6c13c3a8abf3dd0479c5a919a. Development records Foundation run 50258369480 succeeding at ea5f130 and the synthetic device stack smoke checks passing. The PR #15 merge was owner-directed with incomplete independent review. No tests were rerun for this report.
+- No completed post-merge Pixel recheck is recorded. Physical iPhone Safari and Instagram, accessibility, actual iPhone media, and final-domain authentication remain open. Checkout supports district and area routing, but approved REDX zones and fees (OF-04) remain open. The Studio Area item was deferred by the owner.
+- The owner reports purchasing getinverno.com. DNS/TLS and registrar configuration remain unverified. The snapshot records enquiries to SNBD, SoftoChain, HostSeba and BengalCloud with no qualified provider selected. Host validation and backup/restore, approved catalogue/physical stock and cutover, media rights, legal/payment readiness, custody and separate release/activation approvals remain open.
+- No source edits, deployment, import or activation during this checkpoint. Existing untracked application/local-only/ was left untouched.
+
+Planning snapshot: 5f859e4c095ba32e6b42844eadcc3d5d0c6369a5

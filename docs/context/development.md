@@ -1865,3 +1865,13 @@ Planning snapshot: 7d67b76321a0fc18233a9196ff6c47566ae58fd1
 - No source edits, deployment, import or activation during this checkpoint. Existing untracked application/local-only/ was left untouched.
 
 Planning snapshot: 5f859e4c095ba32e6b42844eadcc3d5d0c6369a5
+
+## 2026-12-20 — Studio handoff and deployment readiness source review (Codex)
+
+- Context reviewed at b5a684eb0777d61ac9edc21a75a89f6a5bed4bc1. Blobs: protocol ca2dbcb19b0fdb16b3eb26101a8b63b26eafa659, planning f163c7234560ee9227facfeb93b6a9b05fbbad46, development da0ba619415e584ef76bd0a1b52b56e8c52c8e9d, Studio f400979ad796b54c13e8ec0f8e1c8287a94880ae, architecture bc8774c5666a9941868aa41fe2aff02681874557, audit 4bbd80c440ee56e067ceb629852cd9e9e5b86050, baseline e934e815e8b5e2c375f1de3d63c57de8159ee419. Source at main b982cdb4fbf85da6c13c3a8abf3dd0479c5a919a.
+- Studio Settings saves two whole-taka Inside/Outside Dhaka rates via the owner commerce action and DeliveryRates, for new quotes. Editing requires an existing order_policy row. Checkout takes district/area mappings from server CHECKOUT_ZONES; no Studio mapping editor or per-district price editor was found. Unmapped addresses receive an estimate.
+- Studio Payments records verified manual receipts/refunds, including bKash as a ledger method. No Studio control for enabling customer payment channels or a bKash checkout integration was found. Preserve the approved COD-first and separately gated payment scope. Checkout::open explicitly requires the isolated test environment/database, so a production launch also needs a separately approved activation code change; flipping CHECKOUT_ENABLED alone cannot open it.
+- Technical handoff still needs host qualification, DNS/TLS, isolated staging, timed backup/restore and rollback evidence, physical device and passkey qualification, and approved closed-checkout deployment. Catalogue, stock, delivery facts and payment policy are owner inputs. If zone mapping is expected to be owner-editable, that requires an approved change; current operation assigns the technical custodian the server configuration based on the owner's verified map.
+- Static inspection only. No tests rerun, no source changes, and no provider contacted or deployment performed.
+
+Planning snapshot: b5a684eb0777d61ac9edc21a75a89f6a5bed4bc1

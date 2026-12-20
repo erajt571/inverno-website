@@ -94,7 +94,14 @@ In the approved window, in this order:
 5. Run `php artisan config:cache` and `php artisan up` from `current`.
 6. Check `/health` (200), `php artisan ops:status` and `php artisan ops:probe`. From outside, run `curl -sS -o /dev/null -w '%{http_version} %{http_code}\n' https://getinverno.com/health`.
 
-Checkout stays closed (`CHECKOUT_ENABLED=false`) until commerce activation (LG-04).
+Deploy with `CHECKOUT_ENABLED=false` and `CHECKOUT_APPROVED_RELEASE` blank. Deploying the site and opening checkout are separate approvals.
+
+### Checkout qualification and activation (LG-04)
+
+- On the selected host, qualify the same release on access-restricted staging with its own hostnames, database, storage and keys. Use synthetic terms, delivery zones, stock and orders. Use production-mode configuration there to exercise the production checkout gate. Start with checkout closed. For the synthetic run only, set the staging switch to true and its approved release to the staged `APP_RELEASE`.
+- Verify that checkout stays closed with the switch off, with a blank approval, and with an approval for a different release. On the restricted copy, verify mapped and unmapped delivery, the full COD order through Studio, private receipt and status, and a submit retry that produces only one order. Check that closing checkout blocks new orders while committed receipts remain reachable. Remove the staging approval and close checkout after the drill.
+- On production, keep both defaults through deployment and host qualification. After LG-04 approval for the exact deployed commit, set `CHECKOUT_APPROVED_RELEASE` to that `APP_RELEASE` and `CHECKOUT_ENABLED=true` in production's shared environment. Rebuild the Laravel config cache from `current` and verify the active release and checkout. The gate still requires a valid guest key, restore epoch, unpaused service, order terms and a valid nonempty delivery map. A production release with a different commit stays closed until approved.
+- To close production checkout, set `CHECKOUT_ENABLED=false`, clear `CHECKOUT_APPROVED_RELEASE`, rebuild the config cache, and verify the closed page. Apply the same closed configuration before switching or rolling back releases.
 
 ## 9. Rollback
 

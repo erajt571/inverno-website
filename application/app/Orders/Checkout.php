@@ -18,11 +18,9 @@ final class Checkout
         return $key !== false && strlen($key) === 32 && ! hash_equals(Crypt::getKey(), $key) ? $key : null;
     }
 
-    // Isolated tests only, even with an accidentally enabled environment switch.
     public static function open(bool $lock = false): bool
     {
-        if (config('commerce.enabled') !== true || ! app()->environment('testing')
-            || DB::connection()->getDatabaseName() !== 'inverno_testing' || config('database.connections.mariadb.host') !== 'sql'
+        if (config('commerce.enabled') !== true || ! self::eligibleRuntime()
             || self::key() === null || config('commerce.restore_epoch') < 1 || Pause::active()) {
             return false;
         }
@@ -45,6 +43,25 @@ final class Checkout
         }
 
         return trim($policy->terms ?? '') !== '';
+    }
+
+    private static function eligibleRuntime(): bool
+    {
+        if (app()->environment('testing')) {
+            return DB::connection()->getDatabaseName() === 'inverno_testing'
+                && config('database.connections.mariadb.host') === 'sql';
+        }
+        if (! app()->environment('production')) {
+            return false;
+        }
+        $release = config('operations.release');
+        if (! is_string($release) || ! preg_match('/\A[a-f0-9]{40}\z/', $release)
+            || $release === str_repeat('0', 40) || config('commerce.approved_release') !== $release) {
+            return false;
+        }
+        $database = DB::connection()->getDatabaseName();
+
+        return $database !== '' && $database !== 'inverno_testing';
     }
 
     /** @return ?array<mixed> */

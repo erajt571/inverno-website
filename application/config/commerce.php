@@ -2,6 +2,7 @@
 
 return [
     'enabled' => env('CHECKOUT_ENABLED', false),
+    'approved_release' => env('CHECKOUT_APPROVED_RELEASE', ''),
     'key' => env('GUEST_COPY_KEY'),
     'restore_epoch' => (int) env('GUEST_RESTORE_EPOCH', 1),
     // Legacy map used until the owner saves delivery zones in Studio.

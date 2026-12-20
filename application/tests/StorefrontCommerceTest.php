@@ -110,6 +110,57 @@ final class StorefrontCommerceTest extends OrderTestCase
         self::assertFalse(Checkout::open());
     }
 
+    public function test_production_requires_an_enabled_switch_and_approval_for_the_deployed_release(): void
+    {
+        $connection = DB::connection();
+        $testDatabase = $connection->getDatabaseName();
+        $release = str_repeat('a', 40);
+        $nextRelease = str_repeat('b', 40);
+        config(['operations.release' => $release, 'commerce.approved_release' => $release]);
+        $this->app->instance('env', 'production');
+        try {
+            // The production branch must refuse the suite's fixture identity.
+            $this->shop('/checkout')->assertSee('Checkout is');
+            // Simulate the database name for the gate while retaining the isolated fixture PDO.
+            $connection->setDatabaseName('inverno_qualification');
+            $this->app->instance('env', 'local');
+            $this->shop('/checkout/check', '{}')->assertStatus(503);
+            $this->app->instance('env', 'production');
+
+            config(['commerce.enabled' => false]);
+            $this->shop('/checkout/check', '{}')->assertStatus(503);
+            config(['commerce.enabled' => true, 'commerce.approved_release' => '']);
+            $this->shop('/checkout/check', '{}')->assertStatus(503);
+            config(['commerce.approved_release' => $nextRelease]);
+            $this->shop('/checkout/check', '{}')->assertStatus(503);
+            config(['commerce.approved_release' => $release]);
+
+            DB::table('ops_state')->where('id', 1)->update(['paused' => true]);
+            try {
+                $this->shop('/checkout/check', '{}')->assertStatus(503);
+            } finally {
+                DB::table('ops_state')->where('id', 1)->update(['paused' => false]);
+            }
+
+            $payload = json_encode(['items' => $this->items, 'district' => 'Sample', 'area' => 'Example'], JSON_THROW_ON_ERROR);
+            $quote = $this->shop('/checkout/quote', $payload)->assertOk()->assertJsonPath('terms.delivery_agreed', true);
+            $body = $this->body($this->orders->quote($this->web, $this->items), ['fingerprint' => $quote->json('fingerprint')]);
+            $orders = DB::table('orders')->count();
+            $this->shop('/checkout', $body)->assertNoContent();
+            self::assertSame($orders + 1, DB::table('orders')->count());
+
+            config(['operations.release' => $nextRelease]);
+            $this->shop('/checkout/quote', $payload)->assertStatus(503);
+            // The committed retry is still recoverable after closing checkout.
+            $this->shop('/checkout', $body)->assertNoContent();
+            $this->shop('/receipt')->assertOk()->assertSee('Original submission');
+            self::assertSame($orders + 1, DB::table('orders')->count());
+        } finally {
+            $connection->setDatabaseName($testDatabase);
+            $this->app->instance('env', 'testing');
+        }
+    }
+
     public function test_private_coupon_quote_and_committed_replay(): void
     {
         OfferFixture::publish($this->manual, $this->sku, ['type' => 'percent', 'value' => 1500, 'coupon' => 'SAMPLE15']);

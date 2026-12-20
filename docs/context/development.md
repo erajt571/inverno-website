@@ -1885,3 +1885,12 @@ Planning snapshot: b5a684eb0777d61ac9edc21a75a89f6a5bed4bc1
 - No merge, deployment, production data, payment-channel changes, or activation. Physical-device and hosting qualification remain open. Existing application/local-only/ was outside the PR. No unpushed source changes.
 
 Planning snapshot: 5f0f1555b388b05cf4a0b47f10edca3b29a8d95c
+
+## 2026-12-20 — Production checkout gate implemented, still closed by default (Codex)
+
+- Reviewed and rechecked context 38ba258450498f01872919a8885e3534edc0195a. Blobs: protocol ca2dbcb19b0fdb16b3eb26101a8b63b26eafa659, planning f163c7234560ee9227facfeb93b6a9b05fbbad46, development fbe00e21964f813e5386025cbe4305d406a267c1, Studio f400979ad796b54c13e8ec0f8e1c8287a94880ae, architecture bc8774c5666a9941868aa41fe2aff02681874557, audit 4bbd80c440ee56e067ceb629852cd9e9e5b86050, baseline e934e815e8b5e2c375f1de3d63c57de8159ee419. User explicitly approved the activation code only, keeping customer checkout closed until host testing and separate approval.
+- Draft PR #16 now includes the production checkout gate at 5646bfd38538bb7343287d45fae0da406fc1ead7. Production needs CHECKOUT_ENABLED=true and CHECKOUT_APPROVED_RELEASE matching the deployed APP_RELEASE. Defaults are false and blank. A different deployed release closes checkout. The isolated testing guard and existing valid key/epoch, pause, terms and delivery-map checks are retained. Production refuses the fixture database identity. Runbook documents the restricted synthetic staging drill, post-approval activation and emergency closure.
+- Local verification on an isolated MariaDB fixture: new gate test passed 79 assertions, checkout and fee regression passed 17 tests and 1,287 assertions, fresh migrations, Pint and PHPStan passed, commit secret scan clean. The production-path test simulates runtime and database identity using the same synthetic fixture connection. Hosted Foundation run 50590693195, job 156103767876, passed on the exact PR head.
+- No host setup or configuration, merge, deployment, production data import, payment change or activation. Still open: qualify the host, test this exact release with synthetic data on isolated staging, and obtain separate owner approval for customer checkout. No unpushed source changes.
+
+Planning snapshot: 38ba258450498f01872919a8885e3534edc0195a

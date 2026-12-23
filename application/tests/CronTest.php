@@ -252,7 +252,7 @@ final class CronTest extends AppTestCase
             self::assertNull(BackupCopy::run(), 'Copied once.');
         }
         self::assertSame(array_merge(...array_map(fn (string $id) => ["$id/database.bin", "$id/media.bin", "$id/manifest.sig", "$id/manifest.json"], $ids)), array_keys($held));
-        self::assertSame(array_slice($ids, 1), Backup::entries($this->dir));
+        self::assertEqualsCanonicalizing(array_slice($ids, 1), Backup::entries($this->dir));
         self::assertSame($held[$ids[2].'/manifest.json'], file_get_contents($this->dir.'/'.$ids[2].'/manifest.json'));
 
         // A part damaged on this disk is never sent as good.

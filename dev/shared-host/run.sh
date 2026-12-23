@@ -36,7 +36,8 @@ fail() { echo "FAIL: $1"; exit 1; }
 as 'mkdir -p inverno/shared/storage/app/private inverno/shared/storage/framework/views inverno/shared/storage/framework/cache inverno/shared/storage/logs backups && chmod 700 backups inverno/shared'
 docker cp "$archive" "$web:/home/account/$name.tar.gz"
 docker cp dev/install-release.sh "$web:/home/account/install-release.sh"
-docker exec "$web" sh -c "cd /home/account && sha256sum $name.tar.gz > $name.tar.gz.sha256 && chown account: *"
+docker cp "$archive.sha256" "$web:/home/account/$name.tar.gz.sha256"
+docker exec "$web" sh -c 'chown account: /home/account/*'
 as 'php -r '\''
 $k = fn () => "base64:".base64_encode(random_bytes(32)); $box = sodium_crypto_box_keypair(); $sign = sodium_crypto_sign_keypair();
 $set = ["APP_RELEASE" => $argv[1], "SHOP_HOST" => "shop.test", "STUDIO_HOST" => "studio.shop.test", "APP_KEY" => $k(), "INTEGRITY_KEY" => $k(), "LOOKUP_KEYS" => "1:".$k(), "GUEST_COPY_KEY" => $k(),
@@ -101,21 +102,28 @@ as 'cd inverno/current && php artisan ops:status' | sed 's/^/   /' || true
 test "$(as 'ls inverno/shared/storage/logs | grep -c "^inverno-.*\.log$"')" = 1 || fail 'no log file'
 check 'the log is a private file in shared storage'
 
-echo '== A second release is live at once, and the first can return the same way'
-first=$(as 'readlink inverno/current')
-get https://shop.test/health >/dev/null
-sleep 1
-install --switch > /tmp/host-sim.log 2>&1 || { cat /tmp/host-sim.log; fail 'second switch'; }
-second=$(as 'readlink inverno/current')
-test "$first" != "$second" || fail 'not a new folder'
-live() { as 'printf "<?php echo __DIR__;" > inverno/'"$1"'/public/where.php'; }
-live "$first"; live "$second"
-where=$(get https://shop.test/where.php)
-test "$where" = "/home/account/inverno/$second/public" || fail "still serving $where"
+echo "== A second release, then a rollback: PHP follows the changed link within its 2 minutes"
+where() { get https://shop.test/where.php; }
+mark() { as "printf \"<?php echo __DIR__;\" > inverno/$1/public/where.php"; }
+# Requests go on meanwhile, as they would on a busy site, so no idle process is replaced.
+follows() {
+    from=$(date +%s)
+    while test "$(where)" != "/home/account/inverno/$1/public"; do
+        test $(($(date +%s) - from)) -le 125 || fail "still serving $(where)"
+        sleep 2
+    done
+    check "$2 after $(($(date +%s) - from)) s"
+}
+first=$(as "readlink inverno/current")
+mark "$first"
+follows "$first" "first release answers"
+install --switch > /tmp/host-sim.log 2>&1 || { cat /tmp/host-sim.log; fail "second switch"; }
+second=$(as "readlink inverno/current")
+test "$first" != "$second" || fail "not a new folder"
+mark "$second"
+follows "$second" "second release answers"
 as "ln -s $first inverno/current.next && mv -T inverno/current.next inverno/current"
-sleep 1
-where=$(get https://shop.test/where.php)
-test "$where" = "/home/account/inverno/$first/public" || fail "rollback still serves $where"
+follows "$first" "first release answers again"
 as "rm inverno/$first/public/where.php inverno/$second/public/where.php"
 want 200 https://shop.test/health
 echo "Simulated shared host passed for commit $commit. This is not evidence about a real provider."

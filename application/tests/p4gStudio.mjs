@@ -1,5 +1,6 @@
 // Run from the repository root with P4G_WIDTH=320, 390 or 1366 and tests/p4x1Studio.mjs.
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 export async function journey({page,browser,studioOrigin,shopOrigin,width,viewport,errors,fixture,wireOriginRoute,checkLayout,shotDir,invoke}){
   // P4R_FILM: a folder with the prepared 480.mp4 and 1080.mp4 cuts of one film.
   const film=process.env.P4R_FILM
@@ -69,7 +70,7 @@ export async function journey({page,browser,studioOrigin,shopOrigin,width,viewpo
   if(film){
     await open('Upload photos')
     await page.getByLabel(/I have permission/).check()
-    await page.getByLabel('Choose a file').setInputFiles([film+'/480.mp4',film+'/1080.mp4'])
+    await page.getByLabel('Choose a file').setInputFiles([480,1080].map(size=>({name:size+'.mp4',mimeType:'video/mp4',buffer:readFileSync(film+'/'+size+'.mp4')})))
     await visible('Film ready and selected for the opening. Watch it below, then confirm permission.')
     await visible('Private preview only. Visitors see the poster without permission.')
     await checkLayout(page,'private film')

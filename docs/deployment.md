@@ -117,7 +117,7 @@ First installation, or an update inside the approved window:
    ```
 
 3. Check that `APP_RELEASE` in `shared/.env` is this commit. Repeat the step 5 command with `--switch` at the end. It verifies the archive again, installs another fresh folder, probes it and points `current` at it in one rename.
-4. In `~/inverno/current` run `$PHP artisan config:cache`, and for an update `$PHP artisan up`. Repeat `config:cache` after every later change to `shared/.env`.
+4. In `~/inverno/current` run `$PHP artisan config:cache`. For an update, **wait two full minutes**, then run `$PHP artisan up`. PHP remembers for up to two minutes where `current` pointed, so an earlier `up` could let the old release answer on the new database. Repeat `config:cache` after every later change to `shared/.env`.
 
 First installation only, after step 4:
 
@@ -199,14 +199,14 @@ Follow [operations section 10](p5a-operations.md#10-isolated-restore-drill). On 
 
 ## 12. Roll back
 
-If the new release ran **no migration**, point `current` back at the previous folder in one rename. That folder was verified when it was installed:
+Run `$PHP artisan down` in `current` first and `$PHP artisan up` at the end. If the new release ran **no migration**, point `current` back at the previous folder in one rename. That folder was verified when it was installed:
 
 ```sh
 cd ~/inverno && ls -d releases/*/
 ln -s releases/<previous folder> current.next && mv -T current.next current
 ```
 
-Set `APP_RELEASE` back to that commit in `shared/.env`, run `$PHP artisan config:cache` in `current` and repeat step 9. Checkout closes by itself, because its approval names another commit.
+Set `APP_RELEASE` back to that commit in `shared/.env`, run `$PHP artisan config:cache` in `current`, wait two minutes and repeat section 9. Checkout closes by itself, because its approval names another commit.
 
 If a migration ran, prefer a forward fix. Otherwise restore the backup from step 6.1 into a new database (section 11). Never run `migrate:rollback` on real data: migrations refuse to discard protected history.
 

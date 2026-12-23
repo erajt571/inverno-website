@@ -37,6 +37,10 @@ final class RunCron extends Command
         }
         $failed = [];
         foreach ($jobs as $name => $work) {
+            // Maintenance mode that began during this run stops the next job from starting.
+            if ($this->laravel->isDownForMaintenance()) {
+                break;
+            }
             if (in_array($result = Cron::job($name, $work), ['failed', 'lost'], true)) {
                 Log::error('ops.'.$name.'.failed');
                 $failed[] = "$name $result";

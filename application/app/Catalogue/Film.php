@@ -24,7 +24,13 @@ final class Film
         abort_unless(in_array($type, ['video/mp4', 'video/quicktime'], true) && strlen($raw) >= 32 &&
             substr($raw, 4, 4) === 'ftyp' && in_array((new \finfo(FILEINFO_MIME_TYPE))->buffer($raw), ['video/mp4', 'video/quicktime', 'video/x-m4v'], true), 415);
 
-        return new Mp4($raw);
+        $film = new Mp4($raw);
+        // The new header can be longer than the one it replaces.
+        if (strlen($film->clean) > self::MAX) {
+            throw new FilmRefused('This film is too large once prepared. Export it at a lower quality, under 8 MB.');
+        }
+
+        return $film;
     }
 
     /**

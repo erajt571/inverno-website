@@ -60,6 +60,9 @@ final class FilmTest extends TestCase
             'two pictures' => [['tracks' => 2], 'more than one'],
             'sound only' => [['tracks' => 0, 'sound' => true], 'no moving picture'],
             'stretched' => [['spacing' => [4, 3]], 'stretched'],
+            'picture outside the picture data' => [['holder' => 'free'], 'incomplete or damaged'],
+            'samples sharing bytes' => [['aliased' => true], 'incomplete or damaged'],
+            'very many tiny units' => [['units' => 70000], 'incomplete or damaged'],
         ];
     }
 
@@ -70,6 +73,20 @@ final class FilmTest extends TestCase
         $this->expectException(FilmRefused::class);
         $this->expectExceptionMessage($says);
         new Mp4(Clip::make($with));
+    }
+
+    // 200 samples that all name the same 2 MB would otherwise become a 400 MB copy.
+    public function test_a_file_that_names_its_bytes_many_times_is_refused_without_building_them(): void
+    {
+        $raw = Clip::make(['aliased' => true, 'payload' => 2 * 1048576, 'seconds' => 20]);
+        memory_reset_peak_usage();
+        $before = memory_get_usage();
+        try {
+            new Mp4($raw);
+            self::fail('Samples sharing bytes were accepted.');
+        } catch (FilmRefused) {
+            self::assertLessThan(1048576, memory_get_peak_usage() - $before);
+        }
     }
 
     public function test_damage_anywhere_is_a_refusal_and_never_an_error_or_a_leak(): void

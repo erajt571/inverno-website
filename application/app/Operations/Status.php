@@ -22,10 +22,10 @@ final class Status
         $beats = DB::table('ops_heartbeats')->get()->keyBy('name');
         $checks[] = self::beat($beats->get('prune'), 'cleanup', 2, 24);
         $checks[] = config('operations.backup.enabled') === true
-            ? self::beat($beats->get('backup'), 'backup', 8, 24)
+            ? self::fresh($beats->get('backup'), 'backup', false)
             : self::check('backup', 'attention', 'Automatic backups are not enabled');
         if (config('operations.backup.enabled') === true && BackupCopy::enabled()) {
-            $checks[] = self::beat($beats->get('copy'), 'backup copy', 8, 24);
+            $checks[] = self::fresh($beats->get('copy'), 'backup copy', true);
         }
         $notices = DB::table('outbox')->whereNull('processed_at')->count();
         $checks[] = self::check('notices', 'normal', "$notices notices recorded in Studio queues; no external delivery is enabled");
@@ -77,6 +77,28 @@ final class Status
         $state = $age >= $criticalHours * 60 ? 'critical' : ($age >= $warnHours * 60 || $failing ? 'attention' : 'normal');
 
         return self::check($name, $state, "Last success {$age} minutes ago".($failing ? ', latest run failed ('.$row->code.')' : ''));
+    }
+
+    /** The age of the data in the newest backup that can be used, by its snapshot: a run that ended well
+     * proves nothing about that. A copy counts once confirmed; a backup on the server, while it is there.
+     * Critical after 24 hours, attention after 8.
+     *
+     * @return array{name:string, state:string, detail:string} */
+    private static function fresh(?object $beat, string $name, bool $copied): array
+    {
+        $path = rtrim((string) config('operations.backup.path'), '/');
+        $newest = DB::table('ops_backups')->where('state', 'verified')->when($copied, fn ($q) => $q->whereNotNull('copied_at'))
+            ->orderByDesc('started_at')->select(['id', 'snapshot_at'])->cursor()
+            ->first(fn (object $backup): bool => $copied || @is_file("$path/{$backup->id}/manifest.json"));
+        $failing = $beat?->failed_at !== null && ($beat->ok_at === null || $beat->failed_at > $beat->ok_at);
+        $suffix = $failing ? ', latest run failed ('.$beat->code.')' : '';
+        if ($newest === null) {
+            return self::check($name, 'attention', ($copied ? 'No backup has a confirmed copy' : 'No backup is on this server').$suffix);
+        }
+        $age = (int) DB::scalar('SELECT TIMESTAMPDIFF(MINUTE, ?, UTC_TIMESTAMP(6))', [$newest->snapshot_at]);
+        $state = $age >= 24 * 60 ? 'critical' : ($age >= 8 * 60 || $failing ? 'attention' : 'normal');
+
+        return self::check($name, $state, ($copied ? 'Newest confirmed copy holds data from ' : 'Newest backup holds data from ')."{$age} minutes ago".$suffix);
     }
 
     /** @return array{name:string, state:string, detail:string} */

@@ -559,9 +559,9 @@ final class BackupRestoreTest extends OrderTestCase
         Backup::run();
         $state = fn () => array_column(Status::report()['checks'], null, 'name')['backup']['state'];
         self::assertSame('normal', $state());
-        DB::table('ops_heartbeats')->where('name', 'backup')->update(['ok_at' => DB::raw('UTC_TIMESTAMP(6) - INTERVAL 9 HOUR')]);
+        DB::table('ops_backups')->where('state', 'verified')->update(['snapshot_at' => DB::raw('UTC_TIMESTAMP(6) - INTERVAL 9 HOUR')]);
         self::assertSame('attention', $state());
-        DB::table('ops_heartbeats')->where('name', 'backup')->update(['ok_at' => DB::raw('UTC_TIMESTAMP(6) - INTERVAL 25 HOUR')]);
+        DB::table('ops_backups')->where('state', 'verified')->update(['snapshot_at' => DB::raw('UTC_TIMESTAMP(6) - INTERVAL 25 HOUR')]);
         self::assertSame('critical', $state());
 
         // Provisional retention lists candidates but deletes nothing without legal approval.

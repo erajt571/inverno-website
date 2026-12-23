@@ -36,17 +36,29 @@ final class RunBackup extends Command
         return self::SUCCESS;
     }
 
-    // Deletion is off until the retention period has legal approval (BACKUP_RETENTION=true).
+    // Nothing removes a backup by itself. This deletion, run by hand, is off until the retention period
+    // has legal approval (BACKUP_RETENTION=true).
     private function prune(): int
     {
-        $expired = Backup::expired();
         $apply = $this->option('apply') && config('operations.backup.retention') === true;
-        foreach ($expired as $id) {
-            if ($apply) {
-                Backup::remove(Backup::config()['path'].'/'.$id);
-                DB::table('ops_backups')->where('id', $id)->where('state', 'verified')->update(['state' => 'pruned']);
+        try {
+            $lock = $apply ? Backup::lease() : null;
+            try {
+                foreach (Backup::expired() as $id) {
+                    if ($lock !== null) {
+                        Backup::held($lock);
+                        Backup::remove(Backup::config()['path'].'/'.$id);
+                        DB::table('ops_backups')->where('id', $id)->where('state', 'verified')->update(['state' => 'pruned']);
+                    }
+                    $this->line(($apply ? 'Removed ' : 'Outside retention ').$id);
+                }
+            } finally {
+                $lock?->release();
             }
-            $this->line(($apply ? 'Removed ' : 'Outside retention ').$id);
+        } catch (BackupFailure $e) {
+            $this->error($e->getMessage());
+
+            return self::FAILURE;
         }
         if ($this->option('apply') && ! $apply) {
             $this->warn('Retention deletion is disabled until BACKUP_RETENTION=true. Nothing was removed.');

@@ -35,10 +35,11 @@ final class Backup
     public static function run(?Closure $beforePublish = null): array
     {
         $config = self::config();
-        $lock = Cache::lock('ops:backup', self::LEASE);
-        if (! $lock->get()) {
-            Heartbeat::failed('backup', 'overlap');
-            throw new BackupFailure('overlap');
+        try {
+            $lock = self::lease();
+        } catch (BackupFailure $e) {
+            Heartbeat::failed('backup', $e->reason);
+            throw $e;
         }
         $id = null;
         $partial = null;
@@ -85,16 +86,18 @@ final class Backup
             if ($beforePublish !== null) {
                 $beforePublish();
             }
-            if (! $lock instanceof Lock || ! $lock->isOwnedByCurrentProcess()) {
-                throw new BackupFailure('lease');
-            }
+            self::held($lock);
             if (! @rename($partial, $config['path'].'/'.$id)) {
                 throw new BackupFailure('disk');
             }
             $partial = null;
             $bytes = $database['bytes'] + $objects['bytes'] + strlen($manifest);
-            DB::table('ops_backups')->where('id', $id)->update(['state' => 'verified', 'snapshot_at' => $snapshot, 'bytes' => $bytes,
-                'finished_at' => DB::raw('UTC_TIMESTAMP(6)')]);
+            // A replacement run marks this one interrupted first; it is then never recorded as verified.
+            if (DB::table('ops_backups')->where('id', $id)->where('state', 'running')->update(['state' => 'verified',
+                'snapshot_at' => $snapshot, 'bytes' => $bytes, 'finished_at' => DB::raw('UTC_TIMESTAMP(6)')]) !== 1) {
+                self::remove($config['path'].'/'.$id);
+                throw new BackupFailure('lease');
+            }
             Heartbeat::ok('backup');
 
             return ['id' => $id, 'bytes' => $bytes, 'tables' => count($tables),
@@ -111,6 +114,25 @@ final class Backup
             throw $e instanceof BackupFailure ? $e : new BackupFailure('error');
         } finally {
             $lock->release();
+        }
+    }
+
+    // A run that may have been replaced must not publish, confirm a copy or delete: it holds a lease
+    // with an expiry, and asks again just before each of those.
+    public static function lease(string $name = 'ops:backup'): Lock
+    {
+        $lock = Cache::lock($name, self::LEASE);
+        if (! $lock instanceof Lock || ! $lock->get()) {
+            throw new BackupFailure('overlap');
+        }
+
+        return $lock;
+    }
+
+    public static function held(Lock $lock): void
+    {
+        if (! $lock->isOwnedByCurrentProcess()) {
+            throw new BackupFailure('lease');
         }
     }
 

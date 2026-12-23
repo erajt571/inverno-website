@@ -9,7 +9,9 @@ use App\Operations\BackupCopy;
 use App\Operations\BackupFailure;
 use App\Operations\BackupUser;
 use App\Operations\Cron;
+use App\Operations\Heartbeat;
 use App\Operations\Status;
+use Closure;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
@@ -232,19 +234,10 @@ final class CronTest extends AppTestCase
         }
     }
 
-    public function test_the_newest_backup_is_copied_manifest_last_and_two_stay_on_the_server(): void
+    public function test_the_newest_backup_is_copied_manifest_last_and_none_is_removed(): void
     {
         $this->backups();
-        config(['operations.backup.copy' => ['endpoint' => 'https://'.str_repeat('a', 32).'.r2.cloudflarestorage.com', 'bucket' => 'inverno-backups', 'key' => 'synthetic', 'secret' => 'synthetic']]);
-        $held = [];
-        Http::fake(function (Request $request) use (&$held) {
-            $name = Str::after($request->url(), '/inverno-backups/');
-            if ($request->method() === 'PUT') {
-                $held[$name] = $request->body();
-            }
-
-            return isset($held[$name]) ? Http::response('', 200, ['ETag' => '"'.md5($held[$name]).'"', 'Content-Length' => (string) strlen($held[$name])]) : Http::response('', 404);
-        });
+        $this->bucket($held);
         $ids = [];
         foreach (range(1, 3) as $ignored) {
             $ids[] = $id = Backup::run()['id'];
@@ -252,7 +245,7 @@ final class CronTest extends AppTestCase
             self::assertNull(BackupCopy::run(), 'Copied once.');
         }
         self::assertSame(array_merge(...array_map(fn (string $id) => ["$id/database.bin", "$id/media.bin", "$id/manifest.sig", "$id/manifest.json"], $ids)), array_keys($held));
-        self::assertEqualsCanonicalizing(array_slice($ids, 1), Backup::entries($this->dir));
+        self::assertEqualsCanonicalizing($ids, Backup::entries($this->dir), 'A confirmed copy removes nothing from the server.');
         self::assertSame($held[$ids[2].'/manifest.json'], file_get_contents($this->dir.'/'.$ids[2].'/manifest.json'));
 
         // A part damaged on this disk is never sent as good.
@@ -264,8 +257,133 @@ final class CronTest extends AppTestCase
         } catch (BackupFailure $e) {
             self::assertSame('corrupt', $e->reason);
         }
+        self::assertSame([], preg_grep("#^$id/#", array_keys($held)));
+        self::assertCount(4, Backup::entries($this->dir));
+    }
+
+    public function test_a_copy_is_confirmed_only_for_a_signed_whole_backup_of_that_name(): void
+    {
+        $this->backups();
+        $this->bucket($held);
+        $first = Backup::run()['id'];
+        $id = Backup::run()['id'];
+        $file = fn (string $part, string $of) => "$this->dir/$of/$part";
+        $good = ['manifest.json' => file_get_contents($file('manifest.json', $id)), 'manifest.sig' => file_get_contents($file('manifest.sig', $id))];
+        $refused = function (string $reason) use (&$held, $id): void {
+            try {
+                BackupCopy::run();
+                self::fail("Sent a backup that should be refused as $reason.");
+            } catch (BackupFailure $e) {
+                self::assertSame($reason, $e->reason);
+            }
+            self::assertSame([], $held, 'Nothing is sent before the whole backup checks out.');
+            self::assertNull(DB::table('ops_backups')->where('id', $id)->value('copied_at'));
+        };
+        // Altered after signing: the manifest names another release.
+        file_put_contents($file('manifest.json', $id), str_replace('"format":2', '"format":2 ', $good['manifest.json']));
+        $refused('signature');
+        // Truncated signature.
+        file_put_contents($file('manifest.json', $id), $good['manifest.json']);
+        file_put_contents($file('manifest.sig', $id), substr($good['manifest.sig'], 1));
+        $refused('signature');
+        // A genuine, signed manifest of a different backup.
+        foreach (['manifest.json', 'manifest.sig'] as $part) {
+            copy($file($part, $first), $file($part, $id));
+        }
+        $refused('corrupt');
+        foreach ($good as $part => $bytes) {
+            file_put_contents($file($part, $id), $bytes);
+        }
+        self::assertSame($id, BackupCopy::run());
+    }
+
+    public function test_a_run_that_lost_its_lease_neither_publishes_nor_confirms_nor_deletes(): void
+    {
+        $this->backups();
+        $expire = fn (string $name) => DB::table('cache_locks')->where('key', "inverno:$name")->update(['expiration' => time() - 1]);
+
+        // Publication: the lease ran out, or a replacement already marked this run interrupted.
+        foreach ([fn () => $expire('ops:backup'), fn () => DB::table('ops_backups')->where('state', 'running')->update(['state' => 'failed'])] as $lose) {
+            try {
+                Backup::run($lose);
+                self::fail('Published without the lease.');
+            } catch (BackupFailure $e) {
+                self::assertSame('lease', $e->reason);
+            }
+            self::assertSame([], Backup::entries($this->dir));
+            self::assertSame(0, DB::table('ops_backups')->where('state', 'verified')->count());
+        }
+
+        // Copy: the lease runs out while the large parts upload. The retry finishes it.
+        $id = Backup::run()['id'];
+        $this->bucket($held, function (string $name) use ($expire): void {
+            if (str_ends_with($name, 'media.bin')) {
+                $expire('ops:backup-copy');
+            }
+        });
+        try {
+            BackupCopy::run();
+            self::fail('Confirmed without the lease.');
+        } catch (BackupFailure $e) {
+            self::assertSame('lease', $e->reason);
+        }
         self::assertArrayNotHasKey("$id/manifest.json", $held);
-        self::assertCount(3, Backup::entries($this->dir), 'Nothing local is removed for a copy that failed.');
+        self::assertNull(DB::table('ops_backups')->where('id', $id)->value('copied_at'));
+        // media.bin arrived, so the retry does not send it again.
+        self::assertSame($id, BackupCopy::run());
+
+        // Deletion by hand waits for a running backup.
+        config(['operations.backup.retention' => true]);
+        $holder = Backup::lease();
+        try {
+            self::assertSame(1, Artisan::call('ops:backup', ['--prune' => true, '--apply' => true]));
+            self::assertStringContainsString('Another backup holds the lease.', Artisan::output());
+        } finally {
+            $holder->release();
+        }
+        self::assertSame([$id], Backup::entries($this->dir));
+    }
+
+    public function test_status_reports_the_age_of_the_data_not_of_the_last_run(): void
+    {
+        $this->backups();
+        config(['operations.backup.copy' => ['endpoint' => 'https://'.str_repeat('a', 32).'.r2.cloudflarestorage.com', 'bucket' => 'inverno-backups', 'key' => 'synthetic', 'secret' => 'synthetic']]);
+        $this->bucket($held);
+        $checks = fn () => array_column(Status::report()['checks'], null, 'name');
+        $id = Backup::run()['id'];
+        self::assertSame('normal', $checks()['backup']['state']);
+        self::assertSame('attention', $checks()['backup copy']['state'], 'No copy yet.');
+        BackupCopy::run();
+        self::assertSame('normal', $checks()['backup copy']['state']);
+        // The jobs keep ending well, with nothing new to copy, while the data grows old.
+        DB::table('ops_backups')->where('id', $id)->update(['snapshot_at' => DB::raw('UTC_TIMESTAMP(6) - INTERVAL 25 HOUR')]);
+        Heartbeat::ok('backup');
+        Heartbeat::ok('copy');
+        self::assertSame('critical', $checks()['backup']['state']);
+        self::assertSame('critical', $checks()['backup copy']['state']);
+        // A recorded backup that is no longer on the server does not count.
+        Backup::remove("$this->dir/$id");
+        self::assertSame('No backup is on this server', $checks()['backup']['detail']);
+    }
+
+    /** A bucket in memory that answers as R2 does.
+     * @param  array<string,string>|null  $held
+     *
+     * @param-out array<string,string> $held
+     */
+    private function bucket(?array &$held, ?Closure $arriving = null): void
+    {
+        config(['operations.backup.copy' => ['endpoint' => 'https://'.str_repeat('a', 32).'.r2.cloudflarestorage.com', 'bucket' => 'inverno-backups', 'key' => 'synthetic', 'secret' => 'synthetic']]);
+        $held = [];
+        Http::fake(function (Request $request) use (&$held, $arriving) {
+            $name = Str::after($request->url(), '/inverno-backups/');
+            if ($request->method() === 'PUT') {
+                $held[$name] = $request->body();
+                $arriving?->__invoke($name);
+            }
+
+            return isset($held[$name]) ? Http::response('', 200, ['ETag' => '"'.md5($held[$name]).'"', 'Content-Length' => (string) strlen($held[$name])]) : Http::response('', 404);
+        });
     }
 
     public function test_only_a_private_r2_address_over_https_is_accepted_and_a_missing_copy_is_reported(): void

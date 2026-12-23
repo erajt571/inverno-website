@@ -16,7 +16,7 @@ use Throwable;
 final class Cron
 {
     /** Seconds between runs, and the longest a run may take before another may replace it. */
-    private const JOBS = ['prune' => [900, 600], 'backup' => [21600, Backup::LEASE + 300], 'copy' => [900, BackupCopy::LEASE]];
+    private const JOBS = ['prune' => [900, 600], 'backup' => [21600, Backup::LEASE + 300], 'copy' => [900, Backup::LEASE]];
 
     /** @return 'waiting'|'done'|'failed'|'lost' */
     public static function job(string $name, Closure $work): string

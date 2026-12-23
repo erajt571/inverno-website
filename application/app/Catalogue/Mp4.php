@@ -6,9 +6,10 @@ namespace App\Catalogue;
 
 // Reads one prepared H.264 film (MP4, or the MOV an iPhone writes) and writes a clean copy without
 // re-encoding a frame. The copy is built from an allowlist: a new header, then the picture samples of
-// the one video track. Nothing else is carried over, so sound, location, device, dates, titles,
-// timed metadata, encoder notes and unreferenced bytes cannot reach the website. The new header comes
-// first, so playback starts before the whole file arrives.
+// the one video track. Sound, location, device, dates, titles, timed metadata, supplemental messages
+// and unreferenced bytes are not carried over. The decoder settings and the picture units kept are
+// copied as they are, without being decoded. The new header comes first, so playback starts before
+// the whole file arrives.
 final class Mp4
 {
     private const EXPORT = 'Export it as MP4 (H.264), upright, up to 1080 × 1920, then upload again.';
@@ -20,6 +21,9 @@ final class Mp4
     private const UNITS = [1, 2, 3, 4, 5, 7, 8, 9, 10, 11];
 
     private const SAMPLES = 2600;
+
+    // A 20 second film holds a few units a frame. Far more would only cost time to read.
+    private const PARTS = 65536;
 
     public readonly string $clean;
 
@@ -83,7 +87,7 @@ final class Mp4
             throw new FilmRefused('Choose a film between 1 and 20 seconds long.');
         }
         $offset = $this->offset($boxes, $movie['scale'], $scale, $length);
-        [$samples, $sizes] = $this->samples($this->positions($table, $sizes), $units);
+        [$samples, $sizes] = $this->samples($this->positions($table, $sizes, $top['mdat'] ?? []), $units);
 
         $shown = (int) round($this->duration * $movie['scale']);
         $tables = self::box('stsd', pack('N2', 0, 1).$entry)
@@ -340,11 +344,14 @@ final class Mp4
         return $edits[0][1];
     }
 
-    /** Every sample's place in the file.
+    /** Every sample's place: inside the picture data, and none sharing a byte with another. The copy
+     * and the work to make it therefore never grow beyond the file.
+     *
      * @param array<string,list<array{int,int}>> $table
      * @param list<int> $sizes
+     * @param list<array{int,int}> $data the body range of each mdat box
      * @return list<array{int,int}> */
-    private function positions(array $table, array $sizes): array
+    private function positions(array $table, array $sizes, array $data): array
     {
         $wide = isset($table['co64']);
         [$start, $end] = $this->one($table, $wide ? 'co64' : 'stco', 8);
@@ -357,7 +364,6 @@ final class Mp4
         }
         $places = [];
         $row = 0;
-        $limit = strlen($this->raw);
         for ($chunk = 1; $chunk <= $chunks; $chunk++) {
             if ($row + 1 < $rows && $this->int($map + 8 + 12 * ($row + 1)) === $chunk) {
                 $row++;
@@ -365,7 +371,7 @@ final class Mp4
             $at = $wide ? (int) unpack('J', $this->raw, $start + 8 * $chunk)[1] : $this->int($start + 4 + 4 * $chunk);
             for ($left = $this->int($map + 12 + 12 * $row); $left > 0; $left--) {
                 $size = $sizes[count($places)] ?? 0;
-                if ($size < 1 || $at < 0 || $at > $limit - $size) {
+                if ($size < 1 || ! array_any($data, fn (array $box): bool => $at >= $box[0] && $at + $size <= $box[1])) {
                     throw new FilmRefused(self::DAMAGED);
                 }
                 $places[] = [$at, $size];
@@ -374,6 +380,15 @@ final class Mp4
         }
         if (count($places) !== count($sizes)) {
             throw new FilmRefused(self::DAMAGED);
+        }
+        $ordered = $places;
+        sort($ordered);
+        $end = 0;
+        foreach ($ordered as [$at, $size]) {
+            if ($at < $end) {
+                throw new FilmRefused(self::DAMAGED);
+            }
+            $end = $at + $size;
         }
 
         return $places;
@@ -386,6 +401,7 @@ final class Mp4
     {
         $body = '';
         $sizes = [];
+        $parts = 0;
         foreach ($places as $i => [$at, $size]) {
             $end = $at + $size;
             $sample = '';
@@ -395,7 +411,7 @@ final class Mp4
                 for ($byte = 0; $byte < $prefix && $at + $byte < $end; $byte++) {
                     $length = $length << 8 | ord($this->raw[$at + $byte]);
                 }
-                if ($length < 1 || $at + $prefix + $length > $end) {
+                if ($length < 1 || $at + $prefix + $length > $end || ++$parts > self::PARTS) {
                     throw new FilmRefused(self::DAMAGED);
                 }
                 $unit = ord($this->raw[$at + $prefix]) & 31;

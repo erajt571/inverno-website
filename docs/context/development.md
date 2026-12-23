@@ -1894,3 +1894,18 @@ Planning snapshot: 5f0f1555b388b05cf4a0b47f10edca3b29a8d95c
 - No host setup or configuration, merge, deployment, production data import, payment change or activation. Still open: qualify the host, test this exact release with synthetic data on isolated staging, and obtain separate owner approval for customer checkout. No unpushed source changes.
 
 Planning snapshot: 38ba258450498f01872919a8885e3534edc0195a
+
+## 2026-12-23 — Temporary Cloudflare Tunnel demonstration (Claude Code, exclusive writer)
+
+- Read context/live 9ce4d1d: protocol ca2dbcb, planning 519ff70, development b2daca9 (before this entry), Studio f400979, architecture bc8774c, audit 4bbd80c, baseline e934e81. Planning was checked for demonstration, tunnel and P6 device items; no entry covers a demonstration. This session did not read planning in full.
+- Scope: Eraj's explicit, temporary demonstration authorization for the storefront and synthetic checkout, with Studio secured separately. No merge, DNS change, hosting purchase, real data, payment, courier, notification or activation.
+- Source: main b982cdb4fbf85da6c13c3a8abf3dd0479c5a919a, exported with git archive. The working tree (codex/studio-order-policy, PR #16 draft) was not used; its unmerged changes are excluded.
+- Environment: the existing local P6 device stack, rebuilt from main. Synthetic keys and a synthetic tmpfs database, regenerated for this run. Testing configuration with APP_DEBUG off. Checkout enabled only in the isolated testing configuration. No mail, payment, courier, backup or monitoring integration configured.
+- Access: two temporary Cloudflare Quick Tunnels, one per demonstration host name, with no account, no permanent DNS and no hosting cost. The application listens on loopback only. The database publishes no port. A LAN address does not reach the application port.
+- Checks through the external HTTPS addresses: storefront and product pages 200; photographs and edition assets 200; film clip 206 with range support; synthetic guest checkout placed one pending cash-on-delivery order through the storefront and reached the receipt page; Studio sign-in page 200 on its own host; unknown host refused; unknown route returns a generic message without a stack trace.
+- Studio: no owner passkey is enrolled on the demonstration database, so Studio sign-in is not yet possible. Enrolment uses a one-time grant issued just before use, with the owner's device. Nothing was enrolled or delivered in this record.
+- Not done: iPhone Safari and Instagram checks (G3, still open); PK-01 on the final Studio host (a demonstration passkey does not carry over and must be enrolled again on the final host); DV-05 independent tester; any merge, deployment or activation.
+- Temporary addresses, enrolment grants and order references are kept only in the local record, not here. Restart and stop instructions are in the local record of this session.
+- Verification: the external checks above were run in this session. No test suite was run for this entry.
+
+Planning snapshot: 9ce4d1df9a9c19bf6772169cb5a422ae2d9e2212

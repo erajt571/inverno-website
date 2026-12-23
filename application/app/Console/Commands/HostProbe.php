@@ -120,6 +120,8 @@ final class HostProbe extends Command
             // Error 1419: with the binary log on, only an administrator may otherwise create the schema's triggers.
             $this->add(! $log['log'] || $log['trusted'] ? 'ok' : 'gap', 'db-trigger-log', ! $log['log'] ? 'The binary log is off.'
                 : 'The binary log is on; log_bin_trust_function_creators is '.($log['trusted'] ? 'on.' : 'off. Migrations need it on.'));
+            $collation = (string) DB::scalar('SELECT @@collation_database');
+            $this->add($collation === 'utf8mb4_unicode_ci' ? 'ok' : 'gap', 'db-collation', $collation.' (the database must default to utf8mb4_unicode_ci).');
             $engine = (string) DB::scalar('SELECT @@default_storage_engine');
             $this->add($engine === 'InnoDB' ? 'ok' : 'gap', 'db-engine', $engine);
             $limits = (array) DB::selectOne('SELECT @@max_connections AS server, @@max_user_connections AS user, @@wait_timeout AS idle');

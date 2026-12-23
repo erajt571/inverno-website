@@ -9,10 +9,10 @@
 //   E="docker exec -w /app -e APP_KEY -e LOOKUP_KEYS inverno-p5b-dev"
 //   $E php artisan migrate:fresh -n
 //   $E php tests/edition.php --commerce   # needs the authorised local-only storage/app/prepared images
-//   $E php tests/film.php /tmp/<original> # needs storage/app/edition cuts and a private original film
+//   $E php tests/film.php --publish      # needs the storage/app/edition cuts
 //   docker exec -d -w /app -e APP_KEY -e LOOKUP_KEYS inverno-p5b-dev php -S 0.0.0.0:8080 tests/router.php
 //   VISUAL_PORT=18128 node application/tests/experience.mjs
-// The run withdraws the film; rerun tests/film.php <original> (it re-approves) before the next run.
+// The run withdraws the film; rerun tests/film.php --publish (it re-approves) before the next run.
 // local-only/reference/ must hold the approved Edition II study pages for the footer comparison.
 import { chromium } from 'playwright-core'
 import { spawnSync } from 'node:child_process'

@@ -1,8 +1,8 @@
 <?php
 
 // Explicit CLI fixture only, after tests/edition.php in the same isolated database.
-//   php tests/film.php <folder>    publishes the opening with the prepared Edition II Bolero cuts
-//                                  (480.mp4, 720.mp4 and 1080.mp4 in that folder)
+//   php tests/film.php --publish   publishes the opening with the prepared Edition II Bolero cuts
+//                                  (storage/app/edition)
 //                                  and a synthetic rights approval (re-approves after a withdrawal);
 //                                  prints exactly "published <film sha256> edition <n>";
 //   php tests/film.php --withdraw  records a withdrawal only; the published edition is untouched,
@@ -76,10 +76,11 @@ try {
 
         return $film;
     });
-    $film = MediaStore::exclusive(function () use ($argv, $store) {
+    $manifest = json_decode(file_get_contents(storage_path('app/edition/manifest.json')), true, flags: JSON_THROW_ON_ERROR)['assets'];
+    $film = MediaStore::exclusive(function () use ($manifest, $store) {
         $film = null;
         foreach (Film::WIDTHS as $width) {
-            $cut = Film::inspect(file_get_contents($argv[1].'/'.$width.'.mp4'), 'video/mp4');
+            $cut = Film::inspect(file_get_contents(storage_path('app/edition/'.$manifest[$width])), 'video/mp4');
             ['id' => $film, 'list' => $list] = Film::plan($cut, $film);
             MediaStore::put($cut->clean);
             MediaStore::put($list);

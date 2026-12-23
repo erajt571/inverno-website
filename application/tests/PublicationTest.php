@@ -164,7 +164,7 @@ final class PublicationTest extends OwnerTestCase
         } finally {
             file_put_contents($file, $bytes);
         }
-        $derivative = MediaStore::path($files[720]['digest']);
+        $derivative = MediaStore::path($files[480]['digest']);
         $before = file_get_contents($derivative);
         try {
             file_put_contents($derivative, 'damaged');
@@ -306,7 +306,7 @@ final class PublicationTest extends OwnerTestCase
         self::assertSame([480], array_keys($files));
         self::assertStringNotContainsString($private, (string) file_get_contents(MediaStore::path($files[480]['digest'])));
         self::assertStringNotContainsString($private, (string) file_get_contents(MediaStore::path($id)));
-        self::assertEqualsCanonicalizing([$id, $files[480]['digest']], array_intersect(Film::retained(), [$id, $files[480]['digest']]));
+        self::assertEqualsCanonicalizing([$id, $files[480]['digest']], array_values(array_intersect(Film::retained(), [$id, $files[480]['digest']])));
         $clip = '/clips/'.$files[480]['digest'].'.mp4';
         $this->get(self::SHOP.$clip)->assertNotFound();
         $this->visit($clip)->assertOk()->assertHeader('Content-Type', 'video/mp4');

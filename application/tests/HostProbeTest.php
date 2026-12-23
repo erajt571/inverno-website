@@ -48,7 +48,7 @@ final class HostProbeTest extends AppTestCase
         config(['operations.backup.path' => $backups]);
         try {
             [$status, $checks, $output] = self::probe(true);
-            foreach (['php', 'extensions', 'functions', 'writable', 'db-timeout', 'db-lookup', 'db-connect', 'db-version', 'db-trigger-log', 'db-trigger', 'db-engine',
+            foreach (['php', 'extensions', 'functions', 'writable', 'db-timeout', 'db-lookup', 'db-connect', 'db-version', 'db-trigger-log', 'db-trigger', 'db-collation', 'db-engine',
                 'db-connections', 'disk-app', 'disk-storage', 'disk-backup', 'backup-device', 'durability',
                 'web-php', 'cron', 'tls', 'limits'] as $name) {
                 self::assertArrayHasKey($name, $checks, $name);

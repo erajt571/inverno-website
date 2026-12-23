@@ -54,13 +54,13 @@ final class BoundaryTest extends AppTestCase
         } finally {
             Log::forgetChannel('safe');
         }
+        self::assertSame($before, $size(), 'The emergency logger was used.');
         $files = glob("$dir/*") ?: [];
         self::assertCount(1, $files);
         $written = (string) file_get_contents($files[0]);
         self::assertSame(0600, fileperms($files[0]) & 0777);
         unlink($files[0]);
         rmdir($dir);
-        self::assertSame($before, $size(), 'The emergency logger was used.');
         self::assertStringContainsString(\RuntimeException::class, $written);
         self::assertStringContainsString('ops.backup.failed', $written);
         self::assertStringContainsString('application.event', $written);

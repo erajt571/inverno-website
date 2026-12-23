@@ -37,7 +37,7 @@ function invoke(payload) {
   const result = spawnSync(
     'docker',
     ['exec', '-i', '-w', process.env.DEV_WORKDIR || '/app', ...keys, container, 'php', 'tests/p4e2b2-bridge.php'],
-    { input: JSON.stringify({ advanced: false, ...payload }), env, encoding: 'utf8', timeout: 30000 },
+    { input: JSON.stringify({ advanced: false, ...payload }), env, encoding: 'utf8', timeout: 30000, maxBuffer: 32 * 1024 * 1024 },
   )
   assert.equal(result.status, 0, 'Bridge failed: ' + result.stderr + '\n' + result.stdout)
   return JSON.parse(result.stdout)

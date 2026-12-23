@@ -6,6 +6,7 @@ namespace App\Http;
 
 use App\Catalogue\EditionLibrary;
 use App\Catalogue\Film;
+use App\Catalogue\FilmRefused;
 use App\Catalogue\MediaStore;
 use App\Catalogue\OwnerWrite;
 use App\Catalogue\Site;
@@ -28,13 +29,14 @@ final class SiteController
     /** @return list<array<string,mixed>> */
     private function films(): array
     {
-        return DB::table('studio_films')->latest('updated_at')->get()->map(function ($film) {
-            $files = json_decode($film->files ?? '[]', true, flags: JSON_THROW_ON_ERROR);
-
+        return DB::table('studio_films')->where('status', 'ready')->latest('updated_at')->orderBy('id')->get()->map(function ($film) {
+            $files = json_decode($film->files, true, flags: JSON_THROW_ON_ERROR);
+            ksort($files);
             $decision = Film::decision($film->id);
 
             return ['id' => $film->id, 'decision' => $decision->id ?? 0, 'approved' => (bool) ($decision->approved ?? false),
-                'attempt' => $film->attempt, 'status' => $film->status, 'clip' => $files[480]['digest'] ?? null, 'time' => $film->updated_at];
+                'clip' => reset($files)['digest'], 'time' => $film->updated_at,
+                'sizes' => array_map(fn (int $width) => ['width' => $width, 'bytes' => $files[$width]['length'], 'digest' => $files[$width]['digest']], array_keys($files))];
         })->all();
     }
 
@@ -47,7 +49,7 @@ final class SiteController
             'photos' => self::library(), 'films' => $this->films(), 'history' => DB::table('site_editions')->where('action', 'publish')->orderByDesc('version')->get(['version', 'created_at'])]);
     }
 
-    public function progress(): JsonResponse
+    public function listed(): JsonResponse
     {
         return response()->json($this->films());
     }
@@ -62,41 +64,57 @@ final class SiteController
         return $owner->run($request, 'site', $bytes, fn ($op) => Site::change($data, $op, $epoch));
     }
 
+    // The body is one prepared film. X-Film names an earlier upload when this is another size of it.
     public function upload(Request $request, OwnerWrite $owner): JsonResponse
     {
         abort_unless($request->header('X-Rights') === 'confirmed', 422);
+        $earlier = $request->header('X-Film');
+        abort_unless($earlier === null || preg_match('/\A[a-f0-9]{64}\z/', $earlier), 422);
         $raw = $request->getContent();
-        Film::inspect($raw, (string) $request->header('Content-Type'));
+        try {
+            $film = Film::inspect($raw, (string) $request->header('Content-Type'));
+            $identity = $earlier.':'.hash('sha256', $raw);
+            unset($raw);
 
-        return MediaStore::exclusive(function () use ($raw, $request, $owner) {
-            $id = hash('sha256', $raw);
-            $owner->preflightFilm($request, $id);
-            abort_if(DB::table('studio_films')->count() >= 40 && ! DB::table('studio_films')->where('id', $id)->exists(), 413);
-            $path = MediaStore::path($id);
-            clearstatcache(true, $path);
-            $new = ! file_exists($path);
-            $connection = DB::connection()->getPdo();
-            MediaStore::put($raw);
-            $mayCommit = false;
-            try {
-                return $owner->run($request, 'film', $id, function ($op) use ($id, $raw, $request, &$mayCommit) {
-                    Film::enqueue($id, strlen($raw), $op, $request->session()->get('epoch'));
-                    $mayCommit = true;
+            return MediaStore::exclusive(function () use ($film, $earlier, $identity, $request, $owner) {
+                $owner->preflightFilm($request, $identity);
+                $connection = DB::connection()->getPdo();
+                ['id' => $id, 'list' => $list] = Film::plan($film, $earlier);
+                $created = [];
+                $mayCommit = false;
+                try {
+                    foreach ([$film->clean, $list] as $body) {
+                        $path = MediaStore::path(hash('sha256', $body));
+                        clearstatcache(true, $path);
+                        if (! file_exists($path)) {
+                            $created[hash('sha256', $body)] = $path;
+                        }
+                        MediaStore::put($body);
+                    }
 
-                    return compact('id');
-                });
-            } catch (\Throwable $error) {
-                // A completed callback could have reached COMMIT. Leave any uncertainty for quarantine.
-                if ($new && ! $mayCommit && DB::transactionLevel() === 0 && DB::connection()->getPdo() === $connection
-                    && ! $connection->inTransaction() && ! DB::table('media_files')->where('digest', $id)->exists()
-                    && ! DB::table('media')->where('source_hash', $id)->exists()
-                    && ! DB::table('studio_films')->where('id', $id)->orWhere('files', 'like', '%'.$id.'%')->exists()
-                    && MediaStore::intact($id, strlen($raw))) {
-                    unlink($path);
+                    return $owner->run($request, 'film', $identity, function ($op) use ($id, $list, $request, &$mayCommit) {
+                        Film::add($id, $list, $op, $request->session()->get('epoch'));
+                        $mayCommit = true;
+
+                        return compact('id');
+                    });
+                } catch (\Throwable $error) {
+                    // A completed callback could have reached COMMIT. Leave any uncertainty for quarantine.
+                    if (! $mayCommit && DB::transactionLevel() === 0 && DB::connection()->getPdo() === $connection && ! $connection->inTransaction()) {
+                        foreach ($created as $digest => $path) {
+                            if (is_file($path) && ! DB::table('media_files')->where('digest', $digest)->exists()
+                                && ! DB::table('media')->where('source_hash', $digest)->exists()
+                                && ! DB::table('studio_films')->where('id', $digest)->orWhere('files', 'like', '%'.$digest.'%')->exists()) {
+                                unlink($path);
+                            }
+                        }
+                    }
+                    throw $error;
                 }
-                throw $error;
-            }
-        });
+            });
+        } catch (FilmRefused $refused) {
+            return response()->json(['reason' => $refused->getMessage()], 422);
+        }
     }
 
     public function rights(Request $request, OwnerWrite $owner): JsonResponse
@@ -109,22 +127,6 @@ final class SiteController
 
         return $owner->run($request, 'rights', $request->getContent(), function ($op) use ($id, $previous, $approved, $request) {
             Film::decide($id, $previous, $approved, $op, $request->session()->get('epoch'));
-
-            return compact('id');
-        });
-    }
-
-    public function retry(Request $request, OwnerWrite $owner): JsonResponse
-    {
-        $id = $request->json('id');
-        abort_unless(is_string($id) && preg_match('/\\A[a-f0-9]{64}\\z/', $id), 422);
-
-        abort_unless(is_int($request->json('attempt')), 422);
-
-        return $owner->run($request, 'retry', $request->getContent(), function () use ($id, $request) {
-            abort_unless(DB::table('studio_films')->where('id', $id)->where('epoch', $request->session()->get('epoch'))
-                ->where('attempt', $request->json('attempt'))->where('status', 'failed')
-                ->update(['cycle_start' => DB::raw('attempt'), 'status' => 'queued', 'updated_at' => now()]) === 1, 409);
 
             return compact('id');
         });

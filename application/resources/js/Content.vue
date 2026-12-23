@@ -9,7 +9,7 @@ import './catalogue.css'
 
 type Group={key:string; name:string; products:number[]}
 type Slot={enabled:boolean; title:string; caption:string; photo:string|null; alt:string; focus:string; products:number[]; film:string|null; poster:string|null; description:string}
-type Film={id:string;approved:boolean;decision:number;attempt:number;clip:string|null;status:string;time:string}
+type Film={id:string;approved:boolean;decision:number;clip:string;time:string;sizes:{width:number;bytes:number;digest:string}[]}
 const sections={collections:'Collections',looks:'Shop the look'}
 const slots={opening:'Opening campaign',feature:'Featured story'}
 const pages={about:'About Inverno',contact:'Contact us',help:'Help & FAQs',delivery:'Delivery & payment',exchange:'Returns & exchanges',privacy:'Privacy',terms:'Terms'}
@@ -18,7 +18,7 @@ const props=defineProps<{content:Site;version:number;live:number;products:{id:nu
 const draft=ref<Site>(JSON.parse(JSON.stringify(props.content)))
 const version=ref(props.version),live=ref(props.live),photos=ref([...props.photos]),films=ref(props.films)
 const busy=ref(false),dirty=ref(false),rights=ref(false),approved=ref(false),proof=ref('')
-const progress=ref(0),retry=ref<File>(),uploading=ref(false)
+const progress=ref(0),retry=ref<File[]>([]),uploading=ref(false),unplayable=ref('')
 const feedback=ref(''),issue=ref(''),notice=ref<HTMLElement>(),reviewPanel=ref<HTMLElement>()
 const target=ref('')
 const policy=ref<{version:number;inside:number;outside:number}|null>(null)
@@ -35,8 +35,8 @@ function incomplete(){
       return slots[key]+' needs a title, a photo with a description and at least one piece.'
     if(key==='opening'&&(!slot.poster||!slot.description.trim()))
       return 'Choose the opening poster and describe it, even when using a film.'
-    if(key==='opening'&&slot.film&&film.value?.status!=='ready')
-      return 'Check the opening film status or choose Still poster only.'
+    if(key==='opening'&&slot.film&&!film.value)
+      return 'The opening film is no longer available. Choose another film or Still poster only.'
     if(key==='opening'&&slot.film&&!film.value?.approved)
       return 'Confirm permission for this film or choose Still poster only.'
   }
@@ -46,7 +46,11 @@ const url=computed(()=>'/content-preview/'+version.value+target.value)
 const csrf=document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')!.content
 const key=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,'0')).join('')
 const film=computed(()=>films.value.find(f=>f.id===draft.value.opening.film))
-const status:Record<string,string>={queued:'Waiting to be prepared',processing:'Preparing three sizes',failed:'Could not prepare this film. Retry or choose another clip.',ready:'Ready'}
+// Adding a size makes a new film. The smaller version it grew from is offered only while in use.
+const offered=computed(()=>films.value.filter(f=>f.id===draft.value.opening.film||!films.value.some(g=>
+  g.sizes.length>f.sizes.length&&f.sizes.every(s=>g.sizes.some(t=>t.digest===s.digest)))))
+const megabytes=(bytes:number)=>(bytes/1048576).toFixed(1)+' MB'
+const describe=(f:Film)=>f.time.slice(0,16)+' · '+f.sizes.map(s=>s.width).join(', ')+' wide'
 watch(draft,()=>{
   dirty.value=true
   approved.value=false
@@ -66,7 +70,7 @@ function failure(code:number){
     code===429?'Please wait a minute before retrying.':
     code===413||code===400?'This file or draft is too large. Shorten the text or choose a smaller file.':
     code===415?'Choose a standard JPEG, PNG, WebP, MP4 or MOV file.':
-    code===422?'Check the Instagram name and plain text. Each active section needs a title and published pieces. Check photo descriptions, permissions, stock records and film status.':
+    code===422?'Check the Instagram name and plain text. Each active section needs a title and published pieces. Check photo descriptions, permissions and stock records.':
     'Could not confirm the change. Check your connection and retry.'
   void nextTick(()=>notice.value?.focus())
 }
@@ -123,51 +127,89 @@ async function permission(f:Film){
   issue.value=feedback.value=''
   try{
     await send('/films/rights',JSON.stringify({id:f.id,previous:f.decision,approved:!f.approved,confirmed:true}),key())
-    await checkFilms()
+    await listFilms()
   }catch(e){failure(Number(e))}
   finally{busy.value=false}
 }
-async function checkFilms(retryFilm?:Film){
+async function listFilms(){
   try{
-    if(retryFilm)await send('/films/retry',JSON.stringify({id:retryFilm.id,attempt:retryFilm.attempt}),key())
     const response=await fetch('/films',{headers:{Accept:'application/json'}})
     if(!response.ok)throw response.status
     films.value=await response.json()
-    feedback.value='Film status updated.'
   }catch(e){failure(Number(e))}
 }
-let requestKey=''
-function upload(file?:File){
-  if(!file||busy.value||!rights.value)return
+// One key for each file and film it belongs to, so a retry after a lost reply is the same request.
+const keys=new Map<string,string>()
+let joined:string|null=null
+function transfer(file:File,film:string|null):Promise<{id?:string;asset?:string}>{
   const movie=file.type.startsWith('video/')
-  if(file.size>(movie?33554432:8388608)){failure(413);return}
-  if(retry.value!==file)requestKey=key()
-  retry.value=file
-  busy.value=uploading.value=true
-  progress.value=0
-  feedback.value=issue.value=''
-  const xhr=new XMLHttpRequest()
-  xhr.open('POST',movie?'/films':'/photos')
-  xhr.timeout=120000
-  xhr.setRequestHeader('X-Operation',requestKey)
-  xhr.setRequestHeader('X-CSRF-TOKEN',csrf)
-  xhr.setRequestHeader('X-Rights','confirmed')
-  xhr.upload.onprogress=e=>{if(e.lengthComputable)progress.value=Math.round(100*e.loaded/e.total)}
-  xhr.onloadend=async()=>{
-    busy.value=uploading.value=false
-    if(xhr.status!==200){failure(xhr.status);return}
-    retry.value=undefined
-    const data=JSON.parse(xhr.responseText)
-    if(movie){
-      draft.value.opening.film=data.id
-      await checkFilms()
-      feedback.value='Film selected for the opening. Check its status before review.'
-    }else{
-      photos.value=[data.asset,...photos.value.filter(p=>p!==data.asset)]
-      feedback.value='Photo ready. Choose it first in the photo library.'
+  const name=[file.name,file.size,file.lastModified,film].join('|')
+  if(!keys.has(name))keys.set(name,key())
+  return new Promise((done,failed)=>{
+    const xhr=new XMLHttpRequest()
+    xhr.open('POST',movie?'/films':'/photos')
+    xhr.timeout=300000
+    xhr.setRequestHeader('X-Operation',keys.get(name)!)
+    xhr.setRequestHeader('X-CSRF-TOKEN',csrf)
+    xhr.setRequestHeader('X-Rights','confirmed')
+    if(film)xhr.setRequestHeader('X-Film',film)
+    xhr.upload.onprogress=e=>{if(e.lengthComputable)progress.value=Math.round(100*e.loaded/e.total)}
+    xhr.onloadend=()=>{
+      if(xhr.status===200){done(JSON.parse(xhr.responseText));return}
+      let reason=''
+      try{reason=JSON.parse(xhr.responseText).reason??''}catch{/* No reason was sent. */}
+      failed(reason||xhr.status)
     }
+    xhr.send(file)
+  })
+}
+// Several films chosen together are sizes of one film, sent one after another.
+async function upload(files:File[],film:string|null=null){
+  if(!files.length||busy.value||!rights.value)return
+  if(files.length>1&&!files.every(f=>f.type.startsWith('video/'))){
+    issue.value='Choose one photo at a time. Only the sizes of one film can be chosen together.'
+    void nextTick(()=>notice.value?.focus())
+    return
   }
-  xhr.send(file)
+  if(files.some(f=>f.size>8388608)){
+    issue.value='Each file can be up to 8 MB. Export a shorter or smaller version and try again.'
+    void nextTick(()=>notice.value?.focus())
+    return
+  }
+  joined=film
+  retry.value=files
+  busy.value=uploading.value=true
+  feedback.value=issue.value=''
+  try{
+    while(retry.value.length){
+      progress.value=0
+      const data=await transfer(retry.value[0],joined)
+      retry.value=retry.value.slice(1)
+      if(data.id){
+        joined=data.id
+        draft.value.opening.film=data.id
+        await listFilms()
+        feedback.value='Film ready and selected for the opening. Watch it below, then confirm permission.'
+      }else{
+        photos.value=[data.asset!,...photos.value.filter(p=>p!==data.asset)]
+        feedback.value='Photo ready. Choose it first in the photo library.'
+      }
+    }
+  }catch(e){
+    if(typeof e==='string'){
+      // The same file cannot succeed. Say what to change instead of offering a retry.
+      retry.value=[]
+      issue.value=e
+      void nextTick(()=>notice.value?.focus())
+    }else failure(Number(e))
+  }
+  finally{busy.value=uploading.value=false}
+}
+function choose(event:Event,film:string|null=null){
+  const input=event.target as HTMLInputElement
+  const files=Array.from(input.files??[])
+  input.value=''
+  void upload(files,film)
 }
 </script>
 
@@ -201,11 +243,13 @@ function upload(file?:File){
           </details>
           <details class="card">
             <summary>Upload photos &amp; films</summary>
-            <p>JPEG, PNG or WebP up to 8 MB. For the opening film choose a 1–20 second MP4 or MOV up to 32 MB. The film will be silent and cropped to portrait.</p>
+            <p>Photos: JPEG, PNG or WebP up to 8 MB.</p>
+            <p>Opening film: an upright MP4 (H.264), 1–20 seconds, 480 to 1080 pixels wide and up to 8 MB. Film with Most Compatible turned on (iPhone Settings, Camera, Formats). Sound, location and device details are removed. Keep your original file: Studio stores only the website copy.</p>
+            <p>If you have the same film in several sizes, choose them together. Phones then load the smaller one.</p>
             <label><input type="checkbox" v-model="rights"> I have permission to use these accurate images or films.</label>
-            <label>Choose a file<input type="file" :disabled="!rights" accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime" @change="upload(($event.target as HTMLInputElement).files?.[0])"></label>
+            <label>Choose a file<input type="file" :disabled="!rights" multiple accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime" @change="choose"></label>
             <progress v-if="uploading" :value="progress" max="100" aria-label="Upload progress"/>
-            <button v-if="retry&&!busy" :disabled="!rights" @click="upload(retry)">Retry upload</button>
+            <button v-if="retry.length&&!busy" :disabled="!rights" @click="upload(retry,joined)">Retry upload</button>
           </details>
           <details v-for="(title,slot) in slots" :key="slot" class="card">
             <summary>{{title}} · {{draft[slot].enabled?'On':'Off'}}</summary>
@@ -225,16 +269,18 @@ function upload(file?:File){
                 <img v-if="draft.opening.poster" :src="'/photos/'+draft.opening.poster+'/320.webp'" :class="draft.opening.focus" class="poster" alt="Fallback poster">
                 <label>Describe the poster and motion<input v-model="draft.opening.description" maxlength="160"></label>
                 <label>Film<select v-model="draft.opening.film"><option :value="null">Still poster only</option>
-                  <option v-for="f in films" :key="f.id" :value="f.id">{{f.time}} · {{f.status}}</option></select></label>
+                  <option v-for="f in offered" :key="f.id" :value="f.id">{{describe(f)}}</option></select></label>
                 <template v-if="film">
-                  <p role="status">{{status[film.status]}}</p>
-                  <video v-if="film.clip" controls muted playsinline preload="none" :src="'/clips/'+film.clip+'.mp4'" aria-label="Silent opening film"/>
-                  <button v-else-if="film.status==='failed'" @click="checkFilms(film)">Retry preparation</button>
-                  <button v-else @click="checkFilms()">Check film status</button>
-                  <template v-if="film.status==='ready'">
-                    <p role="status">{{film.approved?'Permission confirmed. Publish a reviewed draft to show this film.':'Private preview only. Visitors see the poster without permission.'}}</p>
-                    <button :disabled="busy" @click="permission(film)">{{film.approved?'Withdraw permission':'Confirm permission to publish'}}</button>
+                  <p>{{film.sizes.map(s=>s.width+' wide, '+megabytes(s.bytes)).join(' · ')}}</p>
+                  <video controls muted playsinline preload="none" :src="'/clips/'+film.clip+'.mp4'" aria-label="Silent opening film" @error="unplayable=film.id"/>
+                  <p v-if="unplayable===film.id" role="alert">This browser could not play the film. Check it on your phone before publishing, or export it again as MP4 (H.264).</p>
+                  <template v-if="film.sizes[0].width>480">
+                    <p>Phones will load the {{megabytes(film.sizes[0].bytes)}} version. For faster opening on mobile data, add the same film exported 480 pixels wide.</p>
+                    <label>Add a phone size<input type="file" :disabled="!rights" accept="video/mp4,video/quicktime" @change="choose($event,film.id)"></label>
+                    <p v-if="!rights">Tick the permission box under Upload photos &amp; films first.</p>
                   </template>
+                  <p role="status">{{film.approved?'Permission confirmed. Publish a reviewed draft to show this film.':'Private preview only. Visitors see the poster without permission.'}}</p>
+                  <button :disabled="busy" @click="permission(film)">{{film.approved?'Withdraw permission':'Confirm permission to publish'}}</button>
                 </template>
               </template>
               <SelectPieces v-model="draft[slot].products" :products="products" :limit="4"/>

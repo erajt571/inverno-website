@@ -1,7 +1,8 @@
 // Run from the repository root with P4G_WIDTH=320, 390 or 1366 and tests/p4x1Studio.mjs.
 import assert from 'node:assert/strict'
 export async function journey({page,browser,studioOrigin,shopOrigin,width,viewport,errors,fixture,wireOriginRoute,checkLayout,shotDir,invoke}){
-  const film=process.env.P4R_FILM==='1'
+  // P4R_FILM: a folder with the prepared 480.mp4 and 1080.mp4 cuts of one film.
+  const film=process.env.P4R_FILM
   const go=async(path)=>{const r=await page.goto(studioOrigin+path); assert.equal(r.status(),200,path)}
   const open=async(label)=>{const node=page.locator('summary',{hasText:label}).first();await node.focus();await node.press('Enter')}
   const button=(name)=>page.getByRole('button',{name,exact:true})
@@ -68,10 +69,8 @@ export async function journey({page,browser,studioOrigin,shopOrigin,width,viewpo
   if(film){
     await open('Upload photos')
     await page.getByLabel(/I have permission/).check()
-    await page.getByLabel('Choose a file').setInputFiles({name:'sample.mp4',mimeType:'video/mp4',buffer:Buffer.from(invoke({fixture:'film'}).clip,'base64')})
-    await visible('Film selected for the opening. Check its status before review.')
-    assert.equal(invoke({fixture:'prepare_film'}).worked,true)
-    await button('Check film status').click()
+    await page.getByLabel('Choose a file').setInputFiles([film+'/480.mp4',film+'/1080.mp4'])
+    await visible('Film ready and selected for the opening. Watch it below, then confirm permission.')
     await visible('Private preview only. Visitors see the poster without permission.')
     await checkLayout(page,'private film')
   }

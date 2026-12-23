@@ -9,7 +9,6 @@ use App\Catalogue\Site;
 use App\Identity\OwnerAccess;
 use App\Inventory\Inventory;
 use App\Models\User;
-use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -18,20 +17,19 @@ use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\Response;
-use Symfony\Component\Process\Process;
 
 final class PublicationTest extends OwnerTestCase
 {
     private const SHOP = 'https://shop.inverno.test';
 
     /** @return TestResponse<Response> */
-    private function send(string $path, string $body, string $type = 'application/json', ?string $key = null): TestResponse
+    private function send(string $path, string $body, string $type = 'application/json', ?string $key = null, ?string $film = null): TestResponse
     {
         $this->refreshApplication();
 
         return $this->call('POST', self::ORIGIN.$path, [], ['__Host-inverno-studio' => $this->cookie], [], [
             'HTTP_ORIGIN' => self::ORIGIN, 'HTTP_X_CSRF_TOKEN' => $this->csrf, 'HTTP_X_OPERATION' => $key ?? bin2hex(random_bytes(32)),
-            'CONTENT_TYPE' => $type, 'HTTP_X_RIGHTS' => 'confirmed', 'HTTP_ACCEPT' => 'application/json'], $body);
+            'CONTENT_TYPE' => $type, 'HTTP_X_RIGHTS' => 'confirmed', 'HTTP_ACCEPT' => 'application/json'] + ($film === null ? [] : ['HTTP_X_FILM' => $film]), $body);
     }
 
     private function photo(): string
@@ -102,20 +100,8 @@ final class PublicationTest extends OwnerTestCase
         $change($save + ['content' => $draft + ['fee' => 1]])->assertUnprocessable();
         $change($save + ['content' => $draft])->assertOk();
         $change(['action' => 'review', 'version' => ++$version])->assertUnprocessable();
-        $codec = getenv('TEST_FILM_WORKER') === '1';
-        $source = $codec ? $this->syntheticClip() : $this->containerBytes();
+        $source = Clip::make();
         $film = $this->send('/films', $source, 'video/mp4')->assertOk()->json('id');
-        if ($codec) {
-            self::assertTrue(Film::work());
-        } else {
-            // Synthetic byte fixtures keep the complete rights journey in codec-free CI.
-            MediaStore::exclusive(function () use ($film) {
-                foreach (Film::WIDTHS as $width) {
-                    $files[$width] = ['digest' => MediaStore::put(random_bytes(256)), 'length' => 256];
-                }
-                DB::table('studio_films')->where('id', $film)->update(['status' => 'ready', 'files' => json_encode($files, JSON_THROW_ON_ERROR)]);
-            });
-        }
         $files = Film::verified($film);
         $clip = '/clips/'.$files[480]['digest'].'.mp4';
         $draft['opening']['film'] = $film;
@@ -192,9 +178,9 @@ final class PublicationTest extends OwnerTestCase
             $change($publish + compact('proof'))->assertConflict();
             $proof = $change($review)->assertOk()->json('proof');
         }
-        config(['database.connections.competing' => config('database.connections.mariadb')]);
+        config(['database.connections.competing' => config('database.connections.mysql')]);
         $second = DB::connection('competing');
-        $second->statement('SET SESSION innodb_lock_wait_timeout=0');
+        $second->statement('SET SESSION innodb_lock_wait_timeout=1');
         DB::transaction(function () use ($second, $review, $id, $d) {
             Site::change($review, 'unused', 1);
             foreach (['products' => ['id' => $id], 'verified_stock' => ['sku_id' => $d['skus'][0]], 'site_state' => ['id' => 1], 'order_policy' => ['id' => 1]] as $table => $where) {
@@ -216,12 +202,13 @@ final class PublicationTest extends OwnerTestCase
         $this->get(self::SHOP.'/')->assertOk()->assertSee($clip)->assertDontSee($film);
         $this->get(self::SHOP.$clip)->assertOk()->assertHeader('Cache-Control', 'no-store, private');
         $original = MediaStore::path($film);
+        $list = file_get_contents($original);
         try {
             file_put_contents($original, 'corrupt');
             $this->get(self::SHOP.'/')->assertSee('Static fallback')->assertDontSee($clip);
             $this->get(self::SHOP.$clip)->assertNotFound();
         } finally {
-            file_put_contents($original, $source);
+            file_put_contents($original, $list);
         }
         $this->get(self::SHOP.$clip, ['Range' => 'bytes=0-99'])->assertStatus(206)->assertHeader('Content-Length', '100')->assertHeader('Content-Type', 'video/mp4');
         $this->get(self::SHOP.'/clips/'.$film.'.mp4')->assertNotFound();
@@ -275,15 +262,10 @@ final class PublicationTest extends OwnerTestCase
         DB::table('site_editions')->where('version', $edition)->delete();
     }
 
-    private function containerBytes(): string
-    {
-        return pack('N', 32).'ftypisom'.str_repeat("\0", 20).random_bytes(16);
-    }
-
     public function test_upload_rollback_keeps_existing_objects_and_conflicts_do_not_stage(): void
     {
         $this->loginWith($this->device);
-        $raw = $this->containerBytes();
+        $raw = Clip::clean();
         $path = MediaStore::path(hash('sha256', $raw));
         $this->send('/films', $raw, 'video/mp4', 'invalid')->assertUnprocessable();
         self::assertFileDoesNotExist($path);
@@ -297,97 +279,61 @@ final class PublicationTest extends OwnerTestCase
         } finally {
             DB::unprepared('DROP TRIGGER reject_fixture');
         }
-        $this->travel(61)->seconds();
         $key = bin2hex(random_bytes(32));
         $id = $this->send('/films', $raw, 'video/mp4', $key)->assertOk()->json('id');
         $this->send('/films', $raw, 'video/mp4', $key)->assertOk()->assertJsonPath('id', $id);
-        $other = $this->containerBytes();
+        $other = Clip::clean();
         $this->send('/films', $other, 'video/mp4', $key)->assertConflict();
         self::assertFileDoesNotExist(MediaStore::path(hash('sha256', $other)));
-        self::assertTrue(Film::work());
-        $this->travelBack();
+        // The same film again, as a new request, is the same film.
+        $this->send('/films', $raw, 'video/quicktime')->assertOk()->assertJsonPath('id', $id);
+        self::assertSame(1, DB::table('studio_films')->where('id', $id)->count());
     }
 
-    public function test_three_expired_attempts_stop_until_a_new_authorized_cycle(): void
-    {
-        $this->loginWith($this->device);
-        $id = $this->send('/films', $this->containerBytes(), 'video/mp4')->assertOk()->json('id');
-        $claim = new \ReflectionMethod(Film::class, 'claim');
-        foreach ([1, 2, 3] as $attempt) {
-            self::assertSame($attempt, $claim->invoke(null)->attempt);
-            self::assertNull($claim->invoke(null));
-            $this->travel(11)->minutes();
-        }
-        self::assertTrue(Film::work());
-        self::assertFalse(Film::work());
-        $row = DB::table('studio_films')->find($id);
-        self::assertSame(['failed', 3], [$row->status, $row->attempt]);
-        $retry = fn ($attempt) => $this->send('/films/retry', json_encode(['id' => $id, 'attempt' => $attempt], JSON_THROW_ON_ERROR));
-        $retry(2)->assertConflict();
-        $retry(3)->assertOk();
-        self::assertTrue(Film::work());
-        self::assertSame(4, DB::table('studio_films')->find($id)->attempt);
-        $retry(3)->assertConflict();
-        $this->travelBack();
-    }
-
-    private function syntheticClip(): string
-    {
-        $make = new Process(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=360x640:rate=24', '-t', '1', '-c:v', 'libx264', '-metadata', 'comment='.bin2hex(random_bytes(8)), '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1']);
-
-        return $make->mustRun()->getOutput();
-    }
-
-    public function test_film_quarantine_and_worker_fail_closed_and_support_retry(): void
+    public function test_a_prepared_film_is_cleaned_ready_at_once_and_private_until_permission(): void
     {
         $this->loginWith($this->device);
         $this->send('/films', 'unsafe', 'video/mp4')->assertStatus(415);
-        $fake = pack('N', 32).'ftypisom'.str_repeat("\0", 20).random_bytes(16);
-        $id = $this->send('/films', $fake, 'video/mp4')->assertOk()->json('id');
-        self::assertTrue(Film::work());
-        self::assertSame('failed', DB::table('studio_films')->find($id)->status);
-        $this->send('/films/retry', json_encode(['id' => $id, 'attempt' => 1], JSON_THROW_ON_ERROR))->assertOk();
-        self::assertTrue(Film::work());
-        self::assertSame(2, DB::table('studio_films')->find($id)->attempt);
-        $this->get(self::SHOP.'/clips/'.$id.'.mp4')->assertNotFound();
+        $this->send('/films', Clip::make(), 'image/jpeg')->assertStatus(415);
+        $rows = DB::table('studio_films')->count();
+        $this->send('/films', Clip::make(['codec' => 'hvc1']), 'video/mp4')->assertUnprocessable()
+            ->assertJsonPath('reason', fn (string $reason) => str_contains($reason, 'Most Compatible'));
+        self::assertSame($rows, DB::table('studio_films')->count(), 'A refused film stores nothing.');
+
+        $private = '+23.8103+090.4125/ private phone';
+        $id = $this->send('/films', Clip::make(['private' => $private, 'sound' => true]), 'video/quicktime')->assertOk()->json('id');
+        $files = Film::verified($id);
+        self::assertSame([480], array_keys($files));
+        self::assertStringNotContainsString($private, (string) file_get_contents(MediaStore::path($files[480]['digest'])));
+        self::assertStringNotContainsString($private, (string) file_get_contents(MediaStore::path($id)));
+        self::assertEqualsCanonicalizing([$id, $files[480]['digest']], array_intersect(Film::retained(), [$id, $files[480]['digest']]));
+        $clip = '/clips/'.$files[480]['digest'].'.mp4';
+        $this->get(self::SHOP.$clip)->assertNotFound();
+        $this->visit($clip)->assertOk()->assertHeader('Content-Type', 'video/mp4');
         $this->visit('/clips/'.$id.'.mp4')->assertNotFound();
+        $this->visit('/films')->assertOk()->assertJsonFragment(['id' => $id, 'approved' => false, 'clip' => $files[480]['digest']]);
+    }
 
-        // The pinned web image deliberately has no codec dependency.
-        if (getenv('TEST_FILM_WORKER') === '1') {
-            $body = $this->syntheticClip();
-            $id = $this->send('/films', $body, 'video/mp4')->assertOk()->json('id');
-            self::assertTrue(Film::work());
-            $this->send('/films', $body, 'video/mp4')->assertStatus(429);
-            $this->travel(61)->seconds();
-            $this->send('/films', $body, 'video/mp4')->assertOk()->assertJsonPath('id', $id);
-            $this->travelBack();
-            self::assertFalse(Film::work());
-            $files = Film::verified($id);
-            $clip = '/clips/'.$files[480]['digest'].'.mp4';
-            $this->get(self::SHOP.$clip)->assertNotFound();
-            $this->visit($clip)->assertOk()->assertHeader('Content-Type', 'video/mp4');
-            self::assertContains($id, Film::retained());
-
-            // Lose the lease after the storage precheck, before the final guarded update.
-            $this->travel(125)->seconds();
-            $next = $this->send('/films', $this->syntheticClip(), 'video/mp4')->assertOk()->json('id');
-            config(['database.connections.reclaim' => config('database.connections.mariadb')]);
-            $reclaimed = false;
-            DB::listen(function (QueryExecuted $event) use ($next, &$reclaimed) {
-                if (! $reclaimed && str_contains($event->sql, 'select exists') && str_contains($event->sql, 'studio_films') && in_array($next, $event->bindings, true)) {
-                    $reclaimed = true;
-                    DB::connection('reclaim')->table('studio_films')->where('id', $next)->increment('attempt');
-                }
-            });
-            self::assertTrue(Film::work());
-            self::assertTrue($reclaimed);
-            $lost = DB::table('studio_films')->find($next);
-            self::assertSame([2, 'processing', null], [$lost->attempt, $lost->status, $lost->files]);
-            $this->travel(11)->minutes();
-            self::assertTrue(Film::work());
-            self::assertSame('ready', DB::table('studio_films')->find($next)->status);
-            $this->travelBack();
-        }
+    public function test_more_sizes_make_a_new_film_with_its_own_permission(): void
+    {
+        $this->loginWith($this->device);
+        $as = fn (array $with, ?string $film, ?string $key = null) => $this->send('/films', $with['raw'] ?? Clip::make($with), 'video/mp4', $key, $film);
+        $small = $as([], null)->assertOk()->json('id');
+        $key = bin2hex(random_bytes(32));
+        $large = Clip::make(['width' => 1080, 'height' => 1920]);
+        $both = $as(['raw' => $large], $small, $key)->assertOk()->json('id');
+        $as(['raw' => $large], $small, $key)->assertOk()->assertJsonPath('id', $both);
+        self::assertNotSame($small, $both);
+        self::assertSame([480, 1080], array_keys(Film::verified($both)));
+        self::assertSame(Film::verified($small)[480], Film::verified($both)[480]);
+        self::assertSame([480], array_keys(Film::verified($small)), 'The first film is unchanged.');
+        self::assertNull(Film::decision($both), 'Permission is never carried to another film.');
+        // Another file in a size the film has, another length, and an unknown film are refused.
+        $as(['width' => 540, 'height' => 960], $both)->assertUnprocessable()->assertJsonPath('reason', fn (string $r) => str_contains($r, 'close to 480'));
+        $as(['width' => 720, 'height' => 1280, 'seconds' => 3], $both)->assertUnprocessable()->assertJsonPath('reason', fn (string $r) => str_contains($r, 'same length'));
+        $as(['width' => 720, 'height' => 1280], str_repeat('a', 64))->assertUnprocessable();
+        $as(['width' => 720, 'height' => 1280], 'not a film')->assertUnprocessable();
+        self::assertSame([480, 720, 1080], array_keys(Film::verified($as(['width' => 720, 'height' => 1280], $both)->assertOk()->json('id'))));
     }
 
     public function test_company_chapter_needs_all_three_published_studio_frames(): void

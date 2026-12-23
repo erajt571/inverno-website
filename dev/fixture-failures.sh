@@ -28,7 +28,7 @@ for fixture in film edition; do
     # Connection initialization: nothing listens on port 1.
     expect 1 env DB_PORT=1 php tests/$fixture.php /nonexistent
 done
-# Inside the fixture: a missing original, and missing prepared sources (empty storage).
+# Inside the fixture: missing film cuts, and missing prepared sources (empty storage).
 expect 1 env LARAVEL_STORAGE_PATH="$empty" php tests/film.php /nonexistent
 expect 1 env LARAVEL_STORAGE_PATH="$empty" php tests/edition.php
 # The environment guard still refuses outside testing.

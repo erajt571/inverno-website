@@ -1961,3 +1961,9 @@ Planning snapshot: 158b559c3b45659bf2e52cae43536e3af108a05d
 - Next: independent review of a590012, then Eraj's separate approvals.
 
 Planning snapshot: b5798cfcd5b072c4160cc297d49503ae82b41143
+
+## 2026-12-24 — SH-R1 review packet (Claude Code)
+
+- Packet SH-R1-a590012 generated in ignored local-only for head a59001262f1ad5c4692cf07f77636a0674c8bbab, correction base 55458b46f99db8d47132e5791abeea44d0c29959, context b5798cfcd5b072c4160cc297d49503ae82b41143, hosted run 51424490217. Manifest SHA-256 022518a49539feb4191aae14a7671a0314b087e8a9fd1c3956287ddfb11521c9. Not uploaded; independent review not yet done.
+
+Planning snapshot: d5a09594ac8d15129c01b8a89b6f96c0b00238e9

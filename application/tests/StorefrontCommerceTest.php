@@ -349,7 +349,7 @@ final class StorefrontCommerceTest extends OrderTestCase
 
     public function test_peer_revokes_owner_or_guest_between_commit_and_receipt_read(): void
     {
-        $peer = DB::build(config('database.connections.mariadb'));
+        $peer = DB::build(config('database.connections.mysql'));
         foreach ([$this->web, $this->manual] as $channel) {
             $body = $this->body($this->orders->quote($channel, $this->items));
             $key = random_bytes(32);

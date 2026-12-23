@@ -60,7 +60,7 @@ final class BackupRestoreTest extends OrderTestCase
             config($this->settings);
         }
         if ($this->onCopy) {
-            config(['database.connections.mariadb.database' => 'inverno_restore']);
+            config(['database.connections.mysql.database' => 'inverno_restore']);
             $this->app->useStoragePath($this->storage);
         }
     }
@@ -82,7 +82,7 @@ final class BackupRestoreTest extends OrderTestCase
                 'secret_key' => base64_encode(sodium_crypto_box_secretkey($this->keypair)),
                 'signing_key' => base64_encode(sodium_crypto_sign_secretkey($signing)),
                 'verify_key' => base64_encode($this->verify)],
-            'database.connections.restore' => ['database' => 'inverno_restore'] + config('database.connections.mariadb'),
+            'database.connections.restore' => ['database' => 'inverno_restore'] + config('database.connections.mysql'),
         ]);
         $this->emptyTarget();
     }
@@ -163,14 +163,14 @@ final class BackupRestoreTest extends OrderTestCase
         return $this->body($this->orders->quote($this->web, $this->items, Zone::Inside));
     }
 
-    /** Studio film upload through the real route (four per minute). */
+    /** Studio film upload through the real route (twelve a minute). */
     private function film(string $raw): string
     {
         return $this->upload($raw)->assertOk()->json('id');
     }
 
     /** @return TestResponse<Response> */
-    private function upload(string $raw): TestResponse
+    private function upload(string $raw, ?string $film = null): TestResponse
     {
         if ($this->csrf === '') {
             // A test of its own (p5-restore-safety) signs in first, as the setup test does.
@@ -180,18 +180,19 @@ final class BackupRestoreTest extends OrderTestCase
 
         return $this->call('POST', self::ORIGIN.'/films', [], ['__Host-inverno-studio' => $this->cookie], [], [
             'HTTP_ORIGIN' => self::ORIGIN, 'HTTP_X_CSRF_TOKEN' => $this->csrf, 'HTTP_X_OPERATION' => bin2hex(random_bytes(32)),
-            'CONTENT_TYPE' => 'video/mp4', 'HTTP_X_RIGHTS' => 'confirmed', 'HTTP_ACCEPT' => 'application/json'], $raw);
+            'CONTENT_TYPE' => 'video/mp4', 'HTTP_X_RIGHTS' => 'confirmed', 'HTTP_ACCEPT' => 'application/json'] + ($film === null ? [] : ['HTTP_X_FILM' => $film]), $raw);
     }
 
-    private static function container(int $bytes = 64): string
+    /** A prepared film that Studio stores unchanged, so its object is exactly this long. */
+    private static function container(int $bytes = 4096): string
     {
-        // Written in place, so a 32 MiB body never exists twice in memory.
-        $body = random_bytes($bytes);
-        foreach (str_split(pack('N', 32).'ftypisom'.str_repeat("\0", 20)) as $i => $byte) {
-            $body[$i] = $byte;
-        }
+        return Clip::clean($bytes);
+    }
 
-        return $body;
+    /** The stored object of a film with one size. */
+    private static function object(string $film): string
+    {
+        return Film::verified($film)[480]['digest'];
     }
 
     private function decide(string $film, bool $approved): void
@@ -207,28 +208,23 @@ final class BackupRestoreTest extends OrderTestCase
     }
 
     /**
-     * Films in every retained state: queued, failed, ready with derivatives and withdrawn
-     * rights, and one original of exactly the largest accepted size.
+     * A film with one size, one with three sizes and withdrawn rights, and the digest of a stored
+     * film of exactly the largest accepted size.
      *
-     * @return array{queued:string, failed:string, ready:string, largest:string}
+     * @return array{single:string, ready:string, largest:string}
      */
     private function films(): array
     {
-        $films = ['queued' => $this->film(self::container()), 'failed' => $this->film(self::container())];
-        DB::table('studio_films')->where('id', $films['failed'])->update(['status' => 'failed', 'attempt' => 3]);
-        $films['ready'] = $ready = $this->film(self::container());
-        MediaStore::exclusive(function () use ($ready): void {
-            foreach (Film::WIDTHS as $width) {
-                $files[$width] = ['digest' => MediaStore::put(random_bytes(256 + $width)), 'length' => 256 + $width];
-            }
-            DB::table('studio_films')->where('id', $ready)->update(['status' => 'ready', 'files' => json_encode($files, JSON_THROW_ON_ERROR)]);
-        });
-        $this->decide($ready, true);
-        $this->decide($ready, false);
-        $largest = self::container(Film::MAX);
-        $films['largest'] = $this->film($largest);
-        unset($largest);
-        self::assertSame(Film::MAX, (int) DB::table('studio_films')->where('id', $films['largest'])->value('bytes'));
+        $films = ['single' => $this->film(self::container())];
+        $ready = null;
+        foreach ([[480, 854], [720, 1280], [1080, 1920]] as [$width, $height]) {
+            $ready = $this->upload(Clip::make(compact('width', 'height')), $ready)->assertOk()->json('id');
+        }
+        $films['ready'] = (string) $ready;
+        $this->decide($films['ready'], true);
+        $this->decide($films['ready'], false);
+        $films['largest'] = self::object($this->film(self::container(Film::MAX)));
+        self::assertSame(Film::MAX, filesize(MediaStore::path($films['largest'])));
 
         return $films;
     }
@@ -279,11 +275,11 @@ final class BackupRestoreTest extends OrderTestCase
         $before = random_bytes(32);
         $request = $this->request();
         $first = $this->orders->submit($this->web, $before, $request, Zone::Inside)->reference;
-        $sums = self::checksums('mariadb', 'inverno_testing');
+        $sums = self::checksums('mysql', 'inverno_testing');
         foreach (['order_seals', 'lookup_digests', 'studio_films', 'film_rights', 'guest_credentials'] as $table) {
             self::assertArrayHasKey($table, $sums);
         }
-        $retained = self::retained('mariadb');
+        $retained = self::retained('mysql');
         // Complete inventory: exactly the set the media audit protects from quarantine (every
         // media_files object and Film::retained()), and no object file on disk that any row
         // references (media_files, media.source_hash, studio_films id or files) is outside it.
@@ -304,7 +300,7 @@ final class BackupRestoreTest extends OrderTestCase
         self::assertSame('verified', DB::table('ops_backups')->orderByDesc('started_at')->value('state'));
         self::assertNotNull(DB::table('ops_heartbeats')->where('name', 'backup')->value('ok_at'));
         foreach (['database.bin', 'media.bin', 'manifest.json'] as $file) {
-            // Chunked with an overlap: media.bin holds a 32 MiB film and must not be loaded whole.
+            // Chunked with an overlap: media.bin holds an 8 MiB film and must not be loaded whole.
             $handle = fopen("$dir/$file", 'rb');
             self::assertIsResource($handle);
             for ($tail = ''; ($chunk = (string) fread($handle, 1048576)) !== ''; $tail = substr($bytes, -64)) {
@@ -375,7 +371,7 @@ final class BackupRestoreTest extends OrderTestCase
         }
 
         // Never the live database, never a non-empty target; an interrupted load stays paused.
-        $this->refused('target', fn () => Restore::load($dir, 'mariadb', $this->media, $this->keypair, $this->verify, 4));
+        $this->refused('target', fn () => Restore::load($dir, 'mysql', $this->media, $this->keypair, $this->verify, 4));
         $this->refused('target', fn () => Restore::load($dir, 'restore', storage_path('app/private/catalogue'), $this->keypair, $this->verify, 4));
         DB::connection('restore')->statement('CREATE TABLE stray (id INT PRIMARY KEY)');
         $this->refused('target', fn () => Restore::load($dir, 'restore', $this->media, $this->keypair, $this->verify, 4));
@@ -422,7 +418,7 @@ final class BackupRestoreTest extends OrderTestCase
         $restoreSeconds = (float) $m[1];
         self::assertLessThan(900, $restoreSeconds);
         self::assertSame($sums, self::checksums('restore', 'inverno_restore'), 'Every historical table matches the snapshot.');
-        self::assertSame(self::triggers('mariadb', 'inverno_testing'), self::triggers('restore', 'inverno_restore'));
+        self::assertSame(self::triggers('mysql', 'inverno_testing'), self::triggers('restore', 'inverno_restore'));
         self::assertSame($retained, self::retained('restore'), 'The restored rows reference the same objects.');
         $restored = [];
         foreach (glob($this->media.'/*/*') ?: [] as $path) {
@@ -627,49 +623,36 @@ final class BackupRestoreTest extends OrderTestCase
             file_put_contents($path, $bytes);
         }
 
-        // MariaDB shows a user without TRIGGER the trigger names but not their bodies, and
-        // refuses SHOW CREATE TRIGGER. The backup names the missing grant before reading anything.
-        $names = self::triggers('mariadb', 'inverno_testing');
+        // MySQL hides every trigger from a user without TRIGGER, so a backup by that user would
+        // silently leave the guards out. The backup names the missing grant before reading anything.
+        $names = self::triggers('mysql', 'inverno_testing');
         self::assertNotSame([], $names);
-        $user = config('database.connections.mariadb.username');
-        config(['database.connections.mariadb.username' => 'fixture_notrigger']);
-        DB::purge('mariadb');
+        $user = config('database.connections.mysql.username');
+        config(['database.connections.mysql.username' => 'fixture_notrigger']);
+        DB::purge('mysql');
         try {
-            self::assertSame($names, self::triggers('mariadb', 'inverno_testing'));
-            self::assertSame(0, (int) DB::scalar("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() AND ACTION_STATEMENT <> ''"));
+            self::assertSame([], self::triggers('mysql', 'inverno_testing'));
             $failed('grants');
         } finally {
-            config(['database.connections.mariadb.username' => $user]);
-            DB::purge('mariadb');
+            config(['database.connections.mysql.username' => $user]);
+            DB::purge('mysql');
         }
         Backup::run();
         self::assertCount(1, glob($this->root.'/*', GLOB_ONLYDIR) ?: []);
     }
 
-    public function test_a_paused_service_keeps_checkout_and_the_film_worker_closed(): void
+    public function test_a_paused_service_keeps_checkout_closed(): void
     {
-        $this->loginWith($this->device);
         config(['commerce.key' => 'base64:'.base64_encode($this->copy), 'commerce.enabled' => true,
-            'commerce.zones' => ['sample' => ['example' => 'inside']], 'app.film_worker' => true]);
-        $film = $this->film(self::container());
-        config(['commerce.key' => 'base64:'.base64_encode($this->copy), 'commerce.enabled' => true,
-            'commerce.zones' => ['sample' => ['example' => 'inside']], 'app.film_worker' => true]);
+            'commerce.zones' => ['sample' => ['example' => 'inside']]]);
         self::assertTrue(Checkout::open(), 'Control: the synthetic checkout fixture is open.');
-        $films = fn () => DB::table('studio_films')->orderBy('id')->get()->toJson();
         DB::table('ops_state')->update(['paused' => true]);
         try {
             self::assertFalse(Checkout::open());
-            $before = $films();
-            self::assertSame(1, Artisan::call('catalogue:film'));
-            self::assertStringContainsString('Paused after a restore', Artisan::output());
-            self::assertSame($before, $films(), 'The paused worker claims nothing.');
-            self::assertSame(0, (int) DB::table('studio_films')->where('id', $film)->value('attempt'));
         } finally {
             DB::table('ops_state')->update(['paused' => false]);
         }
         self::assertTrue(Checkout::open());
-        self::assertSame(0, Artisan::call('catalogue:film'));
-        self::assertNotSame($before, $films(), 'Control: unpaused, the worker claims a film.');
     }
 
     // The next custodied guest epoch: above every epoch the live history and this host hold.
@@ -904,9 +887,9 @@ final class BackupRestoreTest extends OrderTestCase
     public function test_short_media_reads_are_accumulated_into_exact_chunks(): void
     {
         // B2 note 3: the test makes its own multi-chunk original rather than relying on the
-        // 32 MiB film an earlier p5-recovery run leaves behind, so the group runs on its own.
-        $largest = $this->film(self::container(2 * Backup::CHUNK + 4321));
-        self::assertSame(2 * Backup::CHUNK + 4321, (int) DB::table('studio_films')->where('id', $largest)->value('bytes'));
+        // largest film an earlier p5-recovery run leaves behind, so the group runs on its own.
+        $largest = self::object($this->film(self::container(2 * Backup::CHUNK + 4321)));
+        self::assertSame(2 * Backup::CHUNK + 4321, filesize(MediaStore::path($largest)));
         $storage = storage_path();
         ShortReads::reset();
         stream_wrapper_register(ShortReads::SCHEME, ShortReads::class);
@@ -1111,7 +1094,7 @@ final class BackupRestoreTest extends OrderTestCase
         };
         // media.bin: an object damaged on disk is found only after its chunks are written.
         $film = $this->film(self::container(Backup::CHUNK + 99));
-        $file = MediaStore::path($film);
+        $file = MediaStore::path(self::object($film));
         $original = (string) file_get_contents($file);
         file_put_contents($file, substr_replace($original, ~$original[Backup::CHUNK + 5], Backup::CHUNK + 5, 1));
         try {
@@ -1233,7 +1216,7 @@ final class BackupRestoreTest extends OrderTestCase
 
     // P5B B2 media boundary: one byte over the film limit is refused before anything is stored.
     // In its own process, under the pinned 128M limit. P6 m-05: in the p6-restore-safety process, after
-    // the single process reached 121 MB alone with this 32 MiB body last.
+    // the single process reached 121 MB alone with an earlier, larger body last.
     #[Group('p6-restore-safety')]
     public function test_a_film_one_byte_over_the_limit_is_refused_and_stores_nothing(): void
     {
@@ -1242,7 +1225,7 @@ final class BackupRestoreTest extends OrderTestCase
         $root = MediaStore::root();
         $files = fn (): array => is_dir($root) ? array_values(array_diff(scandir($root) ?: [], ['.', '..'])) : [];
         $before = $files();
-        $over = self::container(Film::MAX + 1);
+        $over = self::container(Film::MAX).'x';
         $digest = hash('sha256', $over);
         $status = $this->upload($over)->getStatusCode();
         // Release the body and the request that copied it before the control allocates its own.
@@ -1255,7 +1238,6 @@ final class BackupRestoreTest extends OrderTestCase
         self::assertSame($before, $files());
         self::assertFileDoesNotExist(MediaStore::path($digest));
         // The control, exactly the limit accepted, is the largest film of the timed restore test above.
-        // Repeating it here would hold two 32 MiB bodies at once against the pinned 128M limit.
     }
 
     // B2 note 1: malformed scalar entries in retained film metadata are a media failure for the
@@ -1299,8 +1281,15 @@ final class BackupRestoreTest extends OrderTestCase
         }
     }
 
+    private static function dropJsonCheck(string $table, string $column): void
+    {
+        $check = DB::table('information_schema.CHECK_CONSTRAINTS as c')->join('information_schema.TABLE_CONSTRAINTS as t', fn ($on) => $on->on('t.CONSTRAINT_NAME', 'c.CONSTRAINT_NAME')->on('t.CONSTRAINT_SCHEMA', 'c.CONSTRAINT_SCHEMA'))
+            ->where('t.CONSTRAINT_SCHEMA', DB::connection()->getDatabaseName())->where('t.TABLE_NAME', $table)->where('c.CHECK_CLAUSE', "json_valid(`$column`)")->sole()->CONSTRAINT_NAME;
+        DB::statement("ALTER TABLE `$table` DROP CHECK `$check`");
+    }
+
     // P6 m-02: JSON that the decoder refuses (an unpaired surrogate) is damaged media too, never an
-    // unhandled JsonException. MariaDB's json_valid CHECK already refuses it, so on a disposable
+    // unhandled JsonException. MySQL's json_valid CHECK already refuses it, so on a disposable
     // restored copy only the CHECK is dropped, to reach the audit's own handling of film and format
     // entries. P6 m-05: in the p6-restore-safety process, under the same pinned 128M limit.
     #[Group('p6-restore-safety')]
@@ -1319,7 +1308,7 @@ final class BackupRestoreTest extends OrderTestCase
             $original = MediaStore::exclusive(fn () => MediaStore::put(random_bytes(64)));
             $damaged = fn () => $this->artisan('catalogue:media-audit')
                 ->expectsOutput('Missing or damaged catalogue objects. Stop publication and restore the verified backup.')->assertFailed();
-            DB::statement('ALTER TABLE studio_films MODIFY files LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL');
+            self::dropJsonCheck('studio_films', 'files');
             $this->malformedFilm('{"480":"\ud800"}', $original);
             try {
                 $this->refused('media', fn () => Backup::inventory(DB::connection()));
@@ -1328,7 +1317,7 @@ final class BackupRestoreTest extends OrderTestCase
                 DB::table('studio_films')->where('id', $original)->delete();
             }
             // An image asset whose original is intact but whose format list the decoder refuses.
-            DB::statement('ALTER TABLE media MODIFY formats LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL');
+            self::dropJsonCheck('media', 'formats');
             $photo = MediaStore::exclusive(fn () => MediaStore::put(random_bytes(64)));
             DB::table('media')->insert(['id' => $photo, 'source_hash' => $photo, 'provenance' => 'fixture', 'rights' => 'confirmed',
                 'bytes' => 64, 'formats' => '["\ud800"]']);
@@ -1397,7 +1386,7 @@ final class BackupRestoreTest extends OrderTestCase
         self::assertSame([], Backup::entries($this->root), 'No partial folder or published backup remains.');
         self::assertSame(['failed', 'error'], array_values((array) DB::table('ops_backups')->orderByDesc('started_at')->first(['state', 'code'])));
         self::assertSame('error', DB::table('ops_heartbeats')->where('name', 'backup')->value('code'));
-        self::assertSame(0, (int) DB::scalar('SELECT @@in_transaction'), 'No snapshot transaction is left open.');
+        self::assertNoTransaction('No snapshot transaction is left open.');
         $this->backup();
     }
 }

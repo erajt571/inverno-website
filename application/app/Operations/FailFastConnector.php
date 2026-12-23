@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace App\Operations;
 
-use Illuminate\Database\Connectors\MariaDbConnector;
+use Illuminate\Database\Connectors\MySqlConnector;
 use PDOException;
 
 // HO-06: one wait for an unreachable database, not four. Laravel retries a failed connect once and
@@ -13,7 +13,7 @@ use PDOException;
 // further connects from this process to the same server fail at once with the same error for a
 // short window. A PHP-FPM or LSAPI request starts with no such record, so each request waits for
 // at most one timeout and then answers 500 or 503. Nothing is logged or changed here.
-final class FailFastConnector extends MariaDbConnector
+final class FailFastConnector extends MySqlConnector
 {
     public const WINDOW = 10;
 

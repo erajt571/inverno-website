@@ -1361,7 +1361,7 @@ final class AdvancedAfterSalesD4Test extends OrderTestCase
 
     /**
      * Mandatory Example 10:
-     * - Two-connection MariaDB concurrency race on competing D4 case approvals.
+     * - Two-connection MySQL concurrency race on competing D4 case approvals.
      * - Atomic rollback on mid-transaction failure (zero partial financial/report/task/hold writes).
      * - Stale preview rejection (after concurrent approval, cancellation, receipt, or payload drift).
      * - Exact committed retry for D4 partial acceptance and D4 case approval.

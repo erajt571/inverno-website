@@ -1,5 +1,6 @@
 <?php
 
+use App\Integrity\Definition;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
@@ -13,10 +14,10 @@ return new class extends Migration
             $t->id();
             $t->string('slug', 140)->unique();
             $t->string('source', 32)->nullable()->unique();
-            $t->json('worksheet')->nullable();
+            $t->rawColumn('worksheet', Definition::json('worksheet'))->nullable();
             $t->boolean('edited')->default(false);
             $t->unsignedInteger('revision')->default(0);
-            $t->json('draft');
+            $t->rawColumn('draft', Definition::json('draft'));
             $t->unsignedBigInteger('published')->nullable();
             $t->boolean('archived')->default(false);
             $t->timestamp('created_at')->useCurrent();
@@ -40,7 +41,7 @@ return new class extends Migration
             $t->string('provenance');
             $t->string('rights', 24);
             $t->unsignedInteger('bytes');
-            $t->json('formats');
+            $t->rawColumn('formats', Definition::json('formats'));
             $t->timestamp('created_at')->useCurrent();
         });
         Schema::create('media_files', function (Blueprint $t) {
@@ -57,7 +58,7 @@ return new class extends Migration
             $t->unsignedInteger('revision');
             $t->unique(['product_id', 'revision']);
             $t->unique(['product_id', 'id']);
-            $t->json('content');
+            $t->rawColumn('content', Definition::json('content'));
             $t->unsignedBigInteger('price');
             $t->index('price');
             $t->timestamp('created_at')->useCurrent();

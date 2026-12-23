@@ -18,7 +18,7 @@ $app = require __DIR__.'/../bootstrap/app.php';
 $input = json_decode(stream_get_contents(STDIN), true, flags: JSON_THROW_ON_ERROR);
 if (isset($input['fixture'])) {
     $app->make(ConsoleKernel::class)->bootstrap();
-    if (DB::connection()->getDatabaseName() !== 'inverno_testing' || config('database.connections.mariadb.host') !== 'sql') {
+    if (DB::connection()->getDatabaseName() !== 'inverno_testing' || config('database.connections.mysql.host') !== 'sql') {
         exit(2);
     }
     foreach (['passkeys', 'sessions', 'users', 'cache'] as $table) {

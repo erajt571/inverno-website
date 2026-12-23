@@ -1,5 +1,6 @@
 <?php
 
+use App\Integrity\Definition;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -11,12 +12,12 @@ return new class extends Migration
     private const TABLES = [
         'redx_entries' => <<<'SQL'
 CREATE TABLE `redx_entries` (
-  `seq` bigint(20) unsigned NOT NULL,
+  `seq` bigint unsigned NOT NULL,
   `operation_id` char(64) NOT NULL,
   `actor` varchar(32) NOT NULL,
-  `epoch` bigint(20) unsigned NOT NULL,
+  `epoch` bigint unsigned NOT NULL,
   `kind` varchar(16) NOT NULL,
-  `prior` bigint(20) unsigned DEFAULT NULL,
+  `prior` bigint unsigned DEFAULT NULL,
   `data` longtext NOT NULL,
   `created_at` datetime(6) NOT NULL,
   PRIMARY KEY (`seq`),
@@ -24,7 +25,7 @@ CREATE TABLE `redx_entries` (
   KEY `redx_prior` (`prior`),
   CONSTRAINT `redx_operation` FOREIGN KEY (`operation_id`) REFERENCES `operations` (`id`),
   CONSTRAINT `redx_prior` FOREIGN KEY (`prior`) REFERENCES `redx_entries` (`seq`),
-  CONSTRAINT `redx_values` CHECK (`seq` > 0 and `epoch` > 0 and json_valid(`data`) and `kind` in ('batch','cost','days','blocked','correct','confirm') and (`prior` is null or `prior` < `seq`))
+  CONSTRAINT `redx_values` CHECK (((`seq` > 0) and (`epoch` > 0) and json_valid(`data`) and (`kind` in (_utf8mb4'batch',_utf8mb4'cost',_utf8mb4'days',_utf8mb4'blocked',_utf8mb4'correct',_utf8mb4'confirm')) and ((`prior` is null) or (`prior` < `seq`))))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 SQL,
         'redx_snapshots' => <<<'SQL'
@@ -64,7 +65,7 @@ SQL,
             if (! Schema::hasTable($name)) {
                 DB::statement($sql);
             }
-            if (DB::selectOne("SHOW CREATE TABLE `$name`")->{'Create Table'} !== $sql) {
+            if (Definition::of($name) !== $sql) {
                 throw new RuntimeException("Unexpected $name definition.");
             }
             $guards = DB::select('SELECT * FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND EVENT_OBJECT_TABLE=?', [$name]);

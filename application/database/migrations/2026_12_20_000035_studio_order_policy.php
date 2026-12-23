@@ -1,5 +1,6 @@
 <?php
 
+use App\Integrity\Definition;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
@@ -11,12 +12,12 @@ return new class extends Migration
     {
         Schema::table('order_policy', function (Blueprint $table): void {
             // NULL keeps existing installations on the operator's legacy zone map.
-            $table->json('zones')->nullable();
+            $table->rawColumn('zones', Definition::json('zones'))->nullable();
         });
         Schema::create('order_policy_changes', function (Blueprint $table): void {
             $table->unsignedInteger('version')->primary();
             $table->text('terms');
-            $table->json('zones');
+            $table->rawColumn('zones', Definition::json('zones'));
             $table->char('operation_id', 64)->unique();
             $table->unsignedBigInteger('epoch');
             $table->timestamp('created_at', 6);

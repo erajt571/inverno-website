@@ -22,7 +22,7 @@ require __DIR__.'/../vendor/autoload.php';
 $app = require __DIR__.'/../bootstrap/app.php';
 $kernel = $app->make(Kernel::class);
 $app->make(ConsoleKernel::class)->bootstrap();
-if (DB::connection()->getDatabaseName() !== 'inverno_testing' || config('database.connections.mariadb.host') !== 'sql') {
+if (DB::connection()->getDatabaseName() !== 'inverno_testing' || config('database.connections.mysql.host') !== 'sql') {
     exit(2);
 }
 

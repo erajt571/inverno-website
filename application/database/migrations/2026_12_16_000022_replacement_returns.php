@@ -1,5 +1,6 @@
 <?php
 
+use App\Integrity\Definition;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -11,18 +12,18 @@ return new class extends Migration
     // parcel_reports, case_tasks, replacement_holds and order_seals untouched.
     private const ORIGINS = <<<'SQL'
 CREATE TABLE `case_origins` (
-  `order_id` bigint(20) unsigned NOT NULL,
-  `case_no` int(10) unsigned NOT NULL,
-  `parent_case` int(10) unsigned NOT NULL,
-  `source_shipment` int(10) unsigned NOT NULL,
-  `source_outcome` int(10) unsigned NOT NULL,
-  `sku_id` bigint(20) unsigned NOT NULL,
-  `edition_id` bigint(20) unsigned NOT NULL,
-  `unit_price` bigint(20) NOT NULL,
-  `accepted_quantity` int(10) unsigned NOT NULL,
-  `claimed_quantity` int(10) unsigned NOT NULL,
+  `order_id` bigint unsigned NOT NULL,
+  `case_no` int unsigned NOT NULL,
+  `parent_case` int unsigned NOT NULL,
+  `source_shipment` int unsigned NOT NULL,
+  `source_outcome` int unsigned NOT NULL,
+  `sku_id` bigint unsigned NOT NULL,
+  `edition_id` bigint unsigned NOT NULL,
+  `unit_price` bigint NOT NULL,
+  `accepted_quantity` int unsigned NOT NULL,
+  `claimed_quantity` int unsigned NOT NULL,
   `source_day` date NOT NULL,
-  `depth` tinyint(3) unsigned NOT NULL,
+  `depth` tinyint unsigned NOT NULL,
   `operation_id` char(64) NOT NULL,
   `origin_seal` char(64) NOT NULL,
   PRIMARY KEY (`order_id`,`case_no`),
@@ -39,7 +40,7 @@ CREATE TABLE `case_origins` (
   CONSTRAINT `origin_parent` FOREIGN KEY (`order_id`, `parent_case`) REFERENCES `parcel_reports` (`order_id`, `entry`),
   CONSTRAINT `origin_shipment` FOREIGN KEY (`order_id`, `source_shipment`) REFERENCES `parcel_reports` (`order_id`, `entry`),
   CONSTRAINT `origin_sku` FOREIGN KEY (`sku_id`) REFERENCES `skus` (`id`),
-  CONSTRAINT `origin_bounds` CHECK (`parent_case` < `source_shipment` and `source_shipment` < `source_outcome` and `source_outcome` < `case_no` and `unit_price` > 0 and `unit_price` <= 9007199254740991 and `unit_price` MOD 100 = 0 and `accepted_quantity` > 0 and `claimed_quantity` > 0 and `claimed_quantity` <= `accepted_quantity` and `depth` between 1 and 16)
+  CONSTRAINT `origin_bounds` CHECK (((`parent_case` < `source_shipment`) and (`source_shipment` < `source_outcome`) and (`source_outcome` < `case_no`) and (`unit_price` > 0) and (`unit_price` <= 9007199254740991) and ((`unit_price` % 100) = 0) and (`accepted_quantity` > 0) and (`claimed_quantity` > 0) and (`claimed_quantity` <= `accepted_quantity`) and (`depth` between 1 and 16)))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 SQL;
 
@@ -237,7 +238,7 @@ SQL;
         if (! Schema::hasTable('case_origins')) {
             DB::statement(self::ORIGINS);
         }
-        if (DB::selectOne('SHOW CREATE TABLE `case_origins`')->{'Create Table'} !== self::ORIGINS) {
+        if (Definition::of('case_origins') !== self::ORIGINS) {
             throw new RuntimeException('Unexpected case_origins definition.');
         }
 

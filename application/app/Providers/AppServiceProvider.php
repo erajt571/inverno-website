@@ -15,15 +15,15 @@ final class AppServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
-        $this->app->bind('db.connector.mariadb', FailFastConnector::class);
+        $this->app->bind('db.connector.mysql', FailFastConnector::class);
     }
 
     public function boot(): void
     {
         if (config('cache.default') !== 'database' || config('cache.limiter') !== 'database'
             || config('cache.stores.database.driver') !== 'database'
-            || config('cache.stores.database.connection') !== 'mariadb'
-            || config('cache.stores.database.lock_connection') !== 'mariadb'
+            || config('cache.stores.database.connection') !== 'mysql'
+            || config('cache.stores.database.lock_connection') !== 'mysql'
             || config('session.block_store') !== 'database' || config('session.block') !== true) {
             throw new LogicException('Studio requires the shared database cache, limiter and session locks.');
         }

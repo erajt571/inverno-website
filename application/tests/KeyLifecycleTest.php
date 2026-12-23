@@ -196,7 +196,7 @@ final class KeyLifecycleTest extends OrderTestCase
             $activate = new Process([PHP_BINARY, 'artisan', 'lookup:index', 'activate', '2'], base_path());
             $activate->start();
             $waited = 0;
-            while (! DB::table('information_schema.PROCESSLIST')->where('INFO', 'like', '%`lookup_state`%for update%')->where('TIME_MS', '>=', 500)->exists()) {
+            while (! DB::table('information_schema.PROCESSLIST')->where('INFO', 'like', '%`lookup_state`%for update%')->where('TIME', '>=', 1)->exists()) {
                 self::assertTrue($activate->isRunning() && $waited++ < 400, 'Activation never waited for the open order write.');
                 usleep(25000);
             }
@@ -404,14 +404,14 @@ final class KeyLifecycleTest extends OrderTestCase
     {
         self::assertSame('active', DB::table('lookup_generations')->where('version', 2)->value('state'), 'Runs after the generation test.');
         $env = config('keys.lookup');
-        $mysql = config('database.connections.mariadb');
+        $mysql = config('database.connections.mysql');
         config(['database.connections.peer' => $mysql, 'database.connections.writer' => $mysql]);
         $on = function (string $connection, \Closure $run): mixed {
             DB::setDefaultConnection($connection);
             try {
                 return $run();
             } finally {
-                DB::setDefaultConnection('mariadb');
+                DB::setDefaultConnection('mysql');
             }
         };
         // An open writer that has already read, so its view is fixed, but holds no lock yet.
@@ -424,9 +424,9 @@ final class KeyLifecycleTest extends OrderTestCase
         $inside = function (\Closure $peer): void {
             $done = false;
             DB::listen(function ($event) use (&$done, $peer): void {
-                if (! $done && $event->connectionName === 'mariadb' && str_contains($event->sql, '`ops_state`') && DB::transactionLevel() > 0) {
+                if (! $done && $event->connectionName === 'mysql' && str_contains($event->sql, '`ops_state`') && DB::transactionLevel() > 0) {
                     $done = true;
-                    DB::connection('mariadb')->select('SELECT COUNT(*) FROM lookup_generations');
+                    DB::connection('mysql')->select('SELECT COUNT(*) FROM lookup_generations');
                     $peer();
                 }
             });
@@ -532,25 +532,26 @@ final class KeyLifecycleTest extends OrderTestCase
 
     // F-07: a Studio edit holding its order header, a build holding its generation row and an
     // activation holding lookup_state form a real three-way lock cycle. Once it clears, the edit's
-    // foreign-key check on the generation row can meet the build again (a two-way cycle). MariaDB
+    // foreign-key check on the generation row can meet the build again (a two-way cycle). MySQL
     // rolls back one participant each time, the bounded retry (three attempts) completes, and every
     // projection matches the sealed history.
     public function test_a_three_way_lock_cycle_of_edit_build_and_activation_retries_without_corruption(): void
     {
         self::assertSame('active', DB::table('lookup_generations')->where('version', 3)->value('state'), 'Runs after the H3 test.');
-        config(['database.connections.peer' => config('database.connections.mariadb')]);
+        config(['database.connections.peer' => config('database.connections.mysql'),
+            'database.connections.monitor' => ['username' => 'fixture_monitor', 'database' => 'information_schema'] + config('database.connections.mysql')]);
         $peer = DB::connection('peer');
         self::assertSame(0, $this->lookup('create', 4), Artisan::output());
         $edited = $this->pending();
         $order = $this->order($edited);
         $edit = ['reference' => $edited, 'action' => 'edit', 'version' => $order->version, 'revision' => 1, 'items' => [['sku' => $this->sku, 'quantity' => 2]]];
         $edit += ['agreed' => true, 'fingerprint' => (new Lifecycle)->preview($this->manual, $edit)['proposal']['fingerprint']];
-        $deadlocks = fn (): int => (int) $peer->selectOne("SHOW GLOBAL STATUS LIKE 'Innodb_deadlocks'")->Value;
+        $deadlocks = fn (): int => (int) DB::connection('monitor')->table('INNODB_METRICS')->where('NAME', 'lock_deadlocks')->where('STATUS', 'enabled')->sole()->COUNT;
         $before = $deadlocks();
         $build = new Process([PHP_BINARY, 'artisan', 'lookup:index', 'build', '4', '--apply', '--batch=2000'], base_path());
         $activate = new Process([PHP_BINARY, 'artisan', 'lookup:index', 'activate', '4'], base_path());
         $blocked = function (Process $process, string $table) use ($peer): void {
-            for ($i = 0; ! $peer->table('information_schema.PROCESSLIST')->where('INFO', 'like', "%`$table`%for update%")->where('TIME_MS', '>=', 300)->exists(); $i++) {
+            for ($i = 0; ! $peer->table('information_schema.PROCESSLIST')->where('INFO', 'like', "%`$table`%for update%")->where('TIME', '>=', 1)->exists(); $i++) {
                 self::assertTrue($process->isRunning() && $i < 400, "Never blocked on $table: ".$process->getErrorOutput().$process->getOutput());
                 usleep(25000);
             }
@@ -559,7 +560,7 @@ final class KeyLifecycleTest extends OrderTestCase
         $headers = 0;
         DB::listen(function ($event) use (&$started, &$headers, $build, $activate, $blocked): void {
             // Right after the edit locks its order header, before it share-locks lookup_state.
-            if ($event->connectionName === 'mariadb' && DB::transactionLevel() > 0
+            if ($event->connectionName === 'mysql' && DB::transactionLevel() > 0
                 && str_contains($event->sql, 'from `orders` where `id` = ?') && str_contains($event->sql, 'for update')) {
                 $headers++;
             }
@@ -577,7 +578,7 @@ final class KeyLifecycleTest extends OrderTestCase
         self::assertSame(0, $build->wait(), $build->getErrorOutput().$build->getOutput());
         $activated = $activate->wait();
         $detected = $deadlocks() - $before;
-        self::assertGreaterThan(0, $detected, 'MariaDB detected the cycle and rolled one transaction back.');
+        self::assertGreaterThan(0, $detected, 'MySQL detected the cycle and rolled one transaction back.');
         // Evidence only: what this run observed. Edit attempts above 1 mean the edit was rolled back.
         file_put_contents(storage_path('logs/p5a-lock-cycle.json'), json_encode(['deadlocks_detected' => $detected,
             'edit_attempts' => $headers, 'build_exit' => $build->getExitCode(), 'activation_exit' => $activated], JSON_PRETTY_PRINT));

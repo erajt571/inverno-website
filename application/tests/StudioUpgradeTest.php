@@ -38,7 +38,7 @@ final class StudioUpgradeTest extends OrderTestCase
         self::assertCount(3 * $history->count(), $expected);
         self::assertContains(hash_hmac('sha256', "name\0fixture guest", Crypt::getKey()), $expected->pluck('digest')->all());
         DB::statement('DROP TRIGGER link_events_no_DELETE');
-        DB::statement('ALTER TABLE link_events DROP CONSTRAINT CONSTRAINT_1');
+        DB::statement('ALTER TABLE link_events DROP CONSTRAINT link_events_chk_1');
         DB::table('order_names')->where('digest', $expected->first()->digest)->delete();
         $migration->up();
         $migration->up();

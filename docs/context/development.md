@@ -1920,3 +1920,24 @@ Planning snapshot: 9ce4d1df9a9c19bf6772169cb5a422ae2d9e2212
 - The temporary demonstration still runs from main b982cdb and was not rebuilt. Rebuild it before the next demonstration.
 
 Planning snapshot: 4492754974220635dc4eb4f61e9e530ad31c0252
+
+## 2026-12-23 — Shared cPanel adaptation for Rabbie, draft PR #17 (Claude Code, exclusive writer)
+
+- Scope: Eraj's consolidated instruction in chat, matching planning "Sole hosting provider selection and adaptation direction". Rabbie only; no FFmpeg, MySQL 8.4, one cPanel account.
+- Read context/live 158b559, rechecked unchanged before publication: protocol ca2dbcb, planning 8c2a1fe, development 8e16f75 (before this entry), Studio f400979, architecture bc8774c, audit 4bbd80c, baseline e934e81.
+- Source: [draft PR #17](https://github.com/erajt571/inverno-website/pull/17), branch claude/shared-hosting, head 55458b46f99db8d47132e5791abeea44d0c29959, tree fdebc106a7671f9d3a63c4532a18d0ef77f40325, base main 23c2b859d7639aecf71af3b3508aef65cdd92f55 (PR #16 merged). Not merged. No unpushed source changes.
+- Films: Studio stores prepared MP4 (H.264) files directly after validation in plain PHP, keeping the picture track only. Conversion worker, FFmpeg and FFprobe removed from production. Rights, private preview, withdrawal, poster, reduced motion and several screen sizes kept. Unsupported iPhone clips are refused with instructions.
+- Database: MariaDB replaced by MySQL 8.4 LTS in migrations, triggers, checks, locking, backup, restore, tests, CI and tools. No table or column removed. Existing migrations were edited in place because no production database exists.
+- Background work: one cron entry (`ops:cron`) with database claims, leases, retry delays and recovery of killed runs. Newest encrypted backup copied to a private Cloudflare R2 bucket; two kept on the server after confirmed copies.
+- Hosting: three limited database users, read-only host probe, private rotating logs, web root rules, installer usable with cPanel's PHP. Trusted digest, verification and refusal rules unchanged. Checkout closed by default, unchanged from PR #16.
+- Documents: one runbook docs/deployment.md (replaces docs/p6-deployment.md) and one provider page docs/rabbie-checklist.md. Qualification items MD-01, MD-05, HO-01, HO-02, HO-04 and RS-01 updated.
+- Dependency: league/commonmark 2.10.12 to 2.11.1 for advisory GHSA-3jp3-hwvj-8g9p.
+- Hosted Foundation run 51372453895, job 158720630032, success on the exact head; the tested merge tree equals the head tree. MySQL 8.4 fresh install and rollback, 352 tests and 38,132 assertions, restore-safety groups repeated from fresh databases, 27 installer cases, audits, secret scan, static analysis, Studio and storefront browser checks.
+- Local, synthetic, before the final commit, which changes two documents only (application folder identical): release build c07da08 (archive SHA-256 86cfbafda4f22f49860fc61a83c7415dee68407ce0f9f4bff5f7624344b1e4ec, not uploaded) installed on a simulated shared host by the runbook, with cron, second release and rollback, passed. Edge: film upload to withdrawal at 390 and 1366 px, storefront experience, and seven owner tasks at 390 px passed.
+- Failed evidence kept: hosted runs 51364186772 (dependency advisory), 51365004277 and 51366495500 (mistakes in new tests), first simulated host run (PHP kept the old release for up to 123 s after a switch; runbook now waits three minutes with the site down), first runs of three browser harnesses (test setup), and one of 19 negative controls whose assertion order was corrected.
+- Not proven: Rabbie's real versions, privileges, limits, firewall and outbound HTTPS; a real R2 bucket; iPhone Safari, Instagram's browser and Android with this change. The simulation is not evidence about the provider.
+- Review packet SH-adaptation-55458b4 generated in ignored local-only, manifest SHA-256 cd9a8a5b4564a59f11006bf76582b2f23b0520c394f2cab8aef686677c297207. Independent review not yet done.
+- For ChatGPT to reconcile: the architecture and baseline still allow MariaDB and expect conversion of iPhone film formats. The approved direction replaces both with MySQL 8.4 and guidance to export MP4 (H.264). Encrypted customer backups in R2 would leave Bangladesh, so the copy is off by default and gated on legal review and Eraj's approval (LG-02).
+- No merge, purchase, deployment, DNS change, real-data import or activation. Next: Rabbie's answers to the checklist, independent review, then Eraj's separate approvals.
+
+Planning snapshot: 158b559c3b45659bf2e52cae43536e3af108a05d

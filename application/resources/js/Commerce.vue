@@ -11,7 +11,7 @@ import StockList from './desk/StockList.vue'
 import Count from './desk/Count.vue'
 import Settlements, { type RedxPage } from './desk/Settlements.vue'
 import Insights, { type Report } from './desk/Insights.vue'
-import Settings, { type Reminders, type Rates } from './desk/Settings.vue'
+import Settings, { type Reminders, type Rates, type OrderPolicy } from './desk/Settings.vue'
 import {
   dirty,
   busy,
@@ -86,6 +86,7 @@ type Page = {
   stock: Stock[]
   insights: Report
   rates: Rates | null
+  policy: OrderPolicy
   today: {date:string; net:number; delivered:number} | null
   outstanding: number
   overdueRefunds:number
@@ -690,6 +691,7 @@ onMounted(() => {
           <Settings
             v-if="screen === 'settings'"
             :settings="data.settings" :rates="data.rates"
+            :policy="data.policy"
             :days="data.settlementDays"
             @go="go"
           />

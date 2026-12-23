@@ -18,15 +18,15 @@ final class Checkout
         return $key !== false && strlen($key) === 32 && ! hash_equals(Crypt::getKey(), $key) ? $key : null;
     }
 
-    // Isolated tests only, even with an accidentally enabled environment switch.
-    public static function open(): bool
+    public static function open(bool $lock = false): bool
     {
-        if (config('commerce.enabled') !== true || ! app()->environment('testing')
-            || DB::connection()->getDatabaseName() !== 'inverno_testing' || config('database.connections.mariadb.host') !== 'sql'
+        if (config('commerce.enabled') !== true || ! self::eligibleRuntime()
             || self::key() === null || config('commerce.restore_epoch') < 1 || Pause::active()) {
             return false;
         }
-        $zones = config('commerce.zones');
+        $query = DB::table('order_policy');
+        $policy = ($lock ? $query->sharedLock() : $query)->find(1, ['terms', 'zones']);
+        $zones = self::configuredZones($policy->zones ?? null);
         if (! is_array($zones) || ! $zones) {
             return false;
         }
@@ -42,11 +42,49 @@ final class Checkout
             }
         }
 
-        return trim((string) DB::table('order_policy')->where('id', 1)->value('terms')) !== '';
+        return trim($policy->terms ?? '') !== '';
     }
 
-    /** @param array<mixed> $address */
-    public static function zone(array $address): Zone
+    private static function eligibleRuntime(): bool
+    {
+        if (app()->environment('testing')) {
+            return DB::connection()->getDatabaseName() === 'inverno_testing'
+                && config('database.connections.mariadb.host') === 'sql';
+        }
+        if (! app()->environment('production')) {
+            return false;
+        }
+        $release = config('operations.release');
+        if (! is_string($release) || ! preg_match('/\A[a-f0-9]{40}\z/', $release)
+            || $release === str_repeat('0', 40) || config('commerce.approved_release') !== $release) {
+            return false;
+        }
+        $database = DB::connection()->getDatabaseName();
+
+        return $database !== '' && $database !== 'inverno_testing';
+    }
+
+    /** @return ?array<mixed> */
+    public static function configuredZones(?string $saved): ?array
+    {
+        $zones = $saved === null ? config('commerce.zones') : json_decode($saved, true, 4);
+
+        return is_array($zones) ? $zones : null;
+    }
+
+    /** @return array<mixed> */
+    public static function zones(bool $lock = false): array
+    {
+        $query = DB::table('order_policy')->where('id', 1);
+
+        return self::configuredZones(($lock ? $query->sharedLock() : $query)->value('zones')) ?? [];
+    }
+
+    /**
+     * @param  array<mixed>  $address
+     * @param  ?array<mixed>  $zones
+     */
+    public static function zone(array $address, ?array $zones = null): Zone
     {
         $keys = [];
         foreach (['district', 'area'] as $field) {
@@ -54,16 +92,17 @@ final class Checkout
             abort_unless(is_string($value) && mb_strlen($value) <= 120, 422);
             $keys[] = self::normal($value);
         }
-        $match = self::find(config('commerce.zones'), $keys[0]);
+        $match = self::find($zones ?? self::zones(), $keys[0]);
         $match = is_array($match) ? self::find($match, $keys[1]) : $match;
 
         return is_string($match) ? (Zone::tryFrom($match) ?? Zone::Unknown) : Zone::Unknown;
     }
 
     // A district with one zone needs no area.
-    public static function whole(string $district): bool
+    /** @param ?array<mixed> $zones */
+    public static function whole(string $district, ?array $zones = null): bool
     {
-        return is_string(self::find(config('commerce.zones'), self::normal($district)));
+        return is_string(self::find($zones ?? self::zones(), self::normal($district)));
     }
 
     /**
@@ -73,16 +112,15 @@ final class Checkout
      */
     public static function choices(): array
     {
-        $zones = config('commerce.zones');
         $choices = [];
-        foreach (is_array($zones) ? $zones : [] as $district => $areas) {
+        foreach (self::zones() as $district => $areas) {
             $choices[(string) $district] = is_array($areas) ? array_map('strval', array_keys($areas)) : [];
         }
 
         return $choices;
     }
 
-    private static function normal(string $name): string
+    public static function normal(string $name): string
     {
         return mb_strtolower(trim((string) preg_replace('/\s+/u', ' ', $name)));
     }

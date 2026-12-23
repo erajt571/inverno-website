@@ -47,7 +47,8 @@ final class StudioRead
         return match ($input['screen'] ?? null) {
             'home' => $this->home(),
             'insights' => ['insights' => Insights::report($input)],
-            'settings' => ['settings' => StudioSettings::current(), 'rates' => DeliveryRates::current(), 'settlementDays' => RedxBook::read()->days],
+            'settings' => ['settings' => StudioSettings::current(), 'rates' => DeliveryRates::current(),
+                'policy' => OrderPolicy::current(), 'settlementDays' => RedxBook::read()->days],
             'offers' => [
                 'offers' => Offers::listing(),
                 'choices' => $this->stock(sale: true),

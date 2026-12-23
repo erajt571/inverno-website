@@ -15,6 +15,7 @@ use App\Orders\DeliveryRates;
 use App\Orders\GuestAccess;
 use App\Orders\Insights;
 use App\Orders\Lifecycle;
+use App\Orders\OrderPolicy;
 use App\Orders\PendingOrders;
 use App\Orders\Requote;
 use App\Orders\StudioRead;
@@ -106,6 +107,9 @@ final class CommerceController
             $key = $this->key($request->json('key'));
             if ($task === 'rates') {
                 return response()->json(['version' => DeliveryRates::change($owner, $key, $input)]);
+            }
+            if ($task === 'policy') {
+                return response()->json(['version' => OrderPolicy::change($owner, $key, $input)]);
             }
             if ($task === 'settings') {
                 return response()->json(['settings' => StudioSettings::change($owner, $key, $input)]);

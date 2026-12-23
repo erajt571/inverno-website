@@ -88,7 +88,7 @@ Responsible parties:
 | ID | Item | Preconditions | Procedure | Expected outcome | Evidence | Responsible | Status |
 |---|---|---|---|---|---|---|---|
 | LG-01 | Terms, returns and delivery copy | Professional advice as the owner decides | Replace the placeholder policy text | Approved legal copy | The approved text | Business owner | Not started |
-| LG-02 | Privacy notice and data handling | LG-01 | Review what is collected, retained and exported | An approved privacy notice and retention rules | The approved notice | Business owner | Not started |
+| LG-02 | Privacy notice and data handling | LG-01 | Review what is collected, retained and exported, and whether encrypted backups may be stored outside Bangladesh (Cloudflare R2) | An approved privacy notice, retention rules and backup location | The approved notice and the location decision | Business owner | Not started |
 | LG-03 | Payment channel | LG-01 | Choose a compliant channel. Personal bKash stays disabled | A recorded decision | The decision | Business owner | Not started |
 | LG-04 | Commerce activation | Every item above that applies | Separate, explicit owner approval at an exact head | Checkout opens only after that approval | The approval record | Business owner | Not started |
 | LG-05 | Launch | LG-04 | Separate, explicit owner approval (E10) | Launch only after that approval | The approval record | Business owner | Not started |

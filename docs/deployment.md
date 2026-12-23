@@ -47,7 +47,11 @@ The database's character set must be `utf8mb4` with collation `utf8mb4_unicode_c
 
 ## 3. Create the private backup bucket
 
-A shared host has one disk, so a backup kept only there is lost with the server. In Cloudflare R2:
+A shared host has one disk, so a backup kept only there is lost with the server.
+
+**Approval first.** Backups hold customer names, phones and addresses. They are encrypted before they leave the server, but R2 stores them outside Bangladesh. Before any real customer data exists, the owner must approve that location after the legal review (LG-02). Until then use the bucket with synthetic data only, or leave `BACKUP_COPY_ENDPOINT` blank. If it is not approved, the custodian downloads each day's backup folder to an approved place in Bangladesh, and old ones on the server are removed by the retention rule in [operations section 9](p5a-operations.md#9-encrypted-backup).
+
+In Cloudflare R2:
 
 1. Create a bucket for backups only. Leave public access (custom domain and r2.dev) off. Never reuse a bucket that serves public images.
 2. Create an API token with **Object Read & Write**, limited to that one bucket.

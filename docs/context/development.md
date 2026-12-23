@@ -1941,3 +1941,23 @@ Planning snapshot: 4492754974220635dc4eb4f61e9e530ad31c0252
 - No merge, purchase, deployment, DNS change, real-data import or activation. Next: Rabbie's answers to the checklist, independent review, then Eraj's separate approvals.
 
 Planning snapshot: 158b559c3b45659bf2e52cae43536e3af108a05d
+
+## 2026-12-24 — SH-R1 minimal corrections pushed to draft PR #17 (Claude Code)
+
+- Scope: Eraj's chat instruction "SH-R1 Minimal Corrections", matching planning "Reduced SH-R1 scope — owner direction". H01, H03, H04, H05 only. No new PR, merge, deployment, procurement or activation; checkout stays closed by default.
+- Source: [draft PR #17](https://github.com/erajt571/inverno-website/pull/17), head a59001262f1ad5c4692cf07f77636a0674c8bbab (tree 6fe3c09881497a596b81b7c54ccfc022019476c4), parent 55458b46f99db8d47132e5791abeea44d0c29959, base main 23c2b859d7639aecf71af3b3508aef65cdd92f55. No migration, dependency or workflow change.
+- H01: film samples must lie inside an mdat box and share no bytes; units read and prepared size are capped. Direct upload unchanged.
+- H03: a backup is copied only after its manifest signature, id, format and both encrypted files check out. Automatic local deletion is removed.
+- H04: status reports the data age of the newest backup on the server and of the newest confirmed copy (attention 8 h, critical 24 h).
+- H05: publication, copy confirmation and deletion by hand need an unexpired lease; publication also needs its own row still running. Cron starts no further job once maintenance mode is on. Runbook has drain steps.
+- Hosted Foundation run 51424490217, job 158901203508, success on the exact head: 359 tests, 38,112 assertions, restore-safety groups repeated from fresh databases. Local full check and restore-safety passed on the same tree.
+- Seven new tests fail on the old code; a file whose samples share bytes exhausts the 128 MB PHP limit there.
+- First local run failed formatting and static analysis in the new code and tests; fixed before commit.
+- Real prepared Edition II films and one MOV are read the same before and after (parser only).
+- Operational change: the server no longer removes backups. Disk use grows by one full backup per run until removed by hand; the runbook gives the precaution.
+- Deferred, listed with precautions in docs/deployment.md section 15: decoder-settings and picture-unit validation, edit-list tolerance, per-size preview attestation, stricter host probe, redirect host list, upgrade of an existing database, rollback rehearsal. Also: confirmed copies are not rechecked, only the newest backup is copied, and the lease check and the following step are not atomic.
+- Not run: simulated shared host, Edge browser harnesses, full negative-control set. Not proven: Rabbie, a real R2 bucket, phones.
+- Context read: the changes since 158b559 (planning and development) plus targeted reads; the other five documents are unchanged since that revision and were not reread in full.
+- Next: independent review of a590012, then Eraj's separate approvals.
+
+Planning snapshot: b5798cfcd5b072c4160cc297d49503ae82b41143

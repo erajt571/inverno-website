@@ -1967,3 +1967,15 @@ Planning snapshot: b5798cfcd5b072c4160cc297d49503ae82b41143
 - Packet SH-R1-a590012 generated in ignored local-only for head a59001262f1ad5c4692cf07f77636a0674c8bbab, correction base 55458b46f99db8d47132e5791abeea44d0c29959, context b5798cfcd5b072c4160cc297d49503ae82b41143, hosted run 51424490217. Manifest SHA-256 022518a49539feb4191aae14a7671a0314b087e8a9fd1c3956287ddfb11521c9. Not uploaded; independent review not yet done.
 
 Planning snapshot: d5a09594ac8d15129c01b8a89b6f96c0b00238e9
+
+## 2026-12-24 — PR #17 merged, shared-host adaptation closed (Claude Code)
+
+- Authorization: Eraj's chat approval of head a59001262f1ad5c4692cf07f77636a0674c8bbab, matching planning "Owner merge approval" at context 47a4172.
+- Before merge, unchanged: head a59001262f1ad5c4692cf07f77636a0674c8bbab, base 23c2b859d7639aecf71af3b3508aef65cdd92f55, tree 6fe3c09881497a596b81b7c54ccfc022019476c4 (merge preview the same). Foundation run 51424490217 success on that head.
+- PR description updated to cover SH-R1, draft marked ready, merged 2026-12-23T20:12:52Z.
+- Main: 10a97184b375fafe59f512d23b16f0d5a1715654, parents the accepted base and head, tree 6fe3c09881497a596b81b7c54ccfc022019476c4. The workflow runs on pull requests only, so there is no separate run on main.
+- Independent acceptance covers the SH-R1 delta only; deferred limitations in docs/deployment.md section 15 stay open.
+- docs/rabbie-checklist.md still asks for disk room for three backups. Since SH-R1 removed automatic deletion, ask for more headroom when sending it. Not changed in the repository.
+- Next: Rabbie's written answers (HO-01), then the owner's separate purchase approval. No deployment, procurement, DNS change, real-data import or checkout activation.
+
+Planning snapshot: 47a4172fdc92fe16c507c21556878f9bb52adaf6

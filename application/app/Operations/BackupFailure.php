@@ -24,6 +24,9 @@ final class BackupFailure extends RuntimeException
         'target' => 'The restore target must be a separate, empty database and media folder.',
         'config' => 'Backup keys or destination are not configured.',
         'grants' => 'The database user cannot read every trigger. Grant TRIGGER on the schema directly.',
+        'copy' => 'The backup could not be copied to the private bucket.',
+        'copy-config' => 'The private bucket for backup copies is not configured correctly.',
+        'copy-size' => 'A backup file is unreadable or above the 5 GiB limit of one R2 upload.',
         'epoch' => 'The guest epoch must be above every epoch in the backup and the one this host runs.',
     ];
 

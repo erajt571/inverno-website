@@ -1,5 +1,5 @@
 #!/bin/sh
-# P6 release artifact (docs/p6-deployment.md). Builds one reviewed commit, never the working tree:
+# P6 release artifact (docs/deployment.md). Builds one reviewed commit, never the working tree:
 #   sh dev/release.sh <commit>
 # Run from the repository root (Git Bash or any POSIX shell with Git and Docker). The commit's
 # application folder is streamed into the pinned build image (dev/Dockerfile: PHP 8.4.28, Node
@@ -38,6 +38,7 @@ find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256su
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -czf - .
 ' > "$out/$name.tar.gz.partial"
 mv "$out/$name.tar.gz.partial" "$out/$name.tar.gz"
-(cd "$out" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+# Two spaces, as the installer expects: Git Bash marks binary files with an asterisk instead.
+printf '%s  %s\n' "$(sha256sum "$out/$name.tar.gz" | cut -c1-64)" "$name.tar.gz" > "$out/$name.tar.gz.sha256"
 echo "Release $name for commit $commit (tree $tree):"
 cat "$out/$name.tar.gz.sha256"

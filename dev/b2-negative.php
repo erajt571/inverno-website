@@ -36,8 +36,8 @@ $controls = [
     'note1-audit-exception' => [$t('test_malformed_film_metadata_is_an_explicit_media_failure'), 'HttpException', [
         ['app/Console/Commands/AuditMedia.php', '} catch (HttpExceptionInterface|\JsonException) {', '} catch (\LogicException|\JsonException) {']]],
     'note3-shared-film' => [$t('test_short_media_reads_are_accumulated_into_exact_chunks'), 'is greater than 1048576', [
-        ['tests/BackupRestoreTest.php', "\$largest = \$this->film(self::container(2 * Backup::CHUNK + 4321));\n        self::assertSame(2 * Backup::CHUNK + 4321, (int) DB::table('studio_films')->where('id', \$largest)->value('bytes'));",
-            "\$largest = (string) DB::table('studio_films')->orderByDesc('bytes')->value('id');\n        self::assertGreaterThan(Backup::CHUNK, (int) DB::table('studio_films')->where('id', \$largest)->value('bytes'));"]]],
+        ['tests/BackupRestoreTest.php', "\$largest = self::object(\$this->film(self::container(2 * Backup::CHUNK + 4321)));\n        self::assertSame(2 * Backup::CHUNK + 4321, filesize(MediaStore::path(\$largest)));",
+            "\$largest = (string) DB::table('media_files')->orderByDesc('length')->value('digest');\n        self::assertGreaterThan(Backup::CHUNK, (int) DB::table('media_files')->max('length'));"]]],
     'note3-shared-object' => [$t('test_an_object_the_restore_refuses_is_closed_once_and_leaves_no_partial_file'), 'Undefined array key 0', [
         ['tests/BackupRestoreTest.php', "        \$this->film(self::container());\n        \$dir = \$this->backup();\n        \$first =", "        \$dir = \$this->backup();\n        \$first ="]]],
     // Checkpoint II.
@@ -53,7 +53,7 @@ $controls = [
     'p6-archive-header' => [$t('test_an_archive_whose_header_cannot_be_written_is_released_once'), 'Released exactly once.', [
         ['app/Operations/Archive.php', "        } catch (\\Throwable \$e) {\n            // The caller never receives this archive, so it cannot discard it: release it here.\n            \$archive->discard();\n            throw \$e;\n        }", "        } finally {\n        }"]]],
     'p6-fail-fast' => ['DatabaseOutageTest::test_an_unreachable_database_fails_each_request_within_ten_seconds_and_the_identical_retry_places_one_order', 'GET /health took', [
-        ['app/Providers/AppServiceProvider.php', "\$this->app->bind('db.connector.mariadb', FailFastConnector::class);", '']]],
+        ['app/Providers/AppServiceProvider.php', "\$this->app->bind('db.connector.mysql', FailFastConnector::class);", '']]],
     'p6-connect-timeout' => ['DatabaseOutageTest::test_an_unreachable_database_fails_each_request_within_ten_seconds_and_the_identical_retry_places_one_order', 'The shipped connect timeout.', [
         ['config/database.php', "            'options' => [PDO::ATTR_TIMEOUT => \$timeout],\n        ],\n        // Isolated", "        ],\n        // Isolated"]]],
     'safelog-channel' =>['BoundaryTest::test_the_configured_channel_applies_the_filter_and_never_falls_back', 'The emergency logger was used.', [

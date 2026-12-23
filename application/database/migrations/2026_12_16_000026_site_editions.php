@@ -1,5 +1,6 @@
 <?php
 
+use App\Integrity\Definition;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
@@ -18,7 +19,7 @@ return new class extends Migration
             $t->string('status', 12);
             $t->unsignedInteger('attempt')->default(0);
             $t->dateTime('updated_at');
-            $t->json('files')->nullable();
+            $t->rawColumn('files', Definition::json('files'))->nullable();
         });
         DB::statement("ALTER TABLE studio_films ADD CHECK (status IN ('queued','processing','ready','failed') AND (status='ready')=(files IS NOT NULL))");
         DB::unprepared("CREATE TRIGGER film_update BEFORE UPDATE ON studio_films FOR EACH ROW
@@ -31,7 +32,7 @@ return new class extends Migration
             $t->unsignedBigInteger('epoch');
             $t->string('action', 12);
             $t->unsignedBigInteger('restored')->nullable();
-            $t->json('content');
+            $t->rawColumn('content', Definition::json('content'));
             $t->dateTime('created_at', 6);
         });
         Schema::create('site_state', function (Blueprint $t) {

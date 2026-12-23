@@ -18,7 +18,7 @@ chdir('/app');
 require '/app/vendor/autoload.php';
 $app = require '/app/bootstrap/app.php';
 $app->make(Kernel::class)->bootstrap();
-if (config('database.connections.mariadb.host') !== 'sql' || DB::connection()->getDatabaseName() !== 'inverno_testing') {
+if (config('database.connections.mysql.host') !== 'sql' || DB::connection()->getDatabaseName() !== 'inverno_testing') {
     exit(2);
 }
 $mode = $argv[1] ?? '';

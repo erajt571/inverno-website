@@ -30,7 +30,7 @@ $manifestPath = storage_path('app/edition/manifest.json');
 
 if (isset($input['fixture'])) {
     $app->make(ConsoleKernel::class)->bootstrap();
-    if (DB::connection()->getDatabaseName() !== 'inverno_testing' || config('database.connections.mariadb.host') !== 'sql') {
+    if (DB::connection()->getDatabaseName() !== 'inverno_testing' || config('database.connections.mysql.host') !== 'sql') {
         exit(2);
     }
     if ($input['fixture'] === 'cleanup') {

@@ -1,5 +1,6 @@
 <?php
 
+use App\Integrity\Definition;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
@@ -13,7 +14,7 @@ return new class extends Migration
     public function up(): void
     {
         if (! Schema::hasColumn('lookup_state', 'generations')) {
-            Schema::table('lookup_state', fn (Blueprint $t) => $t->json('generations')->nullable());
+            Schema::table('lookup_state', fn (Blueprint $t) => $t->rawColumn('generations', Definition::json('generations'))->nullable());
         }
         $current = DB::table('lookup_generations')->whereIn('state', ['building', 'active'])->orderBy('version')->get(['version', 'key_check', 'state'])
             ->map(fn ($g) => ['version' => (int) $g->version, 'key_check' => $g->key_check, 'state' => $g->state])->all();

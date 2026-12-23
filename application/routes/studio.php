@@ -32,7 +32,7 @@ Route::middleware([StudioRequest::class, Middleware::class])->group(function ():
         Route::get('/preview/{id}', [Storefront::class, 'preview'])->whereNumber('id');
         Route::get('/edition/{file}', [Storefront::class, 'asset']);
         Route::get('/content', [SiteController::class, 'index']);
-        Route::get('/films', [SiteController::class, 'progress']);
+        Route::get('/films', [SiteController::class, 'listed']);
         Route::prefix('content-preview/{version}')->where(['version' => '[1-9][0-9]{0,14}'])->name('studio.site.')->group(function (): void {
             Route::get('/', [Storefront::class, 'listing'])->name('home');
             Route::get('/shop', [Storefront::class, 'listing'])->name('listing');
@@ -43,9 +43,8 @@ Route::middleware([StudioRequest::class, Middleware::class])->group(function ():
             Route::get('/care/{topic}', [Storefront::class, 'service'])->name('care');
         });
         Route::post('/content', [SiteController::class, 'change'])->middleware('throttle:40,1,content');
-        Route::post('/films', [SiteController::class, 'upload'])->name('studio.film.upload')->middleware('throttle:4,1,film');
+        Route::post('/films', [SiteController::class, 'upload'])->name('studio.film.upload')->middleware('throttle:12,1,film');
         Route::post('/films/rights', [SiteController::class, 'rights'])->middleware('throttle:20,1,rights');
-        Route::post('/films/retry', [SiteController::class, 'retry'])->middleware('throttle:4,1,film');
         Route::get('/clips/{digest}.mp4', [SiteController::class, 'clip'])->name('studio.clip');
         Route::get('/website/{id?}', [CatalogueController::class, 'index'])->whereNumber('id');
         Route::post('/website', [CatalogueController::class, 'change']);

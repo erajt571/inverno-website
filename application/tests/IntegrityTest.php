@@ -46,7 +46,7 @@ final class IntegrityTest extends AppTestCase
             });
             self::fail('Expected CHECK violation');
         } catch (QueryException $e) {
-            self::assertSame(4025, $e->errorInfo[1]);
+            self::assertSame(3819, $e->errorInfo[1]);
         }
         self::assertSame($count, DB::table('operations')->count());
         self::assertSame($events, DB::table('outbox')->count());

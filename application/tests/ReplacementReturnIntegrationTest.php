@@ -191,7 +191,7 @@ final class ReplacementReturnIntegrationTest extends OrderTestCase
     }
 
     /**
-     * Spawn two real independent PHP processes against MariaDB to prove concurrent lock serialization.
+     * Spawn two real independent PHP processes against MySQL to prove concurrent lock serialization.
      *
      * @param  array<string,mixed>  $first
      * @param  array<string,mixed>  $second
@@ -220,7 +220,7 @@ final class ReplacementReturnIntegrationTest extends OrderTestCase
             $connections[] = $connId;
             $results[] = $status;
         }
-        self::assertNotSame($connections[0], $connections[1], 'Must use two distinct MariaDB connections');
+        self::assertNotSame($connections[0], $connections[1], 'Must use two distinct MySQL connections');
         sort($results);
 
         return $results;

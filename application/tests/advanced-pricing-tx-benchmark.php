@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-// P4E2A representative advanced quote & transaction lock-duration benchmark on pinned local MariaDB 11.4 + PHP 8.4.
+// P4E2A representative advanced quote & transaction lock-duration benchmark on pinned local MySQL 8.4 + PHP 8.4.
 // CLI-only isolated benchmark against inverno_testing. Production-host qualification remains a separate later gate.
 
 use App\Catalogue\Catalogue;
@@ -27,7 +27,7 @@ $app->make(Kernel::class)->bootstrap();
 
 if (PHP_SAPI !== 'cli' || ! $app->environment('testing')
     || DB::connection()->getDatabaseName() !== 'inverno_testing'
-    || config('database.connections.mariadb.host') !== 'sql') {
+    || config('database.connections.mysql.host') !== 'sql') {
     fwrite(STDERR, "Benchmark requires isolated inverno_testing environment.\n");
     exit(2);
 }
@@ -240,7 +240,7 @@ DB::table('products')->whereIn('id', $products)->update(['published' => null, 'a
 
 $report = [
     'php' => PHP_VERSION,
-    'mariadb' => (string) DB::scalar('SELECT VERSION()'),
+    'mysql' => (string) DB::scalar('SELECT VERSION()'),
     'workload' => '5 rows, 12 units, 8 published campaigns (BxGy + MixMatch + Percent + Delivery + 5 compatible pairs)',
     'quote_unknown_2_scenarios_for_share' => $stats($quoteUnknownMs),
     'quote_known_1_scenario_for_share' => $stats($quoteKnownMs),

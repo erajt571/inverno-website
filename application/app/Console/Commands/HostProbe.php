@@ -5,26 +5,31 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Operations\Backup;
+use App\Operations\BackupCopy;
+use App\Operations\BackupFailure;
+use App\Operations\BackupUser;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use PDO;
-use Symfony\Component\Process\Process;
 use Throwable;
 
-// P6 host qualification readings (HO-02, HO-06, RS-04), for docs/p6-qualification.md. Read-only and
-// bounded: database reads run in a READ ONLY transaction that is rolled back; the only processes
-// started are `ffmpeg -version` and `ffprobe -version`, 10 s each; nothing is sent anywhere except to
-// the configured database; and no key, password, user, host name, database name or path is printed.
-// Only --durability writes: one 4 KiB file in a new folder inside BACKUP_PATH, synced, renamed and
-// removed again (RS-04). The CLI cannot see the web server's PHP, cron, TLS or log retention, so
-// those are printed as "check" lines for a person to confirm with the provider.
+// Host readings for docs/deployment.md and docs/p6-qualification.md (HO-02, HO-06, RS-04). Read-only and
+// bounded: database reads run in a READ ONLY transaction that is rolled back; no process is started;
+// nothing is sent anywhere except to the configured database; and no key, password, user, host name,
+// database name or path is printed. Two options write: --durability, one 4 KiB file in a new folder
+// inside BACKUP_PATH, removed again (RS-04); and --copy, one small object in the private backup bucket.
+// The command line cannot see the web server's PHP, TLS or the plan's limits, so those are printed as
+// "check" lines for a person to confirm.
 final class HostProbe extends Command
 {
-    protected $signature = 'ops:probe {--json} {--durability : Write, sync and remove one small file inside BACKUP_PATH}';
+    protected $signature = 'ops:probe {--json} {--durability : Write, sync and remove one small file inside BACKUP_PATH} {--copy : Send one small object to the backup bucket and remove it}';
 
     protected $description = 'Read-only host qualification readings (HO-02, HO-06, RS-04), without private data';
 
-    private const EXTENSIONS = ['intl', 'gd', 'exif', 'pcntl', 'pdo_mysql', 'sodium', 'mbstring', 'openssl', 'fileinfo', 'Zend OPcache'];
+    private const EXTENSIONS = ['ctype', 'curl', 'dom', 'exif', 'fileinfo', 'gd', 'intl', 'mbstring', 'openssl', 'pdo_mysql', 'sodium', 'tokenizer', 'xml', 'Zend OPcache'];
+
+    // Used by the application and sometimes disabled by hosts. Process functions are not among them.
+    private const FUNCTIONS = ['disk_free_space', 'disk_total_space', 'flock', 'fsync', 'gethostbynamel', 'curl_exec'];
 
     /** @var list<array{state:string,name:string,detail:string}> */
     private array $checks = [];
@@ -34,15 +39,16 @@ final class HostProbe extends Command
         $this->runtime();
         $this->database();
         $this->disks();
-        $this->tools();
+        $this->jobs();
         if ($this->option('durability')) {
             $this->durability();
         }
-        foreach (['web-php' => 'Confirm the web server runs PHP 8.4 with OPcache and the same extensions and limits as above (provider panel).',
-            'cron' => 'Confirm a cron entry can run every minute: php artisan schedule:run.',
-            'tls' => 'From outside: HTTPS with a valid certificate, HTTP/2 and compression on the shop and Studio host names.',
-            'stderr' => 'Confirm where the web server writes PHP stderr (the SafeLog channel) and how long it is kept (HO-02).',
-            'limits' => 'Record the plan\'s CPU, memory, entry-process, inode and database-connection limits (HO-02, HO-04).'] as $name => $detail) {
+        if ($this->option('copy')) {
+            $this->copy();
+        }
+        foreach (['web-php' => 'Confirm the website runs PHP 8.4 with OPcache, the extensions above, memory_limit 128M or more and post_max_size 16M (cPanel MultiPHP; public/.user.ini asks for it).',
+            'tls' => 'From outside: HTTPS with a valid certificate on the shop and Studio host names.',
+            'limits' => 'Record the plan\'s disk quota, inode, memory, entry-process and database-connection limits. Free space above is the whole server\'s, not your quota.'] as $name => $detail) {
             $this->add('check', $name, $detail);
         }
         if ($this->option('json')) {
@@ -70,19 +76,17 @@ final class HostProbe extends Command
         $gd = function_exists('gd_info') ? gd_info() : [];
         $formats = array_keys(array_filter(['JPEG' => $gd['JPEG Support'] ?? false, 'PNG' => $gd['PNG Support'] ?? false, 'WebP' => $gd['WebP Support'] ?? false]));
         $this->add(count($formats) === 3 ? 'ok' : 'gap', 'gd-formats', implode(', ', $formats) ?: 'none');
-        $disabled = array_map(trim(...), explode(',', (string) ini_get('disable_functions')));
-        $this->add(function_exists('proc_open') && ! in_array('proc_open', $disabled, true) ? 'ok' : 'gap', 'proc-open',
-            'Needed by the film worker to run FFmpeg.');
+        $disabled = array_values(array_filter(self::FUNCTIONS, fn (string $name) => ! function_exists($name)));
+        $this->add($disabled === [] ? 'ok' : 'gap', 'functions', $disabled === [] ? 'All required functions are enabled.' : 'Disabled: '.implode(', ', $disabled));
         $memory = $this->bytes((string) ini_get('memory_limit'));
         $this->add($memory === -1 || $memory >= 128 * 1048576 ? 'ok' : 'gap', 'memory-limit', ini_get('memory_limit').' (this SAPI)');
-        $post = $this->bytes((string) ini_get('post_max_size'));
-        $this->add($post === 0 || $post > 32 * 1048576 ? 'ok' : 'gap', 'post-max-size', ini_get('post_max_size').' (this SAPI; a 32 MiB film needs more)');
-        $this->add('ok', 'error-log', (ini_get('error_log') ? 'A file is set' : 'Not set: PHP writes to the SAPI\'s stderr').'; log channel '.config('logging.default').'.');
+        $this->add(is_writable(storage_path('logs')) && is_writable(storage_path('framework/views')) && is_writable(base_path('bootstrap/cache')) ? 'ok' : 'gap',
+            'writable', 'Logs (storage/logs), views and the configuration cache.');
     }
 
     private function database(): void
     {
-        $config = config('database.connections.mariadb');
+        $config = config('database.connections.mysql');
         $host = (string) $config['host'];
         $timeout = $config['options'][PDO::ATTR_TIMEOUT] ?? null;
         $this->add(is_int($timeout) && $timeout >= 1 && $timeout <= 5 ? 'ok' : 'gap', 'db-timeout', 'Connect timeout '.var_export($timeout, true).' s (HO-06: 3 to 5 s).');
@@ -109,11 +113,15 @@ final class HostProbe extends Command
         try {
             $version = (string) DB::scalar('SELECT VERSION()');
             preg_match('/\A(\d+)\.(\d+)/', $version, $m);
-            $mariadb = stripos($version, 'mariadb') !== false;
             $number = (int) ($m[1] ?? 0) * 100 + (int) ($m[2] ?? 0);
-            // MariaDB 11.4 is the tested engine; 10.11 or MySQL 8.4 only with a reviewed plan (B06).
-            $this->add($mariadb && $number >= 1104 ? 'ok' : ($number >= 1011 ? 'check' : 'gap'), 'db-version', preg_replace('/[^\w.\-]/', '', $version) ?? '');
-            $this->add(Backup::triggerGranted() ? 'ok' : 'gap', 'db-trigger', 'The backup user needs TRIGGER to copy every trigger.');
+            // MySQL 8.4 LTS is the tested engine. MariaDB and older MySQL refuse parts of the schema.
+            $this->add(stripos($version, 'mariadb') !== false || $number < 804 ? 'gap' : ($number === 804 ? 'ok' : 'check'), 'db-version', preg_replace('/[^\w.\-]/', '', $version) ?? '');
+            $log = (array) DB::selectOne('SELECT @@log_bin AS log, @@log_bin_trust_function_creators AS trusted');
+            // Error 1419: with the binary log on, only an administrator may otherwise create the schema's triggers.
+            $this->add(! $log['log'] || $log['trusted'] ? 'ok' : 'gap', 'db-trigger-log', ! $log['log'] ? 'The binary log is off.'
+                : 'The binary log is on; log_bin_trust_function_creators is '.($log['trusted'] ? 'on.' : 'off. Migrations need it on.'));
+            $collation = (string) DB::scalar('SELECT @@collation_database');
+            $this->add($collation === 'utf8mb4_unicode_ci' ? 'ok' : 'gap', 'db-collation', $collation.' (the database must default to utf8mb4_unicode_ci).');
             $engine = (string) DB::scalar('SELECT @@default_storage_engine');
             $this->add($engine === 'InnoDB' ? 'ok' : 'gap', 'db-engine', $engine);
             $limits = (array) DB::selectOne('SELECT @@max_connections AS server, @@max_user_connections AS user, @@wait_timeout AS idle');
@@ -121,6 +129,13 @@ final class HostProbe extends Command
         } finally {
             DB::unprepared('ROLLBACK');
         }
+        try {
+            BackupUser::adopt();
+            $granted = Backup::triggerGranted();
+        } catch (Throwable) {
+            $granted = false;
+        }
+        $this->add($granted ? 'ok' : 'gap', 'db-trigger', 'The backup user (BACKUP_DB_USERNAME) connects and has TRIGGER, to copy every trigger.');
     }
 
     private function disks(): void
@@ -147,29 +162,38 @@ final class HostProbe extends Command
         }
         if (isset($devices['backup'])) {
             $separate = $devices['backup'] !== $devices['app'] && $devices['backup'] !== $devices['storage'];
-            $this->add($separate ? 'ok' : 'gap', 'backup-device', $separate ? 'The backup folder is on its own disk or mount.' : 'The backup folder shares a disk with the application or media.');
+            $this->add($separate || BackupCopy::enabled() ? 'ok' : 'gap', 'backup-device', $separate ? 'The backup folder is on its own disk or mount.'
+                : 'The backup folder shares a disk with the website, so '.(BackupCopy::enabled() ? 'copies go to the private bucket.' : 'BACKUP_COPY_ENDPOINT must name a private bucket.'));
         }
     }
 
-    private function tools(): void
+    // Cron cannot be read from here, but its own record can: a recent cleanup proves it runs.
+    private function jobs(): void
     {
-        foreach (['ffmpeg', 'ffprobe'] as $tool) {
-            if (! function_exists('proc_open')) {
-                $this->add('gap', $tool, 'Cannot start processes.');
+        try {
+            $recent = DB::table('ops_heartbeats')->where('name', 'prune')->whereRaw('ok_at > UTC_TIMESTAMP(6) - INTERVAL 2 HOUR')->exists();
+        } catch (Throwable) {
+            $recent = false;
+        }
+        $this->add($recent ? 'ok' : 'check', 'cron', $recent ? 'Background work ran in the last 2 hours.'
+            : 'No background work in the last 2 hours. Add the cron entry for ops:cron (docs/deployment.md) and look again.');
+    }
 
-                continue;
-            }
-            $process = new Process([$tool, '-hide_banner', '-version']);
-            $process->setTimeout(10);
-            $m = [];
-            try {
-                $process->run();
-                $first = strtok($process->getOutput(), "\n");
-                $found = $process->isSuccessful() && is_string($first) && preg_match('/\A\w+ version (\S+)/', $first, $m) === 1;
-            } catch (Throwable) {
-                $found = false;
-            }
-            $this->add($found ? 'ok' : 'gap', $tool, $found ? 'Version '.$m[1] : 'Not found or not runnable. The film worker cannot run here (MD-01).');
+    // R2 accepts, confirms and returns one 1 KiB object. A bucket lock keeps it; that is reported, not a gap.
+    private function copy(): void
+    {
+        $file = tempnam(sys_get_temp_dir(), 'inverno');
+        try {
+            $config = BackupCopy::config();
+            file_put_contents((string) $file, $body = random_bytes(1024));
+            $object = 'probe/'.bin2hex(random_bytes(6));
+            BackupCopy::send($config, $object, (string) $file, hash('sha256', $body));
+            $removed = BackupCopy::request($config, 'DELETE', $object)->successful();
+            $this->add('ok', 'backup-copy', 'The private bucket accepted and confirmed an object. '.($removed ? 'It was removed.' : 'A bucket lock keeps it.'));
+        } catch (BackupFailure $e) {
+            $this->add('gap', 'backup-copy', $e->getMessage());
+        } finally {
+            @unlink((string) $file);
         }
     }
 

@@ -10,7 +10,7 @@ use Monolog\Processor\ProcessorInterface;
 // from processors that implement the interface; otherwise it falls back to its emergency logger.
 final class SafeLog implements ProcessorInterface
 {
-    public const CODES = ['ops.prune.failed', 'ops.lookup.failed', 'ops.backup.failed', 'ops.service.resumed', 'security.owner.locked'];
+    public const CODES = ['ops.prune.failed', 'ops.lookup.failed', 'ops.backup.failed', 'ops.copy.failed', 'ops.service.resumed', 'security.owner.locked'];
 
     public function __invoke(LogRecord $record): LogRecord
     {

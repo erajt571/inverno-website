@@ -210,7 +210,7 @@ final class OperationsSafetyTest extends OwnerTestCase
             $prune = new Process([PHP_BINARY, 'artisan', 'ops:prune', '--apply'], base_path());
             $prune->start();
             $waited = 0;
-            while (! DB::table('information_schema.PROCESSLIST')->where('INFO', 'like', 'delete from `cache`%')->where('TIME_MS', '>=', 500)->exists()) {
+            while (! DB::table('information_schema.PROCESSLIST')->where('INFO', 'like', 'delete from `cache`%')->where('TIME', '>=', 1)->exists()) {
                 self::assertTrue($prune->isRunning() && $waited++ < 400, 'Cleanup never waited for the renewal lock.');
                 usleep(25000);
             }
@@ -309,13 +309,13 @@ final class OperationsSafetyTest extends OwnerTestCase
 
     public function test_health_reports_an_unavailable_database_without_detail(): void
     {
-        $database = config('database.connections.mariadb.database');
-        config(['database.connections.mariadb.database' => 'inverno_missing']);
+        $database = config('database.connections.mysql.database');
+        config(['database.connections.mysql.database' => 'inverno_missing']);
         DB::purge();
         try {
             $this->get(self::SHOP.'/health')->assertStatus(503)->assertSee('Unavailable')->assertDontSee('inverno_missing');
         } finally {
-            config(['database.connections.mariadb.database' => $database]);
+            config(['database.connections.mysql.database' => $database]);
             DB::purge();
         }
         $this->get(self::SHOP.'/health')->assertOk();

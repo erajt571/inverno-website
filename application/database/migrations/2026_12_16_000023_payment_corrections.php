@@ -1,5 +1,6 @@
 <?php
 
+use App\Integrity\Definition;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -8,15 +9,15 @@ return new class extends Migration
 {
     private const TABLE = <<<'SQL'
 CREATE TABLE `payment_corrections` (
-  `order_id` bigint(20) unsigned NOT NULL,
-  `seq` int(10) unsigned NOT NULL,
-  `anchor` int(10) unsigned NOT NULL,
-  `original` int(10) unsigned NOT NULL,
-  `prior` int(10) unsigned DEFAULT NULL,
+  `order_id` bigint unsigned NOT NULL,
+  `seq` int unsigned NOT NULL,
+  `anchor` int unsigned NOT NULL,
+  `original` int unsigned NOT NULL,
+  `prior` int unsigned DEFAULT NULL,
   `operation_id` char(64) NOT NULL,
-  `epoch` bigint(20) unsigned NOT NULL,
+  `epoch` bigint unsigned NOT NULL,
   `created_at` datetime(6) NOT NULL,
-  `amount` bigint(20) NOT NULL,
+  `amount` bigint NOT NULL,
   `decision` varchar(12) NOT NULL,
   `reason` varchar(160) DEFAULT NULL,
   `proof` text NOT NULL,
@@ -31,7 +32,7 @@ CREATE TABLE `payment_corrections` (
   CONSTRAINT `correction_op` FOREIGN KEY (`operation_id`) REFERENCES `operations` (`id`),
   CONSTRAINT `correction_original` FOREIGN KEY (`order_id`, `original`) REFERENCES `financial_events` (`order_id`, `entry`),
   CONSTRAINT `correction_prior` FOREIGN KEY (`order_id`, `prior`) REFERENCES `payment_corrections` (`order_id`, `seq`),
-  CONSTRAINT `correction_bounds` CHECK (`seq` > 0 and `original` <= `anchor` and `amount` between 1 and 9007199254740991 and `epoch` > 0 and `decision` in ('applied','blocked','cleared') and `decision` = 'applied' = (`event_hash` is not null) and `decision` = 'blocked' = (`reason` is not null) and (`decision` <> 'cleared' or `prior` is not null) and (`prior` is null or `prior` < `seq`))
+  CONSTRAINT `correction_bounds` CHECK (((`seq` > 0) and (`original` <= `anchor`) and (`amount` between 1 and 9007199254740991) and (`epoch` > 0) and (`decision` in (_utf8mb4'applied',_utf8mb4'blocked',_utf8mb4'cleared')) and ((`decision` = _utf8mb4'applied') = (`event_hash` is not null)) and ((`decision` = _utf8mb4'blocked') = (`reason` is not null)) and ((`decision` <> _utf8mb4'cleared') or (`prior` is not null)) and ((`prior` is null) or (`prior` < `seq`))))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 SQL;
 
@@ -79,7 +80,7 @@ SQL;
         if (! Schema::hasTable('payment_corrections')) {
             DB::statement(self::TABLE);
         }
-        if (DB::selectOne('SHOW CREATE TABLE payment_corrections')->{'Create Table'} !== self::TABLE) {
+        if (Definition::of('payment_corrections') !== self::TABLE) {
             throw new RuntimeException('Unexpected payment_corrections definition.');
         }
         $guards = [

@@ -1,7 +1,6 @@
 <?php
 
 return [
-    'film_worker' => env('FILM_WORKER', false),
     'name' => 'Inverno',
     'debug' => false,
     'index_shop' => env('INDEX_SHOP', false),

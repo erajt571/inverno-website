@@ -12,7 +12,7 @@ use LogicException;
 // commits. The database clock is the only time source. A restore clears these rows.
 final class Heartbeat
 {
-    public const NAMES = ['prune', 'backup', 'film'];
+    public const NAMES = ['prune', 'backup', 'copy'];
 
     public static function ok(string $name): void
     {

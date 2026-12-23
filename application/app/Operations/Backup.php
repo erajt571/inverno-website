@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Throwable;
 
-// Encrypted, signed copy of one consistent MariaDB snapshot (schema, triggers, rows)
+// Encrypted, signed copy of one consistent MySQL snapshot (schema, triggers, rows)
 // plus every referenced private media object. The server holds only the public
 // encryption key; the matching secret key stays offline with the custodian.
 // A backup becomes visible only through one atomic rename after read-back checks.
@@ -26,16 +26,20 @@ final class Backup
 
     public const CHUNK = 1048576;
 
+    // Longer than any expected run, short enough that a killed run is replaced the same day.
+    public const LEASE = 7200;
+
     private const BATCH = 200;
 
     /** @return array{id:string, bytes:int, tables:int, rows:int, media:int} */
     public static function run(?Closure $beforePublish = null): array
     {
         $config = self::config();
-        $lock = Cache::lock('ops:backup', 6 * 3600);
-        if (! $lock->get()) {
-            Heartbeat::failed('backup', 'overlap');
-            throw new BackupFailure('overlap');
+        try {
+            $lock = self::lease();
+        } catch (BackupFailure $e) {
+            Heartbeat::failed('backup', $e->reason);
+            throw $e;
         }
         $id = null;
         $partial = null;
@@ -46,6 +50,13 @@ final class Backup
                 throw new BackupFailure('clock');
             }
             $id = substr(preg_replace('/\D/', '', $now) ?? '', 0, 14).'-'.bin2hex(random_bytes(4));
+            // This run holds the lease, so whatever an earlier run left open was interrupted.
+            DB::table('ops_backups')->where('state', 'running')->update(['state' => 'failed', 'code' => 'interrupted', 'finished_at' => DB::raw('UTC_TIMESTAMP(6)')]);
+            foreach (is_dir($config['path']) ? self::entries($config['path']) : [] as $name) {
+                if (str_starts_with($name, '.partial-')) {
+                    self::remove($config['path'].'/'.$name);
+                }
+            }
             DB::table('ops_backups')->insert(['id' => $id, 'state' => 'running', 'started_at' => $now]);
             if (! is_dir($config['path']) || ! is_writable($config['path'])
                 || (disk_free_space($config['path']) ?: 0) < $config['min_free_mb'] * 1048576) {
@@ -75,16 +86,18 @@ final class Backup
             if ($beforePublish !== null) {
                 $beforePublish();
             }
-            if (! $lock instanceof Lock || ! $lock->isOwnedByCurrentProcess()) {
-                throw new BackupFailure('lease');
-            }
+            self::held($lock);
             if (! @rename($partial, $config['path'].'/'.$id)) {
                 throw new BackupFailure('disk');
             }
             $partial = null;
             $bytes = $database['bytes'] + $objects['bytes'] + strlen($manifest);
-            DB::table('ops_backups')->where('id', $id)->update(['state' => 'verified', 'snapshot_at' => $snapshot, 'bytes' => $bytes,
-                'finished_at' => DB::raw('UTC_TIMESTAMP(6)')]);
+            // A replacement run marks this one interrupted first; it is then never recorded as verified.
+            if (DB::table('ops_backups')->where('id', $id)->where('state', 'running')->update(['state' => 'verified',
+                'snapshot_at' => $snapshot, 'bytes' => $bytes, 'finished_at' => DB::raw('UTC_TIMESTAMP(6)')]) !== 1) {
+                self::remove($config['path'].'/'.$id);
+                throw new BackupFailure('lease');
+            }
             Heartbeat::ok('backup');
 
             return ['id' => $id, 'bytes' => $bytes, 'tables' => count($tables),
@@ -101,6 +114,25 @@ final class Backup
             throw $e instanceof BackupFailure ? $e : new BackupFailure('error');
         } finally {
             $lock->release();
+        }
+    }
+
+    // A run that may have been replaced must not publish, confirm a copy or delete: it holds a lease
+    // with an expiry, and asks again just before each of those.
+    public static function lease(string $name = 'ops:backup'): Lock
+    {
+        $lock = Cache::lock($name, self::LEASE);
+        if (! $lock instanceof Lock || ! $lock->get()) {
+            throw new BackupFailure('overlap');
+        }
+
+        return $lock;
+    }
+
+    public static function held(Lock $lock): void
+    {
+        if (! $lock->isOwnedByCurrentProcess()) {
+            throw new BackupFailure('lease');
         }
     }
 
@@ -151,7 +183,7 @@ final class Backup
             $schema = ['tables' => [], 'triggers' => []];
             foreach ($names as $name) {
                 $columns = array_column(DB::select("SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS
-                    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND IS_GENERATED = 'NEVER' ORDER BY ORDINAL_POSITION", [$name]), 'name');
+                    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND GENERATION_EXPRESSION = '' ORDER BY ORDINAL_POSITION", [$name]), 'name');
                 $schema['tables'][] = ['name' => $name, 'columns' => $columns,
                     'ddl' => (array) DB::selectOne("SHOW CREATE TABLE `$name`")];
             }

@@ -712,7 +712,7 @@ final class WorkflowTest extends OrderTestCase
     public function test_reservation_read_independently_excludes_a_concurrent_writer(): void
     {
         $id = $this->order($this->packed())->id;
-        $peer = DB::build(config('database.connections.mariadb'));
+        $peer = DB::build(config('database.connections.mysql'));
         $peer->statement('SET innodb_lock_wait_timeout = 1');
         $hold = $peer->table('reservations')->where(['sku_id' => $this->sku, 'order_id' => $id]);
         DB::transaction(function () use ($hold) {

@@ -1,21 +1,25 @@
 name: inverno-p1
 services:
   sql:
-    image: mariadb:11.4@sha256:221c31c85c2243416cd7067326bc803694243bcf1d1edd3e655bee3e3124a476
+    # MySQL 8.4 LTS, the production engine (docs/deployment.md). The binary log is off here only for
+    # speed. With it on, a host must also set log_bin_trust_function_creators (ops:probe checks).
+    image: mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
+    command: [--disable-log-bin, --performance-schema=OFF, --character-set-server=utf8mb4, --collation-server=utf8mb4_unicode_ci]
     environment:
-      MARIADB_RANDOM_ROOT_PASSWORD: "yes"
-      MARIADB_DATABASE: inverno_testing
-      MARIADB_USER: fixture
-      MARIADB_PASSWORD: local-dummy
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+      MYSQL_DATABASE: inverno_testing
+      MYSQL_USER: fixture
+      MYSQL_PASSWORD: local-dummy
     tmpfs: [/var/lib/mysql]
     configs:
       - source: restore-db
         target: /docker-entrypoint-initdb.d/restore.sql
     healthcheck:
-      test: [CMD, healthcheck.sh, --connect, --innodb_initialized]
+      # Over TCP: the server that runs the init scripts listens on its socket only.
+      test: [CMD, mysql, -h127.0.0.1, -ufixture, -plocal-dummy, -e, SELECT 1, inverno_restore]
       interval: 2s
       timeout: 4s
-      retries: 30
+      retries: 60
   check:
     build: dev
     volumes:
@@ -45,3 +49,6 @@ configs:
       -- Synthetic restricted user without TRIGGER: the backup must refuse rather than omit triggers.
       CREATE USER 'fixture_notrigger'@'%' IDENTIFIED BY 'local-dummy';
       GRANT SELECT, INSERT, UPDATE, DELETE ON inverno_testing.* TO 'fixture_notrigger'@'%';
+      -- Reads engine counters in the lock-cycle test only. The application never needs PROCESS.
+      CREATE USER 'fixture_monitor'@'%' IDENTIFIED BY 'local-dummy';
+      GRANT PROCESS ON *.* TO 'fixture_monitor'@'%';

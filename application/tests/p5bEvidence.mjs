@@ -3,7 +3,6 @@
 // command, exit status and provenance. Run from the repository root (Git Bash shown):
 //   docker compose -p inverno-b2 run -d --name inverno-b2-dev -p 127.0.0.1:18138:8080 check sleep infinity
 //   docker exec -w /app inverno-b2-dev sh -c 'composer install -n && npm ci --ignore-scripts && npm run build'
-//   docker cp <private original film> inverno-b2-dev:/tmp/original.mov
 //   node application/tests/p5bEvidence.mjs [experience] [tasks-390] [tasks-320] [visual]
 // Needs the authorised local-only prepared images (storage/app/prepared), Edition II cuts
 // (storage/app/edition) and reference pages (local-only/reference); none of them is committed.
@@ -17,7 +16,6 @@ import { provenance, settle } from './provenance.mjs'
 
 const container = process.env.DEV_CONTAINER || 'inverno-b2-dev'
 const port = Number(process.env.VISUAL_PORT || 18138)
-const original = process.env.P5B_ORIGINAL || '/tmp/original.mov'
 const out = process.env.P5B_EVIDENCE || 'local-only/p5b-b2/evidence'
 // Negative controls only (dev/b2-harness-controls.mjs): a mutated copy of the experience harness
 // under application/tests/.nc-*/, recorded as the command it ran.
@@ -73,16 +71,14 @@ try {
     exec(['php', 'artisan', 'migrate:fresh', '-n'])
     const pieces = step('edition', ['php', 'tests/edition.php', '--commerce'], /^edition ready 12 pieces$/)
     assert.equal(pieces.length, 13, 'twelve pieces then the ready line')
-    const [, film, edition] = step('film', ['php', 'tests/film.php', original], /^published ([0-9a-f]{64}) edition (\d+)$/).at(-1).match(/^published ([0-9a-f]{64}) edition (\d+)$/)
+    const [, film, edition] = step('film', ['php', 'tests/film.php', '--publish'], /^published ([0-9a-f]{64}) edition (\d+)$/).at(-1).match(/^published ([0-9a-f]{64}) edition (\d+)$/)
     const fixture = {
       film,
       edition: Number(edition),
-      originalSha256: sha(original),
       preparedSources: sha('storage/app/prepared/sources.json'),
       editionManifest: sha('storage/app/edition/manifest.json'),
-      note: 'Prepared Edition II cuts stand in for the FFmpeg worker; synthetic rights approval only.',
+      note: 'Prepared Edition II cuts, stored as a Studio upload stores them; synthetic rights approval only.',
     }
-    assert.equal(fixture.originalSha256, film, 'the published film is the supplied original')
     record.fixture = fixture
     if ((await health()) !== 200) {
       started = true
@@ -94,7 +90,7 @@ try {
     if (runs.includes('experience')) {
       const status = await harness('experience', experienceScript, { EXPERIENCE_OUT: out + '/experience', P5B_FIXTURE: JSON.stringify(fixture) })
       // The run withdraws the film; republish it so the fixture is left as it was prepared.
-      step('film re-approval', ['php', 'tests/film.php', original], /^published [0-9a-f]{64} edition \d+$/)
+      step('film re-approval', ['php', 'tests/film.php', '--publish'], /^published [0-9a-f]{64} edition \d+$/)
       assert.equal(status, 0, 'experience')
     }
   }

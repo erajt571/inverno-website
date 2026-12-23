@@ -91,7 +91,7 @@ AUD-01 (actual sellable SKU and stock truth) stays a separate gate. Unknown stoc
 | P5A A1–A3 safeguards | OperationsSafetyTest, KeyLifecycleTest, BackupRestoreTest (accepted at 884d7f8) |
 | Owner simplicity, no owner rehearsal | B1 independent task scripts; no owner rehearsal requested. Gate: P6 DV-05, an independent tester runs the seven Studio tasks on a real phone |
 | Private log filtering (P5A A1), corrected in B2 | BoundaryTest `test_the_configured_channel_applies_the_filter_and_never_falls_back` and control `safelog-channel`: the configured channel now applies SafeLog ([review](p5b-review.md#b2-checkpoint-ii-finding-the-log-channel-never-applied-safelog)) |
-| A07 performance budgets | Measured on the portable stack in B2 ([results](p5b-performance.md#4-results-measured-at-92ca742)). Three readings were not met: 1440 ratio-2 transfer, the phone-profile interaction maximum, and checkout failure time with the database stopped. All are carried to MD-02 and HO-06. Host readings are HO-04. P6 portable reading for the stopped database: about 3.1 s per request with a 3 s connect timeout, down from 12.2 s ([P6 deployment](p6-deployment.md)); the host reading stays HO-06 |
+| A07 performance budgets | Measured on the portable stack in B2 ([results](p5b-performance.md#4-results-measured-at-92ca742)). Three readings were not met: 1440 ratio-2 transfer, the phone-profile interaction maximum, and checkout failure time with the database stopped. All are carried to MD-02 and HO-06. Host readings are HO-04. P6 portable reading for the stopped database: about 3.1 s per request with a 3 s connect timeout, down from 12.2 s ([P6 deployment](deployment.md)); the host reading stays HO-06 |
 
 ## P5 exit summary (B2)
 

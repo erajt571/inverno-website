@@ -1,5 +1,6 @@
 .githooks/* text eol=lf
 dev/* text eol=lf
+dev/shared-host/* text eol=lf
 application/** text eol=lf
 .github/workflows/* text eol=lf
 application/**/*.ico binary

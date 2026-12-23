@@ -72,7 +72,7 @@ final class DatabaseOutageTest extends OrderTestCase
 
     public function test_an_unreachable_database_fails_each_request_within_ten_seconds_and_the_identical_retry_places_one_order(): void
     {
-        $timeout = config('database.connections.mariadb.options')[PDO::ATTR_TIMEOUT] ?? null;
+        $timeout = config('database.connections.mysql.options')[PDO::ATTR_TIMEOUT] ?? null;
         self::assertSame(3, $timeout, 'The shipped connect timeout.');
         $this->shop('GET', '/checkout')->assertOk();
         $quote = $this->shop('POST', '/checkout/quote', json_encode(['items' => $this->items, 'district' => 'Sample', 'area' => 'Example'], JSON_THROW_ON_ERROR))->assertOk();
@@ -90,10 +90,10 @@ final class DatabaseOutageTest extends OrderTestCase
             self::assertStringContainsString('timed out', $e->getMessage());
             self::assertGreaterThanOrEqual(0.9, microtime(true) - $t0, 'Control: the connection was refused, not stalled.');
         }
-        $original = config('database.connections.mariadb');
+        $original = config('database.connections.mysql');
         $timings = [];
         try {
-            config(['database.connections.mariadb.host' => '127.0.0.1', 'database.connections.mariadb.port' => $port]);
+            config(['database.connections.mysql.host' => '127.0.0.1', 'database.connections.mysql.port' => $port]);
             DB::purge();
             foreach ([['GET', '/health', null, [503]], ['GET', '/shop', null, [500, 503]], ['POST', '/checkout', $body, [500, 503]]] as [$method, $path, $bytes, $allowed]) {
                 // Each request starts in a fresh PHP-FPM or LSAPI request, with no record of the last one.
@@ -119,7 +119,7 @@ final class DatabaseOutageTest extends OrderTestCase
                 self::assertLessThan(0.5, microtime(true) - $t0);
             }
         } finally {
-            config(['database.connections.mariadb' => $original]);
+            config(['database.connections.mysql' => $original]);
             DB::purge();
             foreach ($held as $socket) {
                 fclose($socket);

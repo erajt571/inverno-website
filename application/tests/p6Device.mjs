@@ -2,7 +2,7 @@
 // loopback fixture with the authorised prepared Edition II media. Synthetic data only.
 //
 // Prerequisites: the experience.mjs header (container, migrate:fresh, tests/edition.php
-// --commerce, tests/film.php <original>, php -S tests/router.php), then from the repository root:
+// --commerce, tests/film.php --publish, php -S tests/router.php), then from the repository root:
 //   VISUAL_PORT=<port> node application/tests/p6Device.mjs
 // The film is not withdrawn by this run. Browser: BROWSER_CHANNEL (default chrome).
 // 200% text is emulated as Chrome on Android applies it, as page zoom: the layout viewport of

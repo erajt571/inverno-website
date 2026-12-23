@@ -1,5 +1,6 @@
 <?php
 
+use App\Integrity\Definition;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Crypt;
@@ -8,11 +9,11 @@ use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
 {
-    // Frozen MariaDB 11.4 definitions. Each CREATE is a single DDL statement.
+    // Frozen MySQL 8.4 definitions, as App\Integrity\Definition reads them. Each CREATE is a single DDL statement.
     // Compare SHOW CREATE before resuming, including indexes, FKs and checks.
     private const NAMES = <<<'SQL'
 CREATE TABLE `order_names` (
-  `revision_id` bigint(20) unsigned NOT NULL,
+  `revision_id` bigint unsigned NOT NULL,
   `digest` char(64) NOT NULL,
   PRIMARY KEY (`digest`,`revision_id`),
   KEY `order_names_revision_id_foreign` (`revision_id`),
@@ -22,22 +23,22 @@ SQL;
 
     private const EVENTS = <<<'SQL'
 CREATE TABLE `link_events` (
-  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
   `operation_id` char(64) NOT NULL,
-  `order_id` bigint(20) unsigned NOT NULL,
-  `revision` int(10) unsigned NOT NULL,
+  `order_id` bigint unsigned NOT NULL,
+  `revision` int unsigned NOT NULL,
   `actor` varchar(32) NOT NULL,
-  `owner_epoch` int(10) unsigned NOT NULL,
-  `credential_epoch` int(10) unsigned NOT NULL,
+  `owner_epoch` int unsigned NOT NULL,
+  `credential_epoch` int unsigned NOT NULL,
   `action` varchar(12) NOT NULL,
   `contact_verified` tinyint(1) NOT NULL,
-  `created_at` timestamp(6) NOT NULL DEFAULT current_timestamp(6),
+  `created_at` timestamp(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`id`),
   UNIQUE KEY `link_events_operation_id_unique` (`operation_id`),
   KEY `link_events_order_id_foreign` (`order_id`),
   CONSTRAINT `link_events_operation_id_foreign` FOREIGN KEY (`operation_id`) REFERENCES `operations` (`id`),
   CONSTRAINT `link_events_order_id_foreign` FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`),
-  CONSTRAINT `CONSTRAINT_1` CHECK (`action` = 'revoke' or `action` in ('copy','replace') and `contact_verified` = 1)
+  CONSTRAINT `link_events_chk_1` CHECK (((`action` = _utf8mb4'revoke') or ((`action` in (_utf8mb4'copy',_utf8mb4'replace')) and (`contact_verified` = 1))))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 SQL;
 
@@ -48,16 +49,16 @@ SQL;
         // Offline only. A wrong key or invalid name must fail before any DDL.
         $this->names(false);
         $column = DB::selectOne("SHOW FULL COLUMNS FROM order_revisions WHERE Field = 'bag_revision'");
-        if ($column && ($column->Type !== 'uuid' || $column->Null !== 'YES' || $column->Default !== null
+        if ($column && ($column->Type !== 'char(36)' || $column->Null !== 'YES' || $column->Default !== null
             || $column->Extra !== '' || $column->Key !== '' || $column->Comment !== '')) {
             throw new RuntimeException('Unexpected bag_revision definition.');
         }
-        $names = $this->definition('order_names');
+        $names = Definition::of('order_names');
         if ($names !== null && $names !== self::NAMES) {
             throw new RuntimeException('Unexpected order_names definition.');
         }
-        $events = $this->definition('link_events');
-        $beforeCheck = preg_replace('/,\n  CONSTRAINT `CONSTRAINT_1` CHECK .*\n/', "\n", self::EVENTS);
+        $events = Definition::of('link_events');
+        $beforeCheck = preg_replace('/,\n  CONSTRAINT `link_events_chk_1` CHECK .*\n/', "\n", self::EVENTS);
         if ($events !== null && ! in_array($events, [self::EVENTS, $beforeCheck], true)) {
             throw new RuntimeException('Unexpected link_events definition.');
         }
@@ -89,15 +90,6 @@ SQL;
             }
         }
         $this->names(true);
-    }
-
-    private function definition(string $table): ?string
-    {
-        if (! Schema::hasTable($table)) {
-            return null;
-        }
-
-        return preg_replace('/ AUTO_INCREMENT=\d+/', '', DB::selectOne("SHOW CREATE TABLE `$table`")->{'Create Table'});
     }
 
     private function names(bool $write): void

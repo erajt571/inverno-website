@@ -22,16 +22,16 @@ expect() {
     fi
     echo "exit $got as expected: $* :: $(echo "$out" | head -1 | cut -c1-110)"
 }
-for fixture in film edition; do
+for fixture in 'film.php --publish' edition.php; do
     # Bootstrap: a malformed synthetic lookup key fails while the application boots.
-    expect 1 env LOOKUP_KEYS=malformed php tests/$fixture.php /nonexistent
+    expect 1 env LOOKUP_KEYS=malformed php tests/$fixture
     # Connection initialization: nothing listens on port 1.
-    expect 1 env DB_PORT=1 php tests/$fixture.php /nonexistent
+    expect 1 env DB_PORT=1 php tests/$fixture
 done
-# Inside the fixture: a missing original, and missing prepared sources (empty storage).
-expect 1 env LARAVEL_STORAGE_PATH="$empty" php tests/film.php /nonexistent
+# Inside the fixture: missing film cuts, and missing prepared sources (empty storage).
+expect 1 env LARAVEL_STORAGE_PATH="$empty" php tests/film.php --publish
 expect 1 env LARAVEL_STORAGE_PATH="$empty" php tests/edition.php
 # The environment guard still refuses outside testing.
-expect 2 env APP_ENV=production php tests/film.php /nonexistent
+expect 2 env APP_ENV=production php tests/film.php --publish
 expect 2 env APP_ENV=production php tests/edition.php
 echo 'Fixture failures exit non-zero.'

@@ -1,5 +1,5 @@
 #!/bin/sh
-# P6 host-side release staging (docs/p6-deployment.md). Run on the qualified host by the technical
+# P6 host-side release staging (docs/deployment.md). Run on the qualified host by the technical
 # custodian, only after the owner's explicit approval to deploy that exact commit:
 #   INVERNO_APPROVED_COMMIT=<commit> INVERNO_APPROVED_TREE=<tree> INVERNO_TRUSTED_SHA256=<digest> \
 #     sh install-release.sh <base> <artifact.tar.gz> [--switch]
@@ -10,13 +10,15 @@
 # --switch the release is only staged next to the live one and the read-only host probe runs from
 # it; nothing live changes. --switch repoints <base>/current at the release this run just verified,
 # which is the deployment itself: run it only inside the approved window, after the verified backup,
-# maintenance mode and migrations (deployment doc). Any refusal leaves current unchanged.
+# maintenance mode and migrations (deployment doc). Any refusal leaves current unchanged. INVERNO_PHP names the PHP 8.4 command line
+# program where plain `php` is another version, as on most cPanel servers.
 set -eu
 usage='usage: install-release.sh <base> <artifact.tar.gz> [--switch]'
 artifact=${2:?$usage}
 approved=${INVERNO_APPROVED_COMMIT:?set INVERNO_APPROVED_COMMIT to the exact approved commit}
 tree=${INVERNO_APPROVED_TREE:?set INVERNO_APPROVED_TREE to the approved commit tree}
 trusted=${INVERNO_TRUSTED_SHA256:?set INVERNO_TRUSTED_SHA256 to the archive digest recorded with the approval}
+php=${INVERNO_PHP:-php}
 refuse() { echo "Refused: $1" >&2; exit 2; }
 echo "$approved" | grep -Eqx '[0-9a-f]{40}' || refuse 'INVERNO_APPROVED_COMMIT must be a full commit id'
 echo "$tree" | grep -Eqx '[0-9a-f]{40}' || refuse 'INVERNO_APPROVED_TREE must be a full tree id'
@@ -70,7 +72,7 @@ mv -T "$release" "$dest" || refuse "releases/$name could not be created"
 echo "Staged $dest"
 # A probe that reports a gap or cannot run (exit not 0) blocks --switch: current stays as it was.
 probe=0
-(cd "$dest" && php artisan ops:probe) || probe=$?
+(cd "$dest" && "$php" artisan ops:probe) || probe=$?
 test "$probe" -eq 0 || echo 'The probe reported gaps: resolve each before switching.'
 if [ "${3:-}" = --switch ]; then
     test "$probe" -eq 0 || refuse "the host probe failed (exit $probe); current is unchanged"

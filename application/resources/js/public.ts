@@ -241,16 +241,14 @@ function film() {
     const current = ++attempt
     video.muted = true
     video.autoplay = true
-    if (!video.hasAttribute('src'))
-      video.src =
-        video.dataset[
-          'film' +
-            (innerWidth <= 480 && devicePixelRatio <= 1
-              ? 480
-              : innerWidth <= 1024
-                ? 720
-                : 1080)
-        ]!
+    if (!video.hasAttribute('src')) {
+      // A film may have one, two or three sizes: the preferred one, else the next larger, else the largest.
+      const preferred =
+        innerWidth <= 480 && devicePixelRatio <= 1 ? 480 : innerWidth <= 1024 ? 720 : 1080
+      const sizes = [480, 720, 1080].filter((width) => video.dataset['film' + width])
+      const width = sizes.find((size) => size >= preferred) ?? sizes.at(-1)
+      video.src = video.dataset['film' + width]!
+    }
     video
       .play()
       .then(() => {

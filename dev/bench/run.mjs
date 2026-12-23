@@ -157,9 +157,6 @@ try {
       const t0 = Date.now()
       const backup = app('php', 'artisan', 'ops:backup')
       result.backup = { status: backup.status, ms: Date.now() - t0, output: backup.stdout.trim().split('\n').slice(-3) }
-      const t1 = Date.now()
-      const film = app('php', 'artisan', 'catalogue:film')
-      result.film = { status: film.status, ms: Date.now() - t1, output: film.stdout.trim().split('\n').slice(-3) }
       const status = await closed
       writeFileSync(dir + '/overlap.log', out)
       assert.equal(status, 0, 'overlap generator exited ' + status)
@@ -168,12 +165,8 @@ try {
       result.verify = { status: verify.status, output: verify.stdout.trim().split('\n').slice(-3) }
       app('php', '/bench/race.php', 'retire', sku)
     } else if (step === 'film') {
-      // The approved opening film on the bench, as the B1 fixture approves it: prepared cuts stand in
-      // for the unqualified FFmpeg worker. The private original is copied in for this step only.
-      const copy = spawnSync('sh', ['-c', 'docker exec inverno-b2-dev cat /tmp/original.mov | docker compose -f dev/bench/bench.yaml exec -T app sh -c "cat > /tmp/original.mov"'], { encoding: 'utf8', env: { ...process.env, MSYS_NO_PATHCONV: '1' } })
-      assert.equal(copy.status, 0, copy.stderr)
-      const film = app('php', 'tests/film.php', '/tmp/original.mov')
-      app('rm', '-f', '/tmp/original.mov')
+      // The approved opening film on the bench, as the B1 fixture approves it.
+      const film = app('php', 'tests/film.php', '--publish')
       assert.equal(film.status, 0, film.stderr)
       assert.match(film.stdout.trim(), /^published [a-f0-9]{64} edition \d+$/)
       result.film = film.stdout.trim()

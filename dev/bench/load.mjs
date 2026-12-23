@@ -158,7 +158,7 @@ else if (mode === 'burst') {
   // 0 to 50 at once for 60 s, then 5 users for 60 s, three times.
   await browse('burst', 50, 0, s(360000), (t) => (Math.floor(t / s(60000)) % 2 === 0 ? 50 : 5))
 } else if (mode === 'overlap') {
-  // 25 users browsing and two checkouts a minute; the driver runs a backup and a film pass meanwhile.
+  // 25 users browsing and two checkouts a minute; the driver runs a backup meanwhile.
   const sku = Number(args[0])
   assert.ok(sku > 0, 'overlap needs an in-stock SKU')
   await browse('overlap', 25, s(30000), s(600000), undefined, async (start, end, out, rows) => {

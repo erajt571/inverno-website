@@ -1,5 +1,6 @@
 <?php
 
+use App\Integrity\Definition;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -8,31 +9,31 @@ return new class extends Migration
 {
     private const COMPAT = <<<'SQL'
 CREATE TABLE `offer_compatibilities` (
-  `version` bigint(20) unsigned NOT NULL,
+  `version` bigint unsigned NOT NULL,
   `pairs` longtext NOT NULL,
   `declared` longtext NOT NULL,
   `rules` longtext NOT NULL,
   `digest` char(64) NOT NULL,
   `operation_id` char(64) NOT NULL,
-  `epoch` bigint(20) unsigned NOT NULL,
-  `created_at` timestamp(6) NOT NULL DEFAULT current_timestamp(6),
+  `epoch` bigint unsigned NOT NULL,
+  `created_at` timestamp(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`version`),
   UNIQUE KEY `offer_compat_operation` (`operation_id`),
   CONSTRAINT `offer_compat_operation` FOREIGN KEY (`operation_id`) REFERENCES `operations` (`id`),
-  CONSTRAINT `offer_compat_valid` CHECK (`version` > 0 and `epoch` > 0 and json_valid(`pairs`) and json_valid(`declared`) and json_valid(`rules`) and char_length(`digest`) = 64)
+  CONSTRAINT `offer_compat_valid` CHECK (((`version` > 0) and (`epoch` > 0) and json_valid(`pairs`) and json_valid(`declared`) and json_valid(`rules`) and (char_length(`digest`) = 64)))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 SQL;
 
     private const LEGACY = <<<'SQL'
-`revision` > 0 and `policy_version` > 0 and `subtotal` > 0 and `fee_min` >= 0 and `fee_max` >= `fee_min` and `subtotal` MOD 100 = 0 and `fee_min` MOD 100 = 0 and `fee_max` MOD 100 = 0 and `total_min` = `subtotal` + `fee_min` and `total_max` = `subtotal` + `fee_max` and (`zone` = 'unknown' and `delivery_agreed` = 0 or `zone` in ('inside','outside') and `delivery_agreed` = 1 and `fee_min` = `fee_max`)
+((`revision` > 0) and (`policy_version` > 0) and (`subtotal` > 0) and (`fee_min` >= 0) and (`fee_max` >= `fee_min`) and ((`subtotal` % 100) = 0) and ((`fee_min` % 100) = 0) and ((`fee_max` % 100) = 0) and (`total_min` = (`subtotal` + `fee_min`)) and (`total_max` = (`subtotal` + `fee_max`)) and (((`zone` = _utf8mb4'unknown') and (`delivery_agreed` = 0)) or ((`zone` in (_utf8mb4'inside',_utf8mb4'outside')) and (`delivery_agreed` = 1) and (`fee_min` = `fee_max`))))
 SQL;
 
     private const TOTALS_V2 = <<<'SQL'
-(cast(`pricing_version` as char charset binary) = 'bdt-whole-v1' and `pricing` is null and `total_min` = `subtotal` + `fee_min` and `total_max` = `subtotal` + `fee_max` or cast(`pricing_version` as char charset binary) = 'bdt-net-v2' and `pricing` is not null and json_valid(`pricing`) and `total_min` >= `fee_min` and `total_max` >= `total_min` and `total_max` <= `subtotal` + `fee_max` and `total_max` <= 9007199254740991 and `total_min` MOD 100 = 0 and `total_max` MOD 100 = 0)
+(((cast(`pricing_version` as char charset binary) = _utf8mb4'bdt-whole-v1') and (`pricing` is null) and (`total_min` = (`subtotal` + `fee_min`)) and (`total_max` = (`subtotal` + `fee_max`))) or ((cast(`pricing_version` as char charset binary) = _utf8mb4'bdt-net-v2') and (`pricing` is not null) and json_valid(`pricing`) and (`total_min` >= `fee_min`) and (`total_max` >= `total_min`) and (`total_max` <= (`subtotal` + `fee_max`)) and (`total_max` <= 9007199254740991) and ((`total_min` % 100) = 0) and ((`total_max` % 100) = 0)))
 SQL;
 
     private const TOTALS_V3 = <<<'SQL'
-(cast(`pricing_version` as char charset binary) = 'bdt-whole-v1' and `pricing` is null and `total_min` = `subtotal` + `fee_min` and `total_max` = `subtotal` + `fee_max` or cast(`pricing_version` as char charset binary) in ('bdt-net-v2','bdt-net-v3') and `pricing` is not null and json_valid(`pricing`) and `total_min` >= `fee_min` and `total_max` >= `total_min` and `total_max` <= `subtotal` + `fee_max` and `total_max` <= 9007199254740991 and `total_min` MOD 100 = 0 and `total_max` MOD 100 = 0)
+(((cast(`pricing_version` as char charset binary) = _utf8mb4'bdt-whole-v1') and (`pricing` is null) and (`total_min` = (`subtotal` + `fee_min`)) and (`total_max` = (`subtotal` + `fee_max`))) or ((cast(`pricing_version` as char charset binary) in (_utf8mb4'bdt-net-v2',_utf8mb4'bdt-net-v3')) and (`pricing` is not null) and json_valid(`pricing`) and (`total_min` >= `fee_min`) and (`total_max` >= `total_min`) and (`total_max` <= (`subtotal` + `fee_max`)) and (`total_max` <= 9007199254740991) and ((`total_min` % 100) = 0) and ((`total_max` % 100) = 0)))
 SQL;
 
     private const COMPAT_INSERT = <<<'SQL'
@@ -112,10 +113,10 @@ BEGIN
                 price BIGINT PATH '$.price', extra INT PATH '$.extra'
               )) x JOIN order_lines l ON l.revision_id=rid AND l.sku_id=x.sku AND l.edition_id=x.edition
               WHERE x.qty=l.quantity AND x.price BETWEEN 0 AND l.unit_price AND x.price MOD 100=0
-                AND x.extra BETWEEN 0 AND x.qty AND (x.extra=0 OR x.price>=100) FOR UPDATE;
+                AND x.extra BETWEEN 0 AND x.qty AND (x.extra=0 OR x.price>=100) FOR UPDATE OF l;
             IF matched<>NEW.line_count OR matched<>unique_lines
                OR NOT (matched <=> JSON_LENGTH(doc,CONCAT('$.scenarios[',n,'].units')))
-               OR NOT (value_sum <=> JSON_VALUE(doc,CONCAT('$.scenarios[',n,'].net'))) THEN
+               OR NOT (value_sum <=> JSON_UNQUOTE(JSON_EXTRACT(doc,CONCAT('$.scenarios[',n,'].net')))) THEN
                 SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Invalid unit allocations';
             END IF;
         END WHILE;
@@ -161,10 +162,10 @@ BEGIN
                     price BIGINT PATH '$.price', extra INT PATH '$.extra'
                   )) x JOIN order_lines l ON l.revision_id=rid AND l.sku_id=x.sku AND l.edition_id=x.edition
                   WHERE x.qty=l.quantity AND x.price BETWEEN 0 AND l.unit_price AND x.price MOD 100=0
-                    AND x.extra BETWEEN 0 AND x.qty AND (x.extra=0 OR x.price>=100) FOR UPDATE;
+                    AND x.extra BETWEEN 0 AND x.qty AND (x.extra=0 OR x.price>=100) FOR UPDATE OF l;
                 IF matched<>NEW.line_count OR matched<>unique_lines
                    OR NOT (matched <=> JSON_LENGTH(doc,CONCAT('$.scenarios[',n,'].units')))
-                   OR NOT (value_sum <=> JSON_VALUE(doc,CONCAT('$.scenarios[',n,'].net'))) THEN
+                   OR NOT (value_sum <=> JSON_UNQUOTE(JSON_EXTRACT(doc,CONCAT('$.scenarios[',n,'].net')))) THEN
                     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Invalid unit allocations';
                 END IF;
             END WHILE;
@@ -319,7 +320,7 @@ BEGIN
                       up BIGINT PATH '$.unit_price', gr BIGINT PATH '$.gross', disc BIGINT PATH '$.discount', net BIGINT PATH '$.net'
                   )) x JOIN order_lines l ON l.revision_id=rid AND l.sku_id=x.sku AND l.edition_id=x.edition
                   WHERE x.qty=l.quantity AND x.up=l.unit_price AND x.gr=l.line_total
-                    AND x.net>=0 AND x.disc>=0 AND x.net MOD 100=0 AND x.disc MOD 100=0 AND x.net+x.disc=x.gr FOR UPDATE;
+                    AND x.net>=0 AND x.disc>=0 AND x.net MOD 100=0 AND x.disc MOD 100=0 AND x.net+x.disc=x.gr FOR UPDATE OF l;
                 IF matched <> NEW.line_count OR matched <> unique_lines
                    OR NOT (matched <=> JSON_LENGTH(scen, '$.lines'))
                    OR value_sum <> s_net OR disc_sum <> s_disc THEN
@@ -428,7 +429,7 @@ SQL;
 
     private static function checkExpression(string $totals): string
     {
-        return str_replace('`total_min` = `subtotal` + `fee_min` and `total_max` = `subtotal` + `fee_max`', $totals, self::LEGACY);
+        return str_replace('(`total_min` = (`subtotal` + `fee_min`)) and (`total_max` = (`subtotal` + `fee_max`))', $totals, self::LEGACY);
     }
 
     public function up(): void
@@ -436,18 +437,18 @@ SQL;
         if (! Schema::hasTable('offer_compatibilities')) {
             DB::statement(self::COMPAT);
         }
-        if (DB::selectOne('SHOW CREATE TABLE offer_compatibilities')->{'Create Table'} !== self::COMPAT) {
+        if (Definition::of('offer_compatibilities') !== self::COMPAT) {
             throw new RuntimeException('Unexpected offer_compatibilities definition.');
         }
 
         $v2Check = self::checkExpression(self::TOTALS_V2);
         $v3Check = self::checkExpression(self::TOTALS_V3);
-        $ddl = DB::selectOne('SHOW CREATE TABLE order_revisions')->{'Create Table'};
+        $ddl = Definition::of('order_revisions');
         if (str_contains($ddl, 'CONSTRAINT `revision_amounts` CHECK ('.$v2Check.')')) {
             DB::statement("ALTER TABLE order_revisions DROP CONSTRAINT revision_amounts, ADD CONSTRAINT revision_amounts CHECK ($v3Check)");
-            $ddl = DB::selectOne('SHOW CREATE TABLE order_revisions')->{'Create Table'};
+            $ddl = Definition::of('order_revisions');
         }
-        if (! str_contains($ddl, '`pricing` longtext DEFAULT NULL')
+        if (! str_contains($ddl, '`pricing` longtext,')
             || ! str_contains($ddl, 'CONSTRAINT `revision_amounts` CHECK ('.$v3Check.')')) {
             throw new RuntimeException('Unexpected advanced pricing schema.');
         }

@@ -1,7 +1,8 @@
 <?php
 
 // Explicit CLI fixture only, after tests/edition.php in the same isolated database.
-//   php tests/film.php <original>  publishes the opening with the prepared Edition II Bolero cuts
+//   php tests/film.php --publish   publishes the opening with the prepared Edition II Bolero cuts
+//                                  (storage/app/edition)
 //                                  and a synthetic rights approval (re-approves after a withdrawal);
 //                                  prints exactly "published <film sha256> edition <n>";
 //   php tests/film.php --withdraw  records a withdrawal only; the published edition is untouched,
@@ -9,7 +10,7 @@
 //                                  prints exactly "withdrawn <film sha256> edition <n>";
 //   php tests/film.php --republish tries to republish the live content and must be refused (422);
 //                                  prints exactly "republish refused 422 edition <n>".
-// Prepared derivatives stand in for the FFmpeg worker, which this fixture does not qualify.
+// The cuts go through the same reading, cleaning and storage as a Studio upload.
 // Never a production seeder: real film permission is a separate gate. Any exception, from
 // bootstrap and the database connection onward, exits 1: Laravel's console handler would
 // otherwise report it and exit 0, and it is installed before a handler of ours could be.
@@ -33,7 +34,7 @@ try {
     $app = require __DIR__.'/../bootstrap/app.php';
     $app->make(Kernel::class)->bootstrap();
     set_exception_handler($failed);
-    if (config('database.connections.mariadb.host') !== 'sql' || DB::connection()->getDatabaseName() !== 'inverno_testing') {
+    if (config('database.connections.mysql.host') !== 'sql' || DB::connection()->getDatabaseName() !== 'inverno_testing') {
         exit(2);
     }
     DB::connection()->getPdo();
@@ -70,22 +71,22 @@ try {
         echo 'republish accepted'.PHP_EOL;
         exit(1);
     }
-    // $argv[1]: the private original film, kept outside the application.
-    $original = file_get_contents($argv[1]);
-    Film::inspect($original, 'video/quicktime');
-    $manifest = json_decode(file_get_contents(storage_path('app/edition/manifest.json')), true, flags: JSON_THROW_ON_ERROR)['assets'];
-    [$film, $files] = MediaStore::exclusive(function () use ($original, $manifest) {
-        foreach (Film::WIDTHS as $width) {
-            $bytes = file_get_contents(storage_path('app/edition/'.$manifest[$width]));
-            $files[$width] = ['digest' => MediaStore::put($bytes), 'length' => strlen($bytes)];
-        }
+    $store = fn (string $film, string $list) => $op('film', $film, function ($id) use ($film, $list, $epoch) {
+        Film::add($film, $list, $id, $epoch);
 
-        return [MediaStore::put($original), $files];
+        return $film;
     });
-    // Stands in for the qualified worker: the prepared cuts become the ready derivatives.
-    $op('film', $film, function ($id) use ($film, $original, $files, $epoch) {
-        Film::enqueue($film, strlen($original), $id, $epoch);
-        DB::table('studio_films')->where('id', $film)->where('status', 'queued')->update(['status' => 'ready', 'files' => json_encode($files, JSON_THROW_ON_ERROR)]);
+    $manifest = json_decode(file_get_contents(storage_path('app/edition/manifest.json')), true, flags: JSON_THROW_ON_ERROR)['assets'];
+    $film = MediaStore::exclusive(function () use ($manifest, $store) {
+        $film = null;
+        foreach (Film::WIDTHS as $width) {
+            $cut = Film::inspect(file_get_contents(storage_path('app/edition/'.$manifest[$width])), 'video/mp4');
+            ['id' => $film, 'list' => $list] = Film::plan($cut, $film);
+            MediaStore::put($cut->clean);
+            MediaStore::put($list);
+            // A next size reads the film before it, as separate uploads do.
+            DB::table('studio_films')->where('id', $film)->exists() || $store($film, $list);
+        }
 
         return $film;
     });

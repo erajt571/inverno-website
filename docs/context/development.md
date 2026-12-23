@@ -1909,3 +1909,14 @@ Planning snapshot: 38ba258450498f01872919a8885e3534edc0195a
 - Verification: the external checks above were run in this session. No test suite was run for this entry.
 
 Planning snapshot: 9ce4d1df9a9c19bf6772169cb5a422ae2d9e2212
+
+## 2026-12-23 — PR #16 merged at the approved head (Claude Code, exclusive writer)
+
+- Approval: Eraj explicitly approved the merge in chat on 2026-12-23 ("Approve merge"). This is not yet in planning.md; ChatGPT should reconcile it.
+- Before the merge: PR #16 (codex/studio-order-policy) was open and a draft, mergeable, base main b982cdb, head 5646bfd38538bb7343287d45fae0da406fc1ead7. The check on that head was Foundation run 50590693195, success.
+- Merge: marked ready, then merged with a merge commit pinned to the head (`--match-head-commit`). Merge commit 23c2b859d7639aecf71af3b3508aef65cdd92f55 on main, which contains the head.
+- Independent review: none recorded beyond the hosted CI above. The merge is owner-directed, as with PR #15, and is not independent technical acceptance.
+- Production: the checkout gate ships closed by default (CHECKOUT_ENABLED false, approval blank). Activation for a specific release remains a separate approval.
+- The temporary demonstration still runs from main b982cdb and was not rebuilt. Rebuild it before the next demonstration.
+
+Planning snapshot: 4492754974220635dc4eb4f61e9e530ad31c0252

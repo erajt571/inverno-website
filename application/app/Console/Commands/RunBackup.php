@@ -6,6 +6,7 @@ namespace App\Console\Commands;
 
 use App\Operations\Backup;
 use App\Operations\BackupFailure;
+use App\Operations\BackupUser;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -18,6 +19,7 @@ final class RunBackup extends Command
 
     public function handle(): int
     {
+        BackupUser::adopt();
         if ($this->option('prune')) {
             return $this->prune();
         }

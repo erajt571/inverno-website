@@ -1,5 +1,5 @@
 #!/bin/sh
-# P6 release artifact (docs/p6-deployment.md). Builds one reviewed commit, never the working tree:
+# P6 release artifact (docs/deployment.md). Builds one reviewed commit, never the working tree:
 #   sh dev/release.sh <commit>
 # Run from the repository root (Git Bash or any POSIX shell with Git and Docker). The commit's
 # application folder is streamed into the pinned build image (dev/Dockerfile: PHP 8.4.28, Node

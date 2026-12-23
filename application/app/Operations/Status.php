@@ -24,8 +24,8 @@ final class Status
         $checks[] = config('operations.backup.enabled') === true
             ? self::beat($beats->get('backup'), 'backup', 8, 24)
             : self::check('backup', 'attention', 'Automatic backups are not enabled');
-        if (config('app.film_worker')) {
-            $checks[] = self::beat($beats->get('film'), 'film worker', 1, 24);
+        if (config('operations.backup.enabled') === true && BackupCopy::enabled()) {
+            $checks[] = self::beat($beats->get('copy'), 'backup copy', 8, 24);
         }
         $notices = DB::table('outbox')->whereNull('processed_at')->count();
         $checks[] = self::check('notices', 'normal', "$notices notices recorded in Studio queues; no external delivery is enabled");

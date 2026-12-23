@@ -4,7 +4,6 @@ use App\Http\GuestRequest;
 use App\Http\Proxies;
 use App\Http\StudioEntry;
 use App\Http\Surface;
-use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -31,16 +30,6 @@ return Application::configure(basePath: dirname(__DIR__))
             return response()->view('health', ['ok' => true]);
         });
         Route::domain(config('app.studio'))->middleware('web')->group(base_path('routes/studio.php'));
-    })
-    ->withSchedule(function (Schedule $schedule): void {
-        $schedule->command('ops:prune --apply')->everyFifteenMinutes()->withoutOverlapping(30);
-        if (config('operations.backup.enabled') === true) {
-            // Six-hourly copies aim well inside the 24-hour maximum; Status alerts when one is missed.
-            $schedule->command('ops:backup')->cron('17 */6 * * *')->withoutOverlapping(360);
-        }
-        if (config('app.film_worker')) {
-            $schedule->command('catalogue:film')->everyMinute()->withoutOverlapping(12);
-        }
     })
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->replace(TrustProxies::class, Proxies::class);

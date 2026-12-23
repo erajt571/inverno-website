@@ -124,6 +124,13 @@ B=$work/b3 run 2 "$work/good.tar.gz"
 echo '-- host probe'
 for probe in 1 127; do P=$probe run 2 "$work/good.tar.gz" --switch; done
 P=1 run 0 "$work/good.tar.gz"
+echo '-- the named PHP runs the probe, not the first on PATH'
+printf '#!/bin/sh\necho "named PHP"\nexit 1\n' > "$work/named"
+chmod +x "$work/named"
+export INVERNO_PHP="$work/named"
+P=1 run 2 "$work/good.tar.gz" --switch
+echo "$out" | grep -qx 'named PHP' || fail 'INVERNO_PHP was not used'
+unset INVERNO_PHP
 echo '-- control: a verified release with a passing probe switches'
 run 0 "$work/good.tar.gz" --switch
 live="releases/$new-20261218T00000${n}Z"

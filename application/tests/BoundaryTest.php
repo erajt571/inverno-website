@@ -36,7 +36,8 @@ final class BoundaryTest extends AppTestCase
     // which writes the full message, context and trace to storage/logs/laravel.log.
     public function test_the_configured_channel_applies_the_filter_and_never_falls_back(): void
     {
-        $stream = tempnam(sys_get_temp_dir(), 'safelog');
+        $dir = sys_get_temp_dir().'/safelog-'.bin2hex(random_bytes(6));
+        mkdir($dir);
         $emergency = storage_path('logs/laravel.log');
         $size = function () use ($emergency): int|false|null {
             clearstatcache(true, $emergency);
@@ -44,7 +45,7 @@ final class BoundaryTest extends AppTestCase
             return is_file($emergency) ? filesize($emergency) : null;
         };
         $before = $size();
-        config(['logging.channels.safe.with.stream' => $stream]);
+        config(['logging.channels.safe.with.filename' => "$dir/inverno.log"]);
         Log::forgetChannel('safe');
         try {
             Log::error('private customer text', ['phone' => '01700000000', 'exception' => new \RuntimeException('private')]);
@@ -53,8 +54,12 @@ final class BoundaryTest extends AppTestCase
         } finally {
             Log::forgetChannel('safe');
         }
-        $written = (string) file_get_contents($stream);
-        unlink($stream);
+        $files = glob("$dir/*") ?: [];
+        self::assertCount(1, $files);
+        $written = (string) file_get_contents($files[0]);
+        self::assertSame(0600, fileperms($files[0]) & 0777);
+        unlink($files[0]);
+        rmdir($dir);
         self::assertSame($before, $size(), 'The emergency logger was used.');
         self::assertStringContainsString(\RuntimeException::class, $written);
         self::assertStringContainsString('ops.backup.failed', $written);

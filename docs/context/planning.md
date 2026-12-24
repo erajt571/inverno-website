@@ -1168,3 +1168,7 @@ User relayed Claude's merge report. GPT directly verified GitHub PR #17 is merge
 
 ## 2026-12-24 — Hosting delegation update
 User-provided screenshots show Rabbie reviewed the revised repository and said good to go, offering complete hosting/DNS/deployment setup with registrar or Cloudflare access. Eraj chose existing Cloudflare Registrar account delegation, Individual Domains getinverno.com, Domain Administrator role; invitation acceptance not yet verified. Domain ownership remains with Eraj. Role description notes broader Firewall/Access/Worker resource permissions and excludes registration. Provider's review is not actual server qualification. Hosting cost, cPanel custody, actual server checks, recovery, device and launch gates remain outstanding. Checkout must remain closed; no purchase or deployment authorization inferred by GPT from access setup alone.
+
+
+## 2026-12-24 — Cloudflare delegation expanded
+User screenshots confirm Rabbie accepted membership and held Individual Domains Domain Administrator for getinverno.com, but reported insufficient access. Eraj explicitly requested broader access and screenshot confirms Entire account Administrator added alongside existing policy. Eraj retains Super Administrator. Broad role permits subscription changes; recommend removing broad policy after setup. Rabbie's effective access and actual hosting qualification remain unverified; no purchase, deployment or activation authorization inferred.

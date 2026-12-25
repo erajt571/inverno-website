@@ -1176,3 +1176,7 @@ User screenshots confirm Rabbie accepted membership and held Individual Domains 
 
 ## 2026-12-25 — Provider deployment report and database blocker
 Rabbie confirmed Cloudflare access and supplied public storefront and Studio URLs; reports deployment requires reverting to MariaDB due to hardcoded database commands. User acknowledged provider request; exact error, server database version, deployed revision, migration state and checkout state unverified. Recommend read-only diagnosis before any database change, preserve shared-host adaptation and SH-R1, no destructive migration or live data import. Enrollment credential appeared in group screenshot; recommend revoke/rotate without recording value. No implementation or activation authorization inferred.
+
+
+## 2026-12-25 — Actual database version reported
+Rabbie reports MariaDB 11.4.14 on the host. Exact error and deployed revision still outstanding. Recommend narrow MariaDB 11.4 compatibility restoration retaining shared-host and SH-R1 changes; prefer single-engine support for Rabbie unless evidence warrants otherwise. Read-only assessment first; no implementation, production migration or activation authorized by this report.

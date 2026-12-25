@@ -1180,3 +1180,7 @@ Rabbie confirmed Cloudflare access and supplied public storefront and Studio URL
 
 ## 2026-12-25 — Actual database version reported
 Rabbie reports MariaDB 11.4.14 on the host. Exact error and deployed revision still outstanding. Recommend narrow MariaDB 11.4 compatibility restoration retaining shared-host and SH-R1 changes; prefer single-engine support for Rabbie unless evidence warrants otherwise. Read-only assessment first; no implementation, production migration or activation authorized by this report.
+
+
+## 2026-12-25 — Implementation delegation exception
+Eraj requests Antigravity for the MariaDB correction because Claude Code and Codex usage is exhausted. Scoped task: prepare MariaDB 11.4.14-only forward correction as draft PR from main 10a9718, following Claude's disposable candidate assessment, preserving all shared-host and SH-R1 changes. Use isolated disposable clone and synthetic databases; no active workspace, production credentials or live database. Independent acceptance and separate merge/deployment approval remain mandatory. Exact provider error, deployed revision, database contents, privileges and checkout state remain outstanding; no destructive production action authorized.

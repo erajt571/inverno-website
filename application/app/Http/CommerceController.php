@@ -75,7 +75,7 @@ final class CommerceController
             }
             if ($task === 'offer' || $task === 'sample' || $task === 'compatibility') {
                 abort_unless(app()->environment('testing') && DB::connection()->getDatabaseName() === 'inverno_testing'
-                    && config('database.connections.mysql.host') === 'sql', 403);
+                    && config('database.connections.mariadb.host') === 'sql', 403);
                 if ($task === 'sample') {
                     return response()->json(Offers::preview($owner, $input));
                 }

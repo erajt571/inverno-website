@@ -49,7 +49,7 @@ final class Checkout
     {
         if (app()->environment('testing')) {
             return DB::connection()->getDatabaseName() === 'inverno_testing'
-                && config('database.connections.mysql.host') === 'sql';
+                && config('database.connections.mariadb.host') === 'sql';
         }
         if (! app()->environment('production')) {
             return false;

@@ -34,7 +34,7 @@ try {
     $app = require __DIR__.'/../bootstrap/app.php';
     $app->make(Kernel::class)->bootstrap();
     set_exception_handler($failed);
-    if (config('database.connections.mysql.host') !== 'sql' || DB::connection()->getDatabaseName() !== 'inverno_testing') {
+    if (config('database.connections.mariadb.host') !== 'sql' || DB::connection()->getDatabaseName() !== 'inverno_testing') {
         exit(2);
     }
     DB::connection()->getPdo();

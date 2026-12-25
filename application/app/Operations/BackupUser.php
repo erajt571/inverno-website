@@ -14,8 +14,8 @@ final class BackupUser
     {
         $user = config('operations.backup.username');
         if (is_string($user) && $user !== '') {
-            config(['database.connections.mysql.username' => $user, 'database.connections.mysql.password' => config('operations.backup.password')]);
-            DB::purge('mysql');
+            config(['database.connections.mariadb.username' => $user, 'database.connections.mariadb.password' => config('operations.backup.password')]);
+            DB::purge('mariadb');
         }
     }
 }

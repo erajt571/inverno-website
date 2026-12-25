@@ -6,10 +6,10 @@
 $timeout = (int) env('DB_CONNECT_TIMEOUT', 3);
 
 return [
-    'default' => 'mysql',
+    'default' => 'mariadb',
     'connections' => [
-        'mysql' => [
-            'driver' => 'mysql',
+        'mariadb' => [
+            'driver' => 'mariadb',
             'host' => env('DB_HOST'),
             'database' => env('DB_DATABASE'),
             'username' => env('DB_USERNAME'),
@@ -25,7 +25,7 @@ return [
         ],
         // Isolated restore target only: a separate, empty database, never the live one.
         'restore' => [
-            'driver' => 'mysql',
+            'driver' => 'mariadb',
             'host' => env('RESTORE_DB_HOST', env('DB_HOST')),
             'database' => env('RESTORE_DB_DATABASE', ''),
             'username' => env('RESTORE_DB_USERNAME', env('DB_USERNAME')),

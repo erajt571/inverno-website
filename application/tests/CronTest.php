@@ -411,12 +411,12 @@ final class CronTest extends AppTestCase
 
     public function test_the_backup_user_is_used_by_the_backup_commands_only(): void
     {
-        self::assertSame('fixture', config('database.connections.mysql.username'));
+        self::assertSame('fixture', config('database.connections.mariadb.username'));
         config(['operations.backup.username' => 'fixture_notrigger', 'operations.backup.password' => 'local-dummy']);
         BackupUser::adopt();
         self::assertStringStartsWith('fixture_notrigger@', (string) DB::scalar('SELECT CURRENT_USER()'));
-        config(['database.connections.mysql.username' => 'fixture']);
-        DB::purge('mysql');
+        config(['database.connections.mariadb.username' => 'fixture']);
+        DB::purge('mariadb');
         self::assertStringStartsWith('fixture@', (string) DB::scalar('SELECT CURRENT_USER()'));
     }
 }

@@ -1,29 +1,28 @@
 <?php
 
-use App\Integrity\Definition;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
 {
-    // Offline MySQL 8.4. One atomic CREATE, then resumable immutable guards.
+    // Offline MariaDB 11.4. One atomic CREATE, then resumable immutable guards.
     public const TABLE = <<<'SQL'
 CREATE TABLE `financial_events` (
-  `order_id` bigint unsigned NOT NULL,
-  `entry` int unsigned NOT NULL,
-  `revision` int unsigned NOT NULL,
+  `order_id` bigint(20) unsigned NOT NULL,
+  `entry` int(10) unsigned NOT NULL,
+  `revision` int(10) unsigned NOT NULL,
   `operation_id` char(64) NOT NULL,
   `kind` varchar(12) NOT NULL,
-  `amount` bigint DEFAULT NULL,
+  `amount` bigint(20) DEFAULT NULL,
   `allocation` longtext NOT NULL,
-  `original` int unsigned DEFAULT NULL,
+  `original` int(10) unsigned DEFAULT NULL,
   `method` varchar(12) DEFAULT NULL,
-  `proof` text,
+  `proof` text DEFAULT NULL,
   `actor` varchar(32) NOT NULL,
-  `epoch` bigint unsigned DEFAULT NULL,
+  `epoch` bigint(20) unsigned DEFAULT NULL,
   `exact_agreed` tinyint(1) NOT NULL,
-  `refund_due` bigint NOT NULL,
+  `refund_due` bigint(20) NOT NULL,
   `due_since` datetime(6) DEFAULT NULL,
   `created_at` datetime(6) NOT NULL,
   PRIMARY KEY (`order_id`,`entry`),
@@ -34,9 +33,9 @@ CREATE TABLE `financial_events` (
   CONSTRAINT `financial_operation` FOREIGN KEY (`operation_id`) REFERENCES `operations` (`id`),
   CONSTRAINT `financial_original` FOREIGN KEY (`order_id`, `original`) REFERENCES `financial_events` (`order_id`, `entry`),
   CONSTRAINT `financial_revision` FOREIGN KEY (`order_id`, `revision`) REFERENCES `order_seals` (`order_id`, `revision`),
-  CONSTRAINT `financial_kind` CHECK (((`kind` in (_utf8mb4'terms',_utf8mb4'cancel',_utf8mb4'parcel',_utf8mb4'receipt',_utf8mb4'refund',_utf8mb4'reverse')) and ((`kind` = _utf8mb4'terms') or (`amount` is not null)) and ((`amount` is null) or (`amount` between 0 and 9007199254740991)) and ((`kind` in (_utf8mb4'terms',_utf8mb4'cancel',_utf8mb4'parcel')) or (`amount` > 0)) and (((`kind` = _utf8mb4'reverse') and (`original` < `entry`) and (`original` is not null)) or ((`kind` <> _utf8mb4'reverse') and (`original` is null))))),
-  CONSTRAINT `financial_method` CHECK ((((`kind` in (_utf8mb4'receipt',_utf8mb4'refund')) and (`method` is not null) and (`method` in (_utf8mb4'cash',_utf8mb4'bank',_utf8mb4'bkash',_utf8mb4'other'))) or ((`kind` not in (_utf8mb4'receipt',_utf8mb4'refund')) and (`method` is null)))),
-  CONSTRAINT `financial_values` CHECK (((`entry` > 0) and json_valid(`allocation`) and (`exact_agreed` in (0,1)) and (((`refund_due` = 0) and (`due_since` is null)) or ((`refund_due` > 0) and (`due_since` is not null)))))
+  CONSTRAINT `financial_values` CHECK (`entry` > 0 and json_valid(`allocation`) and `exact_agreed` in (0,1) and (`refund_due` = 0 and `due_since` is null or `refund_due` > 0 and `due_since` is not null)),
+  CONSTRAINT `financial_kind` CHECK (`kind` in ('terms','cancel','parcel','receipt','refund','reverse') and (`kind` = 'terms' or `amount` is not null) and (`amount` is null or `amount` between 0 and 9007199254740991) and (`kind` in ('terms','cancel','parcel') or `amount` > 0) and (`kind` = 'reverse' and `original` < `entry` and `original` is not null or `kind` <> 'reverse' and `original` is null)),
+  CONSTRAINT `financial_method` CHECK (`kind` in ('receipt','refund') and `method` is not null and `method` in ('cash','bank','bkash','other') or `kind` not in ('receipt','refund') and `method` is null)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 SQL;
 
@@ -98,7 +97,7 @@ SQL;
 
     private function verify(): void
     {
-        if (Definition::of('financial_events') !== self::TABLE) {
+        if (DB::selectOne('SHOW CREATE TABLE financial_events')->{'Create Table'} !== self::TABLE) {
             throw new RuntimeException('Unexpected financial_events definition.');
         }
     }

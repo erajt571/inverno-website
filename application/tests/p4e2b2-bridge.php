@@ -50,7 +50,7 @@ $applyConfig = static function () use ($advanced, $guestKey): void {
 
 if (isset($input['fixture'])) {
     $app->make(ConsoleKernel::class)->bootstrap();
-    if (DB::connection()->getDatabaseName() !== 'inverno_testing' || config('database.connections.mysql.host') !== 'sql') {
+    if (DB::connection()->getDatabaseName() !== 'inverno_testing' || config('database.connections.mariadb.host') !== 'sql') {
         exit(2);
     }
     $applyConfig();

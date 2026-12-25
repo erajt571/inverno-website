@@ -812,7 +812,7 @@ final class PromotionalOverrideIntegrationTest extends OrderTestCase
     }
 
     // -------------------------------------------------------------------------
-    // Scenario 11: MySQL SEAL_V4 and PHP Agreement::replay() tampering negative controls,
+    // Scenario 11: MariaDB SEAL_V4 and PHP Agreement::replay() tampering negative controls,
     // plus simple-only null compatibility historical replay stability.
     // -------------------------------------------------------------------------
     public function test_sql_and_php_tampering_negative_controls_and_null_compat_historical_replay(): void
@@ -857,7 +857,7 @@ final class PromotionalOverrideIntegrationTest extends OrderTestCase
         $productName = (string) $validLines[0]['name'];
 
         // Helper that attempts a direct SQL insert of a tampered bdt-net-v4 order_revisions + order_lines + order_seals
-        // inside a real uncommitted 'order.pending' operation transaction and asserts MySQL SEAL_V4 rejects it!
+        // inside a real uncommitted 'order.pending' operation transaction and asserts MariaDB SEAL_V4 rejects it!
         $assertSqlRejects = function (string $source, array $doc, string $expectedError, ?string $agreedAtOverride = null) use ($sku, $editionId, $productName): void {
             DB::beginTransaction();
             try {
@@ -889,7 +889,7 @@ final class PromotionalOverrideIntegrationTest extends OrderTestCase
                     'kind' => 'single', 'colour' => null, 'size' => null, 'quantity' => 3, 'unit_price' => 100000, 'line_total' => 300000,
                 ]);
                 DB::table('order_seals')->insert(['order_id' => $oid, 'revision' => 1, 'line_count' => 1]);
-                self::fail("MySQL SEAL_V4 accepted tampered bdt-net-v4 document (expected: {$expectedError}).");
+                self::fail("MariaDB SEAL_V4 accepted tampered bdt-net-v4 document (expected: {$expectedError}).");
             } catch (QueryException $e) {
                 self::assertStringContainsString($expectedError, $e->getMessage());
             } finally {
@@ -897,7 +897,7 @@ final class PromotionalOverrideIntegrationTest extends OrderTestCase
             }
         };
 
-        // 11a. Website-origin bdt-net-v4 rejected by MySQL SEAL_V4.
+        // 11a. Website-origin bdt-net-v4 rejected by MariaDB SEAL_V4.
         $assertSqlRejects('website', $validDoc, 'Instagram orders only');
 
         // 11b. Null compatibility.version when offer_compatibilities snapshot exists on rev 1 -> rejected by SQL!
@@ -1062,7 +1062,7 @@ final class PromotionalOverrideIntegrationTest extends OrderTestCase
         $flow->perform($this->manual, random_bytes(32), $this->command($cancelRef, 'cancel'));
         self::assertSame(0, $used($cB['campaign']));
 
-        // 13a. Real two-connection MySQL concurrency race on LAST CAMPAIGN SLOT (cA cap = 1)!
+        // 13a. Real two-connection MariaDB concurrency race on LAST CAMPAIGN SLOT (cA cap = 1)!
         $qRace1 = $this->orders->quote($this->manual, $items, Zone::Inside, '', $ovA);
         $bodyRace1 = $this->body($qRace1, ['items' => $items, 'override' => $ovA + ['customer_agreed' => true, 'higher_payable_agreed' => true]]);
         $bodyRace2 = $this->body($qRace1, ['items' => $items, 'override' => $ovA + ['customer_agreed' => true, 'higher_payable_agreed' => true]]);
@@ -1073,7 +1073,7 @@ final class PromotionalOverrideIntegrationTest extends OrderTestCase
         );
         self::assertSame(1, $used($cA['campaign']));
 
-        // 13b. Real two-connection MySQL concurrency race on LAST STOCK UNIT (stock = 1)!
+        // 13b. Real two-connection MariaDB concurrency race on LAST STOCK UNIT (stock = 1)!
         $lastSku = $this->piece(80000, 1);
         $lastItems = [['sku' => $lastSku, 'quantity' => 1]];
         $qStock = $this->orders->quote($this->manual, $lastItems, Zone::Inside, '', $ovDisc);
@@ -1956,7 +1956,7 @@ final class PromotionalOverrideIntegrationTest extends OrderTestCase
         $rev2Doc = json_decode($rev2->pricing, true, flags: JSON_THROW_ON_ERROR);
         $rev2Lines = DB::table('order_lines')->where('revision_id', $rev2->id)->orderBy('id')->get()->map(fn ($r) => (array) $r)->all();
 
-        // Helper for testing MySQL SEAL_V5 rejections on a tampered Rev 3 (bdt-net-v5) insert on $orderObj!
+        // Helper for testing MariaDB SEAL_V5 rejections on a tampered Rev 3 (bdt-net-v5) insert on $orderObj!
         $assertV5SqlRejects = function (array $doc, string $expectedError, ?int $revOverride = null, ?string $sourceOverride = null) use ($orderObj, $rev2Lines): void {
             DB::beginTransaction();
             try {
@@ -1995,7 +1995,7 @@ final class PromotionalOverrideIntegrationTest extends OrderTestCase
                     ]);
                 }
                 DB::table('order_seals')->insert(['order_id' => $targetOid, 'revision' => $targetRev, 'line_count' => count($rev2Lines)]);
-                self::fail("MySQL SEAL_V5 accepted tampered bdt-net-v5 document (expected: {$expectedError}).");
+                self::fail("MariaDB SEAL_V5 accepted tampered bdt-net-v5 document (expected: {$expectedError}).");
             } catch (QueryException $e) {
                 self::assertStringContainsString($expectedError, $e->getMessage());
             } finally {
@@ -2051,7 +2051,7 @@ final class PromotionalOverrideIntegrationTest extends OrderTestCase
         $tOrigComp['origin_comparison']['comparison'][0]['higher_payable'] = false;
         $assertV5SqlRejects($tOrigComp, 'Invalid preserved origin comparison');
 
-        // SQL R2 tamper: direct MySQL INSERT of a NEW multi-campaign bdt-net-v4 [C2, C3] rejected by SEAL_V5!
+        // SQL R2 tamper: direct MariaDB INSERT of a NEW multi-campaign bdt-net-v4 [C2, C3] rejected by SEAL_V5!
         DB::beginTransaction();
         try {
             $active = Offers::activeSet();
@@ -2086,7 +2086,7 @@ final class PromotionalOverrideIntegrationTest extends OrderTestCase
                 'quantity' => 1, 'unit_price' => 120000, 'line_total' => 120000,
             ]);
             DB::table('order_seals')->insert(['order_id' => $oid, 'revision' => 1, 'line_count' => 1]);
-            self::fail('MySQL SEAL_V5 accepted new multi-campaign bdt-net-v4 insert');
+            self::fail('MariaDB SEAL_V5 accepted new multi-campaign bdt-net-v4 insert');
         } catch (QueryException $e) {
             self::assertStringContainsString('Alternative override must select exactly one campaign', $e->getMessage());
         } finally {

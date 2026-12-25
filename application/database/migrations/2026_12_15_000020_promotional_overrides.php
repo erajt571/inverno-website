@@ -1,21 +1,20 @@
 <?php
 
-use App\Integrity\Definition;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
 
 return new class extends Migration
 {
     private const LEGACY = <<<'SQL'
-((`revision` > 0) and (`policy_version` > 0) and (`subtotal` > 0) and (`fee_min` >= 0) and (`fee_max` >= `fee_min`) and ((`subtotal` % 100) = 0) and ((`fee_min` % 100) = 0) and ((`fee_max` % 100) = 0) and (`total_min` = (`subtotal` + `fee_min`)) and (`total_max` = (`subtotal` + `fee_max`)) and (((`zone` = _utf8mb4'unknown') and (`delivery_agreed` = 0)) or ((`zone` in (_utf8mb4'inside',_utf8mb4'outside')) and (`delivery_agreed` = 1) and (`fee_min` = `fee_max`))))
+`revision` > 0 and `policy_version` > 0 and `subtotal` > 0 and `fee_min` >= 0 and `fee_max` >= `fee_min` and `subtotal` MOD 100 = 0 and `fee_min` MOD 100 = 0 and `fee_max` MOD 100 = 0 and `total_min` = `subtotal` + `fee_min` and `total_max` = `subtotal` + `fee_max` and (`zone` = 'unknown' and `delivery_agreed` = 0 or `zone` in ('inside','outside') and `delivery_agreed` = 1 and `fee_min` = `fee_max`)
 SQL;
 
     private const TOTALS_V3 = <<<'SQL'
-(((cast(`pricing_version` as char charset binary) = _utf8mb4'bdt-whole-v1') and (`pricing` is null) and (`total_min` = (`subtotal` + `fee_min`)) and (`total_max` = (`subtotal` + `fee_max`))) or ((cast(`pricing_version` as char charset binary) in (_utf8mb4'bdt-net-v2',_utf8mb4'bdt-net-v3')) and (`pricing` is not null) and json_valid(`pricing`) and (`total_min` >= `fee_min`) and (`total_max` >= `total_min`) and (`total_max` <= (`subtotal` + `fee_max`)) and (`total_max` <= 9007199254740991) and ((`total_min` % 100) = 0) and ((`total_max` % 100) = 0)))
+(cast(`pricing_version` as char charset binary) = 'bdt-whole-v1' and `pricing` is null and `total_min` = `subtotal` + `fee_min` and `total_max` = `subtotal` + `fee_max` or cast(`pricing_version` as char charset binary) in ('bdt-net-v2','bdt-net-v3') and `pricing` is not null and json_valid(`pricing`) and `total_min` >= `fee_min` and `total_max` >= `total_min` and `total_max` <= `subtotal` + `fee_max` and `total_max` <= 9007199254740991 and `total_min` MOD 100 = 0 and `total_max` MOD 100 = 0)
 SQL;
 
     private const TOTALS_V4 = <<<'SQL'
-(((cast(`pricing_version` as char charset binary) = _utf8mb4'bdt-whole-v1') and (`pricing` is null) and (`total_min` = (`subtotal` + `fee_min`)) and (`total_max` = (`subtotal` + `fee_max`))) or ((cast(`pricing_version` as char charset binary) in (_utf8mb4'bdt-net-v2',_utf8mb4'bdt-net-v3',_utf8mb4'bdt-net-v4')) and (`pricing` is not null) and json_valid(`pricing`) and (`total_min` >= `fee_min`) and (`total_max` >= `total_min`) and (`total_max` <= (`subtotal` + `fee_max`)) and (`total_max` <= 9007199254740991) and ((`total_min` % 100) = 0) and ((`total_max` % 100) = 0)))
+(cast(`pricing_version` as char charset binary) = 'bdt-whole-v1' and `pricing` is null and `total_min` = `subtotal` + `fee_min` and `total_max` = `subtotal` + `fee_max` or cast(`pricing_version` as char charset binary) in ('bdt-net-v2','bdt-net-v3','bdt-net-v4') and `pricing` is not null and json_valid(`pricing`) and `total_min` >= `fee_min` and `total_max` >= `total_min` and `total_max` <= `subtotal` + `fee_max` and `total_max` <= 9007199254740991 and `total_min` MOD 100 = 0 and `total_max` MOD 100 = 0)
 SQL;
 
     private const SEAL_V3 = <<<'SQL'
@@ -56,10 +55,10 @@ BEGIN
                     price BIGINT PATH '$.price', extra INT PATH '$.extra'
                   )) x JOIN order_lines l ON l.revision_id=rid AND l.sku_id=x.sku AND l.edition_id=x.edition
                   WHERE x.qty=l.quantity AND x.price BETWEEN 0 AND l.unit_price AND x.price MOD 100=0
-                    AND x.extra BETWEEN 0 AND x.qty AND (x.extra=0 OR x.price>=100) FOR UPDATE OF l;
+                    AND x.extra BETWEEN 0 AND x.qty AND (x.extra=0 OR x.price>=100) FOR UPDATE;
                 IF matched<>NEW.line_count OR matched<>unique_lines
                    OR NOT (matched <=> JSON_LENGTH(doc,CONCAT('$.scenarios[',n,'].units')))
-                   OR NOT (value_sum <=> JSON_UNQUOTE(JSON_EXTRACT(doc,CONCAT('$.scenarios[',n,'].net')))) THEN
+                   OR NOT (value_sum <=> JSON_VALUE(doc,CONCAT('$.scenarios[',n,'].net'))) THEN
                     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Invalid unit allocations';
                 END IF;
             END WHILE;
@@ -214,7 +213,7 @@ BEGIN
                       up BIGINT PATH '$.unit_price', gr BIGINT PATH '$.gross', disc BIGINT PATH '$.discount', net BIGINT PATH '$.net'
                   )) x JOIN order_lines l ON l.revision_id=rid AND l.sku_id=x.sku AND l.edition_id=x.edition
                   WHERE x.qty=l.quantity AND x.up=l.unit_price AND x.gr=l.line_total
-                    AND x.net>=0 AND x.disc>=0 AND x.net MOD 100=0 AND x.disc MOD 100=0 AND x.net+x.disc=x.gr FOR UPDATE OF l;
+                    AND x.net>=0 AND x.disc>=0 AND x.net MOD 100=0 AND x.disc MOD 100=0 AND x.net+x.disc=x.gr FOR UPDATE;
                 IF matched <> NEW.line_count OR matched <> unique_lines
                    OR NOT (matched <=> JSON_LENGTH(scen, '$.lines'))
                    OR value_sum <> s_net OR disc_sum <> s_disc THEN
@@ -339,10 +338,10 @@ BEGIN
                     price BIGINT PATH '$.price', extra INT PATH '$.extra'
                   )) x JOIN order_lines l ON l.revision_id=rid AND l.sku_id=x.sku AND l.edition_id=x.edition
                   WHERE x.qty=l.quantity AND x.price BETWEEN 0 AND l.unit_price AND x.price MOD 100=0
-                    AND x.extra BETWEEN 0 AND x.qty AND (x.extra=0 OR x.price>=100) FOR UPDATE OF l;
+                    AND x.extra BETWEEN 0 AND x.qty AND (x.extra=0 OR x.price>=100) FOR UPDATE;
                 IF matched<>NEW.line_count OR matched<>unique_lines
                    OR NOT (matched <=> JSON_LENGTH(doc,CONCAT('$.scenarios[',n,'].units')))
-                   OR NOT (value_sum <=> JSON_UNQUOTE(JSON_EXTRACT(doc,CONCAT('$.scenarios[',n,'].net')))) THEN
+                   OR NOT (value_sum <=> JSON_VALUE(doc,CONCAT('$.scenarios[',n,'].net'))) THEN
                     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Invalid unit allocations';
                 END IF;
             END WHILE;
@@ -497,7 +496,7 @@ BEGIN
                       up BIGINT PATH '$.unit_price', gr BIGINT PATH '$.gross', disc BIGINT PATH '$.discount', net BIGINT PATH '$.net'
                   )) x JOIN order_lines l ON l.revision_id=rid AND l.sku_id=x.sku AND l.edition_id=x.edition
                   WHERE x.qty=l.quantity AND x.up=l.unit_price AND x.gr=l.line_total
-                    AND x.net>=0 AND x.disc>=0 AND x.net MOD 100=0 AND x.disc MOD 100=0 AND x.net+x.disc=x.gr FOR UPDATE OF l;
+                    AND x.net>=0 AND x.disc>=0 AND x.net MOD 100=0 AND x.disc MOD 100=0 AND x.net+x.disc=x.gr FOR UPDATE;
                 IF matched <> NEW.line_count OR matched <> unique_lines
                    OR NOT (matched <=> JSON_LENGTH(scen, '$.lines'))
                    OR value_sum <> s_net OR disc_sum <> s_disc THEN
@@ -596,7 +595,7 @@ BEGIN
                 SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Invalid promotional override reason';
             END IF;
             IF JSON_TYPE(JSON_EXTRACT(doc, '$.override.attestation.customer_agreed')) <> 'BOOLEAN'
-               OR JSON_VALUE(doc, '$.override.attestation.customer_agreed') <> 'true'
+               OR JSON_VALUE(doc, '$.override.attestation.customer_agreed') <> '1'
                OR NOT (BINARY JSON_VALUE(doc, '$.override.attestation.kind') <=> 'owner_attested_customer_agreement')
                OR NOT (BINARY JSON_VALUE(doc, '$.override.attestation.actor') <=> 'owner:1')
                OR JSON_TYPE(JSON_EXTRACT(doc, '$.override.attestation.epoch')) <> 'INTEGER'
@@ -755,9 +754,9 @@ BEGIN
                 AND c.deliv_lost=GREATEST(0, a.saving-p.saving);
             IF matched <> expected
                OR JSON_TYPE(JSON_EXTRACT(doc, '$.override.attestation.higher_payable_agreed')) <> 'BOOLEAN'
-               OR (JSON_VALUE(doc, '$.override.attestation.higher_payable_agreed') = 'true') <> any_higher
+               OR CAST(JSON_VALUE(doc, '$.override.attestation.higher_payable_agreed') AS UNSIGNED) <> any_higher
                OR JSON_TYPE(JSON_EXTRACT(doc, '$.override.attestation.delivery_benefit_loss_agreed')) <> 'BOOLEAN'
-               OR (JSON_VALUE(doc, '$.override.attestation.delivery_benefit_loss_agreed') = 'true') <> any_deliv_loss THEN
+               OR CAST(JSON_VALUE(doc, '$.override.attestation.delivery_benefit_loss_agreed') AS UNSIGNED) <> any_deliv_loss THEN
                 SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Invalid override comparison or consent disclosure';
             END IF;
             IF BINARY sel_mode = 'discretionary' THEN
@@ -790,7 +789,7 @@ BEGIN
                           up BIGINT PATH '$.unit_price', gr BIGINT PATH '$.gross', disc BIGINT PATH '$.discount', net BIGINT PATH '$.net'
                       )) x JOIN order_lines l ON l.revision_id=rid AND l.sku_id=x.sku AND l.edition_id=x.edition
                       WHERE x.qty=l.quantity AND x.up=l.unit_price AND x.gr=l.line_total
-                        AND x.net>=0 AND x.disc>=0 AND x.net MOD 100=0 AND x.disc MOD 100=0 AND x.net+x.disc=x.gr FOR UPDATE OF l;
+                        AND x.net>=0 AND x.disc>=0 AND x.net MOD 100=0 AND x.disc MOD 100=0 AND x.net+x.disc=x.gr FOR UPDATE;
                     IF matched <> NEW.line_count OR matched <> unique_lines
                        OR NOT (matched <=> JSON_LENGTH(scen, '$.lines'))
                        OR value_sum <> s_net OR disc_sum <> s_disc THEN
@@ -909,7 +908,7 @@ BEGIN
                           up BIGINT PATH '$.unit_price', gr BIGINT PATH '$.gross', disc BIGINT PATH '$.discount', net BIGINT PATH '$.net'
                       )) x JOIN order_lines l ON l.revision_id=rid AND l.sku_id=x.sku AND l.edition_id=x.edition
                       WHERE x.qty=l.quantity AND x.up=l.unit_price AND x.gr=l.line_total
-                        AND x.net>=0 AND x.disc>=0 AND x.net MOD 100=0 AND x.disc MOD 100=0 AND x.net+x.disc=x.gr FOR UPDATE OF l;
+                        AND x.net>=0 AND x.disc>=0 AND x.net MOD 100=0 AND x.disc MOD 100=0 AND x.net+x.disc=x.gr FOR UPDATE;
                     IF matched <> NEW.line_count OR matched <> unique_lines
                        OR NOT (matched <=> JSON_LENGTH(scen, '$.lines'))
                        OR value_sum <> s_net OR disc_sum <> s_disc THEN
@@ -1023,19 +1022,19 @@ SQL;
 
     private static function checkExpression(string $totals): string
     {
-        return str_replace('(`total_min` = (`subtotal` + `fee_min`)) and (`total_max` = (`subtotal` + `fee_max`))', $totals, self::LEGACY);
+        return str_replace('`total_min` = `subtotal` + `fee_min` and `total_max` = `subtotal` + `fee_max`', $totals, self::LEGACY);
     }
 
     public function up(): void
     {
         $v3Check = self::checkExpression(self::TOTALS_V3);
         $v4Check = self::checkExpression(self::TOTALS_V4);
-        $ddl = Definition::of('order_revisions');
+        $ddl = DB::selectOne('SHOW CREATE TABLE order_revisions')->{'Create Table'};
         if (str_contains($ddl, 'CONSTRAINT `revision_amounts` CHECK ('.$v3Check.')')) {
             DB::statement("ALTER TABLE order_revisions DROP CONSTRAINT revision_amounts, ADD CONSTRAINT revision_amounts CHECK ($v4Check)");
-            $ddl = Definition::of('order_revisions');
+            $ddl = DB::selectOne('SHOW CREATE TABLE order_revisions')->{'Create Table'};
         }
-        if (! str_contains($ddl, '`pricing` longtext,')
+        if (! str_contains($ddl, '`pricing` longtext DEFAULT NULL')
             || ! str_contains($ddl, 'CONSTRAINT `revision_amounts` CHECK ('.$v4Check.')')) {
             throw new RuntimeException('Unexpected promotional override schema.');
         }

@@ -1,6 +1,5 @@
 <?php
 
-use App\Integrity\Definition;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -11,29 +10,29 @@ return new class extends Migration
     // Request and replacement handover entries are stable child identities.
     private const HOLDS = <<<'SQL'
 CREATE TABLE `replacement_holds` (
-  `sku_id` bigint unsigned NOT NULL,
-  `order_id` bigint unsigned NOT NULL,
-  `case_no` int unsigned NOT NULL,
-  `quantity` int unsigned NOT NULL,
+  `sku_id` bigint(20) unsigned NOT NULL,
+  `order_id` bigint(20) unsigned NOT NULL,
+  `case_no` int(10) unsigned NOT NULL,
+  `quantity` int(10) unsigned NOT NULL,
   PRIMARY KEY (`sku_id`,`order_id`,`case_no`),
   UNIQUE KEY `held_case` (`order_id`,`case_no`),
   CONSTRAINT `held_case` FOREIGN KEY (`order_id`, `case_no`) REFERENCES `parcel_reports` (`order_id`, `entry`),
   CONSTRAINT `held_sku` FOREIGN KEY (`sku_id`) REFERENCES `skus` (`id`),
-  CONSTRAINT `held_quantity` CHECK ((`quantity` > 0))
+  CONSTRAINT `held_quantity` CHECK (`quantity` > 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 SQL;
 
     private const TASKS = <<<'SQL'
 CREATE TABLE `case_tasks` (
-  `order_id` bigint unsigned NOT NULL,
-  `entry` int unsigned NOT NULL,
-  `case_no` int unsigned NOT NULL,
+  `order_id` bigint(20) unsigned NOT NULL,
+  `entry` int(10) unsigned NOT NULL,
+  `case_no` int(10) unsigned NOT NULL,
   `stage` varchar(16) NOT NULL,
-  `shipment` int unsigned DEFAULT NULL,
-  `replacement_sku` bigint unsigned DEFAULT NULL,
+  `shipment` int(10) unsigned DEFAULT NULL,
+  `replacement_sku` bigint(20) unsigned DEFAULT NULL,
   `deadline` datetime(6) DEFAULT NULL,
-  `refund` bigint NOT NULL,
-  `due` bigint NOT NULL,
+  `refund` bigint(20) NOT NULL,
+  `due` bigint(20) NOT NULL,
   PRIMARY KEY (`order_id`,`entry`,`case_no`),
   KEY `case_request` (`order_id`,`case_no`,`entry`),
   KEY `case_shipment` (`order_id`,`shipment`),
@@ -43,7 +42,7 @@ CREATE TABLE `case_tasks` (
   CONSTRAINT `case_request` FOREIGN KEY (`order_id`, `case_no`) REFERENCES `parcel_reports` (`order_id`, `entry`),
   CONSTRAINT `case_shipment` FOREIGN KEY (`order_id`, `shipment`) REFERENCES `parcel_reports` (`order_id`, `entry`),
   CONSTRAINT `case_sku` FOREIGN KEY (`replacement_sku`) REFERENCES `skus` (`id`),
-  CONSTRAINT `case_bounds` CHECK (((`entry` >= `case_no`) and (`refund` >= 0) and (`due` >= 0) and ((`refund` = 0) or (`deadline` is not null))))
+  CONSTRAINT `case_bounds` CHECK (`entry` >= `case_no` and `refund` >= 0 and `due` >= 0 and (`refund` = 0 or `deadline` is not null))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 SQL;
 
@@ -72,15 +71,16 @@ SQL;
     {
         $a = require __DIR__.'/2026_12_14_000014_finance.php';
         $b = require __DIR__.'/2026_12_14_000015_delivery.php';
-        $old = $b::financial($a::TABLE);
+        $old = str_replace(["'parcel','receipt'", "`kind` = 'terms' or", "'terms','cancel','parcel') or"],
+            ["'parcel','outcome','collection','receipt'", "`kind` in ('terms','collection') or", "'terms','cancel','parcel','outcome','collection') or"], $a::TABLE);
         $guard = str_replace("    IF NEW.kind IN ('receipt','refund','reverse') THEN", $b::BRANCH, $a::SOURCE);
         $extended = str_replace("IF NEW.kind IN ('collection','outcome')", "IF NEW.kind IN ('collection','outcome','case')", $guard);
         $tables = ['financial_events' => $old, 'parcel_reports' => $b::REPORTS];
         $extra = ['case_tasks' => self::TASKS, 'replacement_holds' => self::HOLDS];
         $changes = [];
         foreach ($tables + $extra as $table => $initial) {
-            $shape = Definition::of($table);
-            $next = isset($extra[$table]) ? $initial : str_replace("_utf8mb4'outcome',_utf8mb4'collection'", "_utf8mb4'outcome',_utf8mb4'collection',_utf8mb4'case'", $initial);
+            $shape = Schema::hasTable($table) ? DB::selectOne("SHOW CREATE TABLE `$table`")->{'Create Table'} : null;
+            $next = isset($extra[$table]) ? $initial : str_replace("'outcome','collection'", "'outcome','collection','case'", $initial);
             if ((! in_array($shape, [$initial, $next], true) && ! ($shape === null && isset($extra[$table])))) {
                 throw new RuntimeException("Unexpected $table schema.");
             }
@@ -122,9 +122,7 @@ SQL;
         }
         foreach (['finance', 'report'] as $prefix) {
             foreach (['INSERT', 'UPDATE', 'DELETE'] as $verb) {
-                // MySQL cannot replace a trigger in one statement: only the last step below, once
-                // every table is at its target, may have been interrupted without this guard.
-                if (! isset($found[$prefix.'_'.$verb]) && ($prefix.'_'.$verb !== 'finance_INSERT' || $changes !== [])) {
+                if (! isset($found[$prefix.'_'.$verb])) {
                     throw new RuntimeException('Missing historical guard.');
                 }
             }
@@ -137,11 +135,15 @@ SQL;
                     DB::statement($target);
                 }
             } else {
-                $name = $table === 'financial_events' ? 'financial_kind' : 'report_kind';
-                preg_match("/CONSTRAINT `$name` CHECK .*\)/", $target, $match);
-                DB::statement("ALTER TABLE $table DROP CONSTRAINT `$name`, ADD ".$match[0]);
+                $names = $table === 'financial_events' ? ['financial_kind', 'financial_method'] : ['report_kind', 'report_values'];
+                $alter = [];
+                foreach ($names as $name) {
+                    preg_match("/CONSTRAINT `$name` CHECK .*\)/", $target, $match);
+                    $alter[] = "DROP CONSTRAINT `$name`, ADD ".$match[0];
+                }
+                DB::statement("ALTER TABLE $table ".implode(', ', $alter));
             }
-            if ($target !== null && Definition::of($table) !== $target) {
+            if ($target !== null && DB::selectOne("SHOW CREATE TABLE `$table`")->{'Create Table'} !== $target) {
                 throw new RuntimeException("Check $table after partial DDL.");
             }
         }
@@ -157,9 +159,8 @@ SQL;
             }
         }
         $target = $up ? $extended : $guard;
-        if (($found['finance_INSERT'] ?? null) !== $target) {
-            DB::unprepared('DROP TRIGGER IF EXISTS finance_INSERT');
-            DB::unprepared('CREATE TRIGGER finance_INSERT BEFORE INSERT ON financial_events FOR EACH ROW '.$target);
+        if ($found['finance_INSERT'] !== $target) {
+            DB::unprepared('CREATE OR REPLACE TRIGGER finance_INSERT BEFORE INSERT ON financial_events FOR EACH ROW '.$target);
         }
     }
 };

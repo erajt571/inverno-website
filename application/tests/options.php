@@ -13,7 +13,7 @@ if (PHP_SAPI !== 'cli' || getenv('APP_ENV') !== 'testing') {
 require __DIR__.'/../vendor/autoload.php';
 $app = require __DIR__.'/../bootstrap/app.php';
 $app->make(Kernel::class)->bootstrap();
-if (config('database.connections.mysql.host') !== 'sql' || DB::connection()->getDatabaseName() !== 'inverno_testing') {
+if (config('database.connections.mariadb.host') !== 'sql' || DB::connection()->getDatabaseName() !== 'inverno_testing') {
     exit(2);
 }
 $service = new Catalogue;

@@ -159,7 +159,7 @@ final class InventoryTest extends OwnerTestCase
     public function test_owner_and_stock_are_locked_until_the_event_commits(): void
     {
         $this->record($this->opening(3));
-        $peer = DB::build(config('database.connections.mysql'));
+        $peer = DB::build(config('database.connections.mariadb'));
         $blocked = [];
         DB::listen(function (QueryExecuted $query) use ($peer, &$blocked) {
             if (! str_starts_with($query->sql, 'insert into `stock_events`')) {
@@ -170,7 +170,7 @@ final class InventoryTest extends OwnerTestCase
                     $peer->transaction(fn () => $peer->select("SELECT * FROM {$table} WHERE {$where} FOR UPDATE NOWAIT"));
                     self::fail('Lock was not held');
                 } catch (QueryException $e) {
-                    self::assertSame(3572, $e->errorInfo[1]);
+                    self::assertSame(1205, $e->errorInfo[1]);
                     $blocked[] = $table;
                 }
             }

@@ -730,7 +730,7 @@ final class ReplacementReturnFoundationTest extends OrderTestCase
         self::assertSame('resolved', $b2->cases[12]['stage']);
     }
 
-    public function test_version_5_immutable_persistence_replay_and_mysql_php_tampering_controls(): void
+    public function test_version_5_immutable_persistence_replay_and_mariadb_sql_php_tampering_controls(): void
     {
         // Build a real persisted order + resolved parent exchange via existing Lifecycle.
         $this->seedDeliveredOrder(1, 100000, 5);
@@ -775,7 +775,7 @@ final class ReplacementReturnFoundationTest extends OrderTestCase
             $this->denied(422, fn () => $stock->prepare($unaccepted));
         });
 
-        // Persist an authentic version-5 child replacement request directly to prove MySQL triggers + Ledger::read() replay!
+        // Persist an authentic version-5 child replacement request directly to prove MariaDB triggers + Ledger::read() replay!
         $parcelOp = (string) DB::table('parcels')->where('order_id', $this->orderId)->value('operation_id');
         $lastEvent = DB::table('financial_events')->where('order_id', $this->orderId)->orderByDesc('entry')->first();
         $childEntry = (int) $lastEvent->entry + 1;
@@ -809,7 +809,7 @@ final class ReplacementReturnFoundationTest extends OrderTestCase
         ];
         $reqDetailsJson = json_encode($reqDetails, JSON_THROW_ON_ERROR);
 
-        // Helper to test MySQL SQL trigger rejections inside rolled-back savepoints.
+        // Helper to test MariaDB SQL trigger rejections inside rolled-back savepoints.
         $assertSqlRejects = static function (callable $fn, string $expectedMessage): void {
             DB::beginTransaction();
             try {
@@ -939,7 +939,7 @@ final class ReplacementReturnFoundationTest extends OrderTestCase
         $assertSqlRejects(fn () => DB::table('case_origins')->where('order_id', $this->orderId)->where('case_no', $childEntry)->update(['claimed_quantity' => 1]), 'Immutable case origin history');
         $assertSqlRejects(fn () => DB::table('case_origins')->where('order_id', $this->orderId)->where('case_no', $childEntry)->delete(), 'Immutable case origin history');
 
-        // SQL Negative Control 5: case_origin_guard blocks oversubscribed 2nd child claim directly in MySQL!
+        // SQL Negative Control 5: case_origin_guard blocks oversubscribed 2nd child claim directly in MariaDB!
         $assertSqlRejects(function () use ($makeOp, $parcelOp, $childEntry, $reqDetailsJson, $canonicalOrigin): void {
             $op = $makeOp();
             $now = (string) DB::scalar('SELECT UTC_TIMESTAMP(6)');
@@ -958,7 +958,7 @@ final class ReplacementReturnFoundationTest extends OrderTestCase
             ]);
         }, 'Replacement quantity oversubscribed');
 
-        // SQL Negative Control 6: case_origin_guard blocks parent outcome correction in MySQL while committed child exists!
+        // SQL Negative Control 6: case_origin_guard blocks parent outcome correction in MariaDB while committed child exists!
         $assertSqlRejects(function () use ($makeOp, $parcelOp, $childEntry, $parentCase, $shipmentEntry, $outcomeEntry, $today): void {
             $op = $makeOp();
             $now = (string) DB::scalar('SELECT UTC_TIMESTAMP(6)');

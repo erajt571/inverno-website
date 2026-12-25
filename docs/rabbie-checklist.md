@@ -9,8 +9,8 @@ What Inverno needs on one shared cPanel account. Everything else in a standard p
 | 1 | PHP for the website **and** the command line | 8.4.28 or a later 8.4, with `curl dom exif fileinfo gd (JPEG, PNG, WebP) intl mbstring opcache pdo_mysql sodium xml` |
 | 2 | PHP limits | `memory_limit` 128M or more; `post_max_size` 16M (we set it in `.user.ini`, so user settings must be allowed) |
 | 3 | PHP functions that must stay enabled | `disk_free_space disk_total_space flock fsync curl_exec gethostbynamel` |
-| 4 | MySQL | **8.4 LTS**. Not MariaDB, not 8.0 |
-| 5 | MySQL trigger creation | We create triggers. The account's users can be granted `TRIGGER`, and if the binary log is on, the server has `log_bin_trust_function_creators=ON` |
+| 4 | MariaDB | **11.4 LTS** (11.4.14 confirmed on host). Not MySQL, not MariaDB 10.x |
+| 5 | MariaDB trigger creation | We create triggers. The account's users can be granted `TRIGGER`, and if the binary log is on, the server has `log_bin_trust_function_creators=ON` |
 | 6 | Three database users on one database, each with its own privileges | Standard cPanel |
 | 7 | Document root | `getinverno.com` and `studio.getinverno.com` can both use `~/inverno/current/public`, outside `public_html`, where `current` is a symbolic link owned by the account |
 | 8 | Cron | One entry, every 5 minutes. A run may last up to 2 hours during a backup (normally minutes) |
@@ -22,7 +22,7 @@ What Inverno needs on one shared cPanel account. Everything else in a standard p
 ## Please tell us (we cannot see these)
 
 - Disk space and inode limit of the plan. We need room for the photos and films plus three backups of them.
-- Memory, CPU, entry-process and MySQL connection limits per account.
+- Memory, CPU, entry-process and MariaDB connection limits per account.
 - The full path of the PHP 8.4 command line program.
 
 ## We check these ourselves on the account

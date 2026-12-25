@@ -1,29 +1,28 @@
 <?php
 
-use App\Integrity\Definition;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
 {
-    // Offline MySQL 8.4. A report is the immutable parcel source of exactly
+    // Offline MariaDB 11.4. A report is the immutable parcel source of exactly
     // one financial entry. Keep the original operation uniqueness and FK.
     public const REPORTS = <<<'SQL'
 CREATE TABLE `parcel_reports` (
-  `order_id` bigint unsigned NOT NULL,
-  `entry` int unsigned NOT NULL,
+  `order_id` bigint(20) unsigned NOT NULL,
+  `entry` int(10) unsigned NOT NULL,
   `parcel` char(64) NOT NULL,
   `operation_id` char(64) NOT NULL,
   `kind` varchar(12) NOT NULL,
-  `amount` bigint DEFAULT NULL,
+  `amount` bigint(20) DEFAULT NULL,
   `details` longtext NOT NULL,
   `state` varchar(12) NOT NULL,
-  `returning_units` int unsigned NOT NULL,
-  `missing_units` int unsigned NOT NULL,
-  `gross` bigint DEFAULT NULL,
-  `expected` bigint NOT NULL,
-  `due` bigint NOT NULL,
+  `returning_units` int(10) unsigned NOT NULL,
+  `missing_units` int(10) unsigned NOT NULL,
+  `gross` bigint(20) DEFAULT NULL,
+  `expected` bigint(20) NOT NULL,
+  `due` bigint(20) NOT NULL,
   `created_at` datetime(6) NOT NULL,
   PRIMARY KEY (`order_id`,`entry`),
   UNIQUE KEY `report_operation` (`operation_id`),
@@ -31,8 +30,8 @@ CREATE TABLE `parcel_reports` (
   KEY `report_state` (`state`,`order_id`),
   CONSTRAINT `report_operation` FOREIGN KEY (`operation_id`) REFERENCES `operations` (`id`),
   CONSTRAINT `report_parcel` FOREIGN KEY (`parcel`) REFERENCES `parcels` (`operation_id`),
-  CONSTRAINT `report_kind` CHECK (((`kind` in (_utf8mb4'outcome',_utf8mb4'collection',_utf8mb4'receipt',_utf8mb4'refund',_utf8mb4'reverse')) and json_valid(`details`) and (`state` in (_utf8mb4'pending',_utf8mb4'delivered',_utf8mb4'partial',_utf8mb4'failed')))),
-  CONSTRAINT `report_values` CHECK (((`entry` > 1) and (`expected` >= 0) and (`due` >= 0) and ((`gross` is null) or (`gross` >= 0)) and (((`amount` is not null) and (`amount` >= 0)) or ((`kind` = _utf8mb4'collection') and (`amount` is null)))))
+  CONSTRAINT `report_kind` CHECK (`kind` in ('outcome','collection','receipt','refund','reverse') and json_valid(`details`) and `state` in ('pending','delivered','partial','failed')),
+  CONSTRAINT `report_values` CHECK (`entry` > 1 and `expected` >= 0 and `due` >= 0 and (`gross` is null or `gross` >= 0) and (`amount` is not null and `amount` >= 0 or `kind` = 'collection' and `amount` is null))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 SQL;
 
@@ -75,23 +74,16 @@ SQL;
         $this->change(false);
     }
 
-    // The financial table once parcel outcomes and collections may be recorded.
-    public static function financial(string $table): string
-    {
-        return str_replace(["_utf8mb4'parcel',_utf8mb4'receipt'", "(`kind` = _utf8mb4'terms') or", "_utf8mb4'terms',_utf8mb4'cancel',_utf8mb4'parcel')) or"],
-            ["_utf8mb4'parcel',_utf8mb4'outcome',_utf8mb4'collection',_utf8mb4'receipt'", "(`kind` in (_utf8mb4'terms',_utf8mb4'collection')) or",
-                "_utf8mb4'terms',_utf8mb4'cancel',_utf8mb4'parcel',_utf8mb4'outcome',_utf8mb4'collection')) or"], $table);
-    }
-
     private function change(bool $up): void
     {
         $old = require __DIR__.'/2026_12_14_000014_finance.php';
-        $new = self::financial($old::TABLE);
+        $new = str_replace(["'parcel','receipt'", "`kind` = 'terms' or", "'terms','cancel','parcel') or"],
+            ["'parcel','outcome','collection','receipt'", "`kind` in ('terms','collection') or", "'terms','cancel','parcel','outcome','collection') or"], $old::TABLE);
         $source = str_replace("    IF NEW.kind IN ('receipt','refund','reverse') THEN", self::BRANCH, $old::SOURCE);
-        $shape = Definition::of('financial_events');
+        $shape = DB::selectOne('SHOW CREATE TABLE financial_events')->{'Create Table'};
         $reports = Schema::hasTable('parcel_reports');
         if (! in_array($shape, [$old::TABLE, $new], true)
-            || ($reports && Definition::of('parcel_reports') !== self::REPORTS)) {
+            || ($reports && DB::selectOne('SHOW CREATE TABLE parcel_reports')->{'Create Table'} !== self::REPORTS)) {
             throw new RuntimeException('Unexpected financial or parcel schema.');
         }
         $triggers = [];
@@ -109,10 +101,7 @@ SQL;
             }
             $triggers[$name] = $row->ACTION_STATEMENT;
         }
-        // MySQL cannot replace a trigger in one statement. A run interrupted between the drop and the
-        // create below has already reached its target table, and only then may that one guard be missing.
-        if (! isset($triggers['finance_UPDATE'], $triggers['finance_DELETE'])
-            || (! isset($triggers['finance_INSERT']) && $shape !== ($up ? $new : $old::TABLE))) {
+        if (! isset($triggers['finance_INSERT'], $triggers['finance_UPDATE'], $triggers['finance_DELETE'])) {
             throw new RuntimeException('Missing P4A guard.');
         }
         if (($reports && DB::table('parcel_reports')->exists())
@@ -142,18 +131,20 @@ SQL;
         $target = $up ? $new : $old::TABLE;
         if ($shape !== $target) {
             preg_match('/CONSTRAINT `financial_kind` CHECK .*(?=,\n)/', $target, $match);
-            DB::statement('ALTER TABLE financial_events DROP CONSTRAINT financial_kind, ADD '.$match[0]);
+            preg_match('/CONSTRAINT `financial_method` CHECK .*/', $target, $method);
+            // Re-add the unchanged final check in the same atomic ALTER so SHOW
+            // CREATE remains deterministic on both upgrade and empty rollback.
+            DB::statement('ALTER TABLE financial_events DROP CONSTRAINT financial_kind, DROP CONSTRAINT financial_method, ADD '.$match[0].', ADD '.$method[0]);
         }
         $guard = $up ? $source : $old::SOURCE;
-        if (($triggers['finance_INSERT'] ?? null) !== $guard) {
-            DB::unprepared('DROP TRIGGER IF EXISTS finance_INSERT');
-            DB::unprepared('CREATE TRIGGER finance_INSERT BEFORE INSERT ON financial_events FOR EACH ROW '.$guard);
+        if ($triggers['finance_INSERT'] !== $guard) {
+            DB::unprepared('CREATE OR REPLACE TRIGGER finance_INSERT BEFORE INSERT ON financial_events FOR EACH ROW '.$guard);
         }
         if (! $up && $reports) {
             Schema::drop('parcel_reports');
         }
-        if (Definition::of('financial_events') !== $target
-            || ($up && Definition::of('parcel_reports') !== self::REPORTS)) {
+        if (DB::selectOne('SHOW CREATE TABLE financial_events')->{'Create Table'} !== $target
+            || ($up && DB::selectOne('SHOW CREATE TABLE parcel_reports')->{'Create Table'} !== self::REPORTS)) {
             throw new RuntimeException('Unexpected delivery migration result.');
         }
     }

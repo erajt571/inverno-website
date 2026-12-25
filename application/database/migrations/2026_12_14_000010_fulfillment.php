@@ -9,7 +9,7 @@ return new class extends Migration
 {
     public function up(): void
     {
-        // Offline only. Check the P3B shape before MySQL commits any DDL.
+        // Offline only. Check the P3B shape before MariaDB commits any DDL.
         if (DB::selectOne("SELECT o.id FROM orders o LEFT JOIN order_revisions r ON r.order_id=o.id
             WHERE o.status <> 'pending' OR o.revision <> 1 OR r.id IS NULL OR r.revision <> 1
               OR r.subtotal <> COALESCE((SELECT SUM(line_total) FROM order_lines WHERE revision_id=r.id),0) LIMIT 1")

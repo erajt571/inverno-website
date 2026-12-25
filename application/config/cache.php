@@ -7,9 +7,9 @@ return [
     'stores' => [
         'database' => [
             'driver' => 'database',
-            'connection' => 'mysql',
+            'connection' => 'mariadb',
             'table' => 'cache',
-            'lock_connection' => 'mysql',
+            'lock_connection' => 'mariadb',
             'lock_table' => 'cache_locks',
         ],
     ],

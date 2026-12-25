@@ -1979,3 +1979,19 @@ Planning snapshot: d5a09594ac8d15129c01b8a89b6f96c0b00238e9
 - Next: Rabbie's written answers (HO-01), then the owner's separate purchase approval. No deployment, procurement, DNS change, real-data import or checkout activation.
 
 Planning snapshot: 47a4172fdc92fe16c507c21556878f9bb52adaf6
+
+## 2026-12-25 — MariaDB compatibility assessment (Claude Code, read-only)
+
+- Scope: Eraj's chat request after Rabbie's report. No repository code changed, no revert, no pull request, no contact with the live database, no deployment. Waiting for approval.
+- Read context/live 56359b7: planning and development in part, database mentions across all seven documents. Blobs: protocol ca2dbcb, planning 2fb0fd4, development 24f5fdc, Studio f400979, architecture bc8774c, audit 4bbd80c, baseline e934e81. Main 10a9718.
+- Cause reproduced locally: unmodified main on MariaDB 11.4.14 stops at migration 2026_12_13_000003_identity with SQL error 1064, after creating the users table. Rabbie's own error, version and deployed revision are still unknown.
+- Source: commit 349c8e7 replaced MariaDB with MySQL 8.4 (17 migrations, 9 app and config files, tests and tools). Reversing it on main merges without text conflicts but is not sufficient alone: Backup.php, BackupUser.php and HostProbe.php were later written for MySQL, and the reversal brings back obsolete film tests in BackupRestoreTest.php.
+- Trap: the current backup column query matches no column on MariaDB (0 of 398), so backups fail there until it is changed.
+- Disposable candidate, not committed: the reversal, those three files, and engine lines in tests. The film, MP4, cron, backup copy, status and restore files checked are byte-identical to main, and the migrations equal the pre-swap ones plus 000036.
+- Local synthetic results on MariaDB 11.4.14, in parallel shards: 359 tests passed across the shards after the test-file corrections, the same count as hosted run 51424490217; PHPStan clean; Pint clean before the last test-file edits. First runs failed on the obsolete film tests and a missing test helper. One extra error came from a reduced test selection; that test passed in the full shard.
+- Not run: typecheck, installer cases, browser harnesses, negative controls, hosted CI, any MariaDB version other than 11.4.
+- Public pages, unauthenticated: the shop returns 200 and /health returns 200, which proves only a database connection, not the schema.
+- Recommendation: return to MariaDB only, 11.4 if Rabbie has it. Do not support both engines. A new empty database is required.
+- Needed from Rabbie: SELECT VERSION(), exact error, migrate:status, deployed revision and any local edits, whether the database holds anything to keep, TRIGGER and binary log settings.
+
+Planning snapshot: 56359b79a371a9da1c4f48f4563c6ae5dd71b382

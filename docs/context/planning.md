@@ -1172,3 +1172,7 @@ User-provided screenshots show Rabbie reviewed the revised repository and said g
 
 ## 2026-12-24 — Cloudflare delegation expanded
 User screenshots confirm Rabbie accepted membership and held Individual Domains Domain Administrator for getinverno.com, but reported insufficient access. Eraj explicitly requested broader access and screenshot confirms Entire account Administrator added alongside existing policy. Eraj retains Super Administrator. Broad role permits subscription changes; recommend removing broad policy after setup. Rabbie's effective access and actual hosting qualification remain unverified; no purchase, deployment or activation authorization inferred.
+
+
+## 2026-12-25 — Provider deployment report and database blocker
+Rabbie confirmed Cloudflare access and supplied public storefront and Studio URLs; reports deployment requires reverting to MariaDB due to hardcoded database commands. User acknowledged provider request; exact error, server database version, deployed revision, migration state and checkout state unverified. Recommend read-only diagnosis before any database change, preserve shared-host adaptation and SH-R1, no destructive migration or live data import. Enrollment credential appeared in group screenshot; recommend revoke/rotate without recording value. No implementation or activation authorization inferred.

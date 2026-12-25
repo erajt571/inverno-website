@@ -8,7 +8,7 @@ use InvalidArgumentException;
 
 final readonly class Balance
 {
-    public const MAX = 4294967295; // MySQL INT UNSIGNED
+    public const MAX = 4294967295; // MariaDB INT UNSIGNED
 
     public int $available;
 

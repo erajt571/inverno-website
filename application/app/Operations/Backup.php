@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Throwable;
 
-// Encrypted, signed copy of one consistent MySQL snapshot (schema, triggers, rows)
+// Encrypted, signed copy of one consistent MariaDB snapshot (schema, triggers, rows)
 // plus every referenced private media object. The server holds only the public
 // encryption key; the matching secret key stays offline with the custodian.
 // A backup becomes visible only through one atomic rename after read-back checks.
@@ -183,7 +183,7 @@ final class Backup
             $schema = ['tables' => [], 'triggers' => []];
             foreach ($names as $name) {
                 $columns = array_column(DB::select("SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS
-                    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND GENERATION_EXPRESSION = '' ORDER BY ORDINAL_POSITION", [$name]), 'name');
+                    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND IS_GENERATED = 'NEVER' ORDER BY ORDINAL_POSITION", [$name]), 'name');
                 $schema['tables'][] = ['name' => $name, 'columns' => $columns,
                     'ddl' => (array) DB::selectOne("SHOW CREATE TABLE `$name`")];
             }
@@ -216,9 +216,9 @@ final class Backup
         return [$snapshot, $tables, $media, $migrations, ['sha256' => $archive->sha256(), 'bytes' => $archive->bytes()]];
     }
 
-    // information_schema.TRIGGERS silently omits triggers the user lacks TRIGGER on, so a
-    // restricted user would publish a copy without its immutability guards. The backup refuses
-    // instead, and the host probe (ops:probe) reports the same check.
+    // MariaDB leaves ACTION_STATEMENT empty and refuses SHOW CREATE TRIGGER without TRIGGER,
+    // so a restricted user cannot copy the immutability guards. The backup refuses instead,
+    // and the host probe (ops:probe) reports the same check.
     public static function triggerGranted(): bool
     {
         $grantee = preg_replace('/\A(.*)@([^@]*)\z/', "'$1'@'$2'", (string) DB::scalar('SELECT CURRENT_USER()'));

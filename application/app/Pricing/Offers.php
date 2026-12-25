@@ -34,7 +34,7 @@ final class Offers
         return config('commerce.advanced_promotions') === true
             && app()->environment('testing')
             && DB::connection()->getDatabaseName() === 'inverno_testing'
-            && config('database.connections.mysql.host') === 'sql';
+            && config('database.connections.mariadb.host') === 'sql';
     }
 
     // D3 Instagram promotional overrides share the guarded activation gate until P4E2B2 approval.

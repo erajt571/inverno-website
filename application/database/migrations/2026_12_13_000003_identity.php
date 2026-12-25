@@ -1,6 +1,5 @@
 <?php
 
-use App\Integrity\Definition;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
@@ -22,7 +21,7 @@ return new class extends Migration
             $table->foreignId('user_id')->constrained()->restrictOnDelete();
             $table->string('name');
             $table->string('credential_id', 1400)->charset('ascii')->collation('ascii_bin')->unique();
-            $table->rawColumn('credential', Definition::json('credential'));
+            $table->json('credential');
             $table->timestamp('last_used_at')->nullable();
             $table->timestamps();
         });

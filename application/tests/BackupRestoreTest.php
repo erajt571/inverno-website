@@ -60,7 +60,7 @@ final class BackupRestoreTest extends OrderTestCase
             config($this->settings);
         }
         if ($this->onCopy) {
-            config(['database.connections.mysql.database' => 'inverno_restore']);
+            config(['database.connections.mariadb.database' => 'inverno_restore']);
             $this->app->useStoragePath($this->storage);
         }
     }
@@ -82,7 +82,7 @@ final class BackupRestoreTest extends OrderTestCase
                 'secret_key' => base64_encode(sodium_crypto_box_secretkey($this->keypair)),
                 'signing_key' => base64_encode(sodium_crypto_sign_secretkey($signing)),
                 'verify_key' => base64_encode($this->verify)],
-            'database.connections.restore' => ['database' => 'inverno_restore'] + config('database.connections.mysql'),
+            'database.connections.restore' => ['database' => 'inverno_restore'] + config('database.connections.mariadb'),
         ]);
         $this->emptyTarget();
     }
@@ -275,11 +275,11 @@ final class BackupRestoreTest extends OrderTestCase
         $before = random_bytes(32);
         $request = $this->request();
         $first = $this->orders->submit($this->web, $before, $request, Zone::Inside)->reference;
-        $sums = self::checksums('mysql', 'inverno_testing');
+        $sums = self::checksums('mariadb', 'inverno_testing');
         foreach (['order_seals', 'lookup_digests', 'studio_films', 'film_rights', 'guest_credentials'] as $table) {
             self::assertArrayHasKey($table, $sums);
         }
-        $retained = self::retained('mysql');
+        $retained = self::retained('mariadb');
         // Complete inventory: exactly the set the media audit protects from quarantine (every
         // media_files object and Film::retained()), and no object file on disk that any row
         // references (media_files, media.source_hash, studio_films id or files) is outside it.
@@ -371,7 +371,7 @@ final class BackupRestoreTest extends OrderTestCase
         }
 
         // Never the live database, never a non-empty target; an interrupted load stays paused.
-        $this->refused('target', fn () => Restore::load($dir, 'mysql', $this->media, $this->keypair, $this->verify, 4));
+        $this->refused('target', fn () => Restore::load($dir, 'mariadb', $this->media, $this->keypair, $this->verify, 4));
         $this->refused('target', fn () => Restore::load($dir, 'restore', storage_path('app/private/catalogue'), $this->keypair, $this->verify, 4));
         DB::connection('restore')->statement('CREATE TABLE stray (id INT PRIMARY KEY)');
         $this->refused('target', fn () => Restore::load($dir, 'restore', $this->media, $this->keypair, $this->verify, 4));
@@ -418,7 +418,7 @@ final class BackupRestoreTest extends OrderTestCase
         $restoreSeconds = (float) $m[1];
         self::assertLessThan(900, $restoreSeconds);
         self::assertSame($sums, self::checksums('restore', 'inverno_restore'), 'Every historical table matches the snapshot.');
-        self::assertSame(self::triggers('mysql', 'inverno_testing'), self::triggers('restore', 'inverno_restore'));
+        self::assertSame(self::triggers('mariadb', 'inverno_testing'), self::triggers('restore', 'inverno_restore'));
         self::assertSame($retained, self::retained('restore'), 'The restored rows reference the same objects.');
         $restored = [];
         foreach (glob($this->media.'/*/*') ?: [] as $path) {
@@ -623,19 +623,20 @@ final class BackupRestoreTest extends OrderTestCase
             file_put_contents($path, $bytes);
         }
 
-        // MySQL hides every trigger from a user without TRIGGER, so a backup by that user would
-        // silently leave the guards out. The backup names the missing grant before reading anything.
-        $names = self::triggers('mysql', 'inverno_testing');
+        // MariaDB shows a user without TRIGGER the trigger names but not their bodies, and
+        // refuses SHOW CREATE TRIGGER. The backup names the missing grant before reading anything.
+        $names = self::triggers('mariadb', 'inverno_testing');
         self::assertNotSame([], $names);
-        $user = config('database.connections.mysql.username');
-        config(['database.connections.mysql.username' => 'fixture_notrigger']);
-        DB::purge('mysql');
+        $user = config('database.connections.mariadb.username');
+        config(['database.connections.mariadb.username' => 'fixture_notrigger']);
+        DB::purge('mariadb');
         try {
-            self::assertSame([], self::triggers('mysql', 'inverno_testing'));
+            self::assertSame($names, self::triggers('mariadb', 'inverno_testing'));
+            self::assertSame(0, (int) DB::scalar("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() AND ACTION_STATEMENT <> ''"));
             $failed('grants');
         } finally {
-            config(['database.connections.mysql.username' => $user]);
-            DB::purge('mysql');
+            config(['database.connections.mariadb.username' => $user]);
+            DB::purge('mariadb');
         }
         Backup::run();
         self::assertCount(1, glob($this->root.'/*', GLOB_ONLYDIR) ?: []);
@@ -1281,15 +1282,8 @@ final class BackupRestoreTest extends OrderTestCase
         }
     }
 
-    private static function dropJsonCheck(string $table, string $column): void
-    {
-        $check = DB::table('information_schema.CHECK_CONSTRAINTS as c')->join('information_schema.TABLE_CONSTRAINTS as t', fn ($on) => $on->on('t.CONSTRAINT_NAME', 'c.CONSTRAINT_NAME')->on('t.CONSTRAINT_SCHEMA', 'c.CONSTRAINT_SCHEMA'))
-            ->where('t.CONSTRAINT_SCHEMA', DB::connection()->getDatabaseName())->where('t.TABLE_NAME', $table)->where('c.CHECK_CLAUSE', "json_valid(`$column`)")->sole()->CONSTRAINT_NAME;
-        DB::statement("ALTER TABLE `$table` DROP CHECK `$check`");
-    }
-
     // P6 m-02: JSON that the decoder refuses (an unpaired surrogate) is damaged media too, never an
-    // unhandled JsonException. MySQL's json_valid CHECK already refuses it, so on a disposable
+    // unhandled JsonException. MariaDB's json_valid CHECK already refuses it, so on a disposable
     // restored copy only the CHECK is dropped, to reach the audit's own handling of film and format
     // entries. P6 m-05: in the p6-restore-safety process, under the same pinned 128M limit.
     #[Group('p6-restore-safety')]
@@ -1308,7 +1302,7 @@ final class BackupRestoreTest extends OrderTestCase
             $original = MediaStore::exclusive(fn () => MediaStore::put(random_bytes(64)));
             $damaged = fn () => $this->artisan('catalogue:media-audit')
                 ->expectsOutput('Missing or damaged catalogue objects. Stop publication and restore the verified backup.')->assertFailed();
-            self::dropJsonCheck('studio_films', 'files');
+            DB::statement('ALTER TABLE studio_films MODIFY files LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL');
             $this->malformedFilm('{"480":"\ud800"}', $original);
             try {
                 $this->refused('media', fn () => Backup::inventory(DB::connection()));
@@ -1317,7 +1311,7 @@ final class BackupRestoreTest extends OrderTestCase
                 DB::table('studio_films')->where('id', $original)->delete();
             }
             // An image asset whose original is intact but whose format list the decoder refuses.
-            self::dropJsonCheck('media', 'formats');
+            DB::statement('ALTER TABLE media MODIFY formats LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL');
             $photo = MediaStore::exclusive(fn () => MediaStore::put(random_bytes(64)));
             DB::table('media')->insert(['id' => $photo, 'source_hash' => $photo, 'provenance' => 'fixture', 'rights' => 'confirmed',
                 'bytes' => 64, 'formats' => '["\ud800"]']);

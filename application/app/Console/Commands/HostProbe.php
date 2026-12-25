@@ -86,7 +86,7 @@ final class HostProbe extends Command
 
     private function database(): void
     {
-        $config = config('database.connections.mysql');
+        $config = config('database.connections.mariadb');
         $host = (string) $config['host'];
         $timeout = $config['options'][PDO::ATTR_TIMEOUT] ?? null;
         $this->add(is_int($timeout) && $timeout >= 1 && $timeout <= 5 ? 'ok' : 'gap', 'db-timeout', 'Connect timeout '.var_export($timeout, true).' s (HO-06: 3 to 5 s).');
@@ -113,9 +113,10 @@ final class HostProbe extends Command
         try {
             $version = (string) DB::scalar('SELECT VERSION()');
             preg_match('/\A(\d+)\.(\d+)/', $version, $m);
+            $mariadb = stripos($version, 'mariadb') !== false;
             $number = (int) ($m[1] ?? 0) * 100 + (int) ($m[2] ?? 0);
-            // MySQL 8.4 LTS is the tested engine. MariaDB and older MySQL refuse parts of the schema.
-            $this->add(stripos($version, 'mariadb') !== false || $number < 804 ? 'gap' : ($number === 804 ? 'ok' : 'check'), 'db-version', preg_replace('/[^\w.\-]/', '', $version) ?? '');
+            // MariaDB 11.4 LTS is the tested engine. MySQL and older MariaDB refuse parts of the schema.
+            $this->add(! $mariadb || $number < 1104 ? 'gap' : ($number === 1104 ? 'ok' : 'check'), 'db-version', preg_replace('/[^\w.\-]/', '', $version) ?? '');
             $log = (array) DB::selectOne('SELECT @@log_bin AS log, @@log_bin_trust_function_creators AS trusted');
             // Error 1419: with the binary log on, only an administrator may otherwise create the schema's triggers.
             $this->add(! $log['log'] || $log['trusted'] ? 'ok' : 'gap', 'db-trigger-log', ! $log['log'] ? 'The binary log is off.'

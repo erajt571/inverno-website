@@ -1,6 +1,6 @@
 # P1 review and checks
 
-Use Linux containers with Docker Compose v2. Run from the repository root. The image pins PHP 8.4.28, Composer 2.11.3, Node 24.24.0 and npm 11.21.3 by digest. MySQL 8.4 LTS is separate, temporary, network internal to Compose with no published ports. Only the application and check scripts are mounted. The test name and dummy login are intentionally fixed. Never place live files or configuration here.
+Use Linux containers with Docker Compose v2. Run from the repository root. The image pins PHP 8.4.28, Composer 2.11.3, Node 24.24.0 and npm 11.21.3 by digest. MariaDB 11.4 LTS is separate, temporary, network internal to Compose with no published ports. Only the application and check scripts are mounted. The test name and dummy login are intentionally fixed. Never place live files or configuration here.
 
 ```sh
 docker compose run --rm --build check

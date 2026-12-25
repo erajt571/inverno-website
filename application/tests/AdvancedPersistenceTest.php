@@ -683,7 +683,7 @@ final class AdvancedPersistenceTest extends OrderTestCase
         $body = $this->body($quote, ['items' => $items]);
         $beforeOrders = DB::table('orders')->count();
 
-        // 1. Actual MySQL net_seal trigger MUST reject all three coherent substitutions on revision 1!
+        // 1. Actual MariaDB net_seal trigger MUST reject all three coherent substitutions on revision 1!
         foreach ([
             ['label' => 'null-compat-version', 'json' => $coherentNullPrice->encode(), 'fee' => 8000, 'total' => 308000, 'msg' => 'Missing offer compatibility anchor'],
             ['label' => 'stale-initial-compat', 'json' => $coherentStalePrice->encode(), 'fee' => 8000, 'total' => 308000, 'msg' => 'Stale initial compatibility snapshot'],
@@ -701,7 +701,7 @@ final class AdvancedPersistenceTest extends OrderTestCase
             );
             try {
                 $this->orders->createConfirmed($this->manual, random_bytes(32), $body, Zone::Inside);
-                self::fail('MySQL net_seal accepted coherent M1 attack: '.$attack['label']);
+                self::fail('MariaDB net_seal accepted coherent M1 attack: '.$attack['label']);
             } catch (QueryException $e) {
                 self::assertSame('45000', $e->errorInfo[0]);
                 self::assertStringContainsString($attack['msg'], $e->getMessage());
@@ -728,7 +728,7 @@ final class AdvancedPersistenceTest extends OrderTestCase
         $this->denied(409, fn () => Agreement::replay($fakeNullRev, $orderLines));
 
         // 3. Verify legitimate historical amendments (revision > 1) retaining an earlier compatibility snapshot
-        // still pass BOTH MySQL net_seal and PHP replay after compatibility advances!
+        // still pass BOTH MariaDB net_seal and PHP replay after compatibility advances!
         $skuC = $this->piece(50000, 10);
         $c3 = $this->publishAdvanced(['name' => 'M1 Live Offer C', 'type' => 'percent', 'value' => 2000, 'skus' => [$skuC]], [['sku' => $skuC, 'quantity' => 1]]);
         $newerCompatVersion = (int) Offers::currentCompatibility()->version;

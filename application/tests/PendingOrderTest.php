@@ -219,7 +219,7 @@ final class PendingOrderTest extends OrderTestCase
         $body = $this->body($this->orders->quote($this->manual, $this->items));
         $receipt = $this->orders->submit($this->manual, $key, $body);
         self::assertEquals($receipt, $this->orders->submit($this->manual, $key, $body));
-        $peer = DB::build(config('database.connections.mysql'));
+        $peer = DB::build(config('database.connections.mariadb'));
         $count = DB::table('operations')->count();
         DB::listen(function (QueryExecuted $event) use ($peer) {
             static $done = false;
@@ -254,7 +254,7 @@ final class PendingOrderTest extends OrderTestCase
 
     public function test_submit_holds_authoritative_dependencies_through_persistence(): void
     {
-        $peer = DB::build(config('database.connections.mysql'));
+        $peer = DB::build(config('database.connections.mariadb'));
         $edition = DB::table('products')->find($this->product)->published;
         $body = $this->body($this->orders->quote($this->web, $this->items));
         $blocked = [];
@@ -268,7 +268,7 @@ final class PendingOrderTest extends OrderTestCase
                     $peer->transaction(fn () => $peer->select("SELECT * FROM {$table} WHERE {$where} FOR UPDATE NOWAIT"));
                     self::fail('Unlocked quotation dependency');
                 } catch (QueryException $e) {
-                    self::assertSame(3572, $e->errorInfo[1]);
+                    self::assertSame(1205, $e->errorInfo[1]);
                     $blocked[] = $table;
                 }
             }

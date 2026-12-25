@@ -4,7 +4,7 @@
 #   sh dev/release.sh <commit> && sh dev/shared-host/run.sh <commit>
 # Simulated limits: one ordinary account, Apache with PHP-FPM, no FFmpeg, no pcntl, process functions
 # disabled, the PHP limits cPanel starts with, cron as the only background mechanism, three limited
-# database users, and MySQL's binary log on. It says nothing about a real provider.
+# database users, and MariaDB's binary log on. It says nothing about a real provider.
 set -eu
 export MSYS_NO_PATHCONV=1
 commit=$(git rev-parse --verify "${1:?usage: sh dev/shared-host/run.sh <commit>}^{commit}")
@@ -19,10 +19,10 @@ clean
 test "${KEEP:-}" = 1 || trap clean EXIT
 image=$(docker build -q dev/shared-host)
 docker network create "$net" >/dev/null
-docker run -d --name "$sql" --network "$net" --tmpfs /var/lib/mysql -e MYSQL_ROOT_PASSWORD=local-dummy -e MYSQL_DATABASE=account_inverno \
-    "$(sed -n 's/^ *image: \(mysql:.*\)/\1/p' compose.yaml)" --log-bin=ON --log-bin-trust-function-creators=OFF >/dev/null
+docker run -d --name "$sql" --network "$net" --tmpfs /var/lib/mysql -e MARIADB_ROOT_PASSWORD=local-dummy -e MARIADB_DATABASE=account_inverno \
+    "$(sed -n 's/^ *image: \(mariadb:.*\)/\1/p' compose.yaml)" --log-bin=ON --log-bin-trust-function-creators=OFF >/dev/null
 docker run -d --name "$web" --network "$net" "$image" >/dev/null
-root() { docker exec -i "$sql" mysql -h127.0.0.1 -uroot -plocal-dummy "$@" 2>/dev/null; }
+root() { docker exec -i "$sql" mariadb -h127.0.0.1 -uroot -plocal-dummy "$@" 2>/dev/null; }
 for i in $(seq 1 90); do root -e 'SELECT 1' account_inverno >/dev/null && break; sleep 1; done
 root <<'SQL'
 CREATE USER account_app@'%' IDENTIFIED BY 'local-dummy', account_backup@'%' IDENTIFIED BY 'local-dummy', account_migrate@'%' IDENTIFIED BY 'local-dummy';
@@ -49,13 +49,13 @@ foreach ($set as $name => $value) { $env = preg_replace("/^$name=.*$/m", "$name=
 file_put_contents("inverno/shared/.env", $env); chmod("inverno/shared/.env", 0600);'\'" $commit $sql" < application/.env.production.example
 install() { as "INVERNO_APPROVED_COMMIT=$commit INVERNO_APPROVED_TREE=$tree INVERNO_TRUSTED_SHA256=$trusted sh install-release.sh inverno $name.tar.gz ${1:-}"; }
 
-echo '== Stage. MySQL as it comes: the probe reports both settings to change, and migrations stop'
+echo '== Stage. MariaDB as it comes: the probe reports both settings to change, and migrations stop'
 install > /tmp/host-sim.log 2>&1 || { cat /tmp/host-sim.log; fail stage; }
 grep -E '^(ok|gap|check) ' /tmp/host-sim.log
 test "$(grep -c '^gap ' /tmp/host-sim.log)" = 2 && grep -q '^gap .*log_bin_trust_function_creators is off' /tmp/host-sim.log && grep -q '^gap .*db-collation' /tmp/host-sim.log || fail 'exactly two gaps were expected'
 staged='cd inverno/releases/* && '
 as "$staged DB_USERNAME=account_migrate DB_PASSWORD=local-dummy php artisan migrate --force" > /tmp/host-sim.log 2>&1 && fail 'migrated without the setting' || grep -q 1419 /tmp/host-sim.log || fail 'expected error 1419'
-check 'the probe names the setting before MySQL refuses with 1419'
+check 'the probe names the setting before MariaDB refuses with 1419'
 root -e 'SET GLOBAL log_bin_trust_function_creators = ON; DROP DATABASE account_inverno; CREATE DATABASE account_inverno CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci'
 echo '== Migrate with the migration user, then switch'
 as "$staged DB_USERNAME=account_app DB_PASSWORD=local-dummy php artisan migrate --force" >/dev/null 2>&1 && fail 'the website user could change the schema' || check 'the website user cannot change the schema'

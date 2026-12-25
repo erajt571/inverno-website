@@ -178,7 +178,7 @@ final class PublicationTest extends OwnerTestCase
             $change($publish + compact('proof'))->assertConflict();
             $proof = $change($review)->assertOk()->json('proof');
         }
-        config(['database.connections.competing' => config('database.connections.mysql')]);
+        config(['database.connections.competing' => config('database.connections.mariadb')]);
         $second = DB::connection('competing');
         $second->statement('SET SESSION innodb_lock_wait_timeout=1');
         DB::transaction(function () use ($second, $review, $id, $d) {

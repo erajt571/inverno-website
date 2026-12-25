@@ -53,7 +53,7 @@ final class HostProbeTest extends AppTestCase
                 'web-php', 'cron', 'tls', 'limits'] as $name) {
                 self::assertArrayHasKey($name, $checks, $name);
             }
-            // The pinned container: MySQL 8.4 with TRIGGER for the fixture user, the 3 s timeout and
+            // The pinned container: MariaDB 11.4 with TRIGGER for the fixture user, the 3 s timeout and
             // "sql" resolved by Docker's resolver. A shared backup disk is the only gap it can have.
             self::assertSame('ok', $checks['db-version']['state'], $checks['db-version']['detail']);
             self::assertSame('ok', $checks['db-trigger']['state']);
@@ -68,8 +68,8 @@ final class HostProbeTest extends AppTestCase
             self::assertSame('ok', $checks['durability']['state'], $checks['durability']['detail']);
             self::assertStringEndsWith('Left nothing behind: yes.', $checks['durability']['detail']);
             self::assertSame([], array_values(array_diff((array) scandir($backups), ['.', '..'])), 'The durability probe left a file.');
-            foreach ([config('app.key'), config('database.connections.mysql.password'), config('database.connections.mysql.username'),
-                config('database.connections.mysql.database'), 'sql', base_path(), storage_path(), $backups, sys_get_temp_dir()] as $private) {
+            foreach ([config('app.key'), config('database.connections.mariadb.password'), config('database.connections.mariadb.username'),
+                config('database.connections.mariadb.database'), 'sql', base_path(), storage_path(), $backups, sys_get_temp_dir()] as $private) {
                 self::assertStringNotContainsString((string) $private, $output);
             }
         } finally {
@@ -92,13 +92,13 @@ final class HostProbeTest extends AppTestCase
         [, $checks] = self::probe();
         self::assertSame('ok', $checks['backup-device']['state']);
         self::assertSame('ok', $checks['db-trigger']['state']);
-        $user = config('database.connections.mysql.username');
+        $user = config('database.connections.mariadb.username');
         try {
             config(['operations.backup.username' => 'fixture_notrigger', 'operations.backup.password' => 'local-dummy']);
             self::assertSame('gap', self::probe()[1]['db-trigger']['state']);
         } finally {
-            config(['database.connections.mysql.username' => $user]);
-            DB::purge('mysql');
+            config(['database.connections.mariadb.username' => $user]);
+            DB::purge('mariadb');
         }
     }
 }

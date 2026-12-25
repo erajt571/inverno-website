@@ -1,6 +1,5 @@
 <?php
 
-use App\Integrity\Definition;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -9,27 +8,27 @@ return new class extends Migration
 {
     private const OFFERS = <<<'SQL'
 CREATE TABLE `offer_versions` (
-  `campaign` bigint unsigned NOT NULL,
-  `version` int unsigned NOT NULL,
+  `campaign` bigint(20) unsigned NOT NULL,
+  `version` int(10) unsigned NOT NULL,
   `state` varchar(12) NOT NULL,
-  `capacity` int unsigned DEFAULT NULL,
+  `capacity` int(10) unsigned DEFAULT NULL,
   `definition` longtext NOT NULL,
   `operation_id` char(64) NOT NULL,
-  `epoch` bigint unsigned NOT NULL,
-  `created_at` timestamp(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `epoch` bigint(20) unsigned NOT NULL,
+  `created_at` timestamp(6) NOT NULL DEFAULT current_timestamp(6),
   PRIMARY KEY (`campaign`,`version`),
   UNIQUE KEY `offer_operation` (`operation_id`),
   CONSTRAINT `offer_operation` FOREIGN KEY (`operation_id`) REFERENCES `operations` (`id`),
-  CONSTRAINT `offer_valid` CHECK (((`campaign` > 0) and (`version` > 0) and (`epoch` > 0) and json_valid(`definition`) and ((`capacity` is null) or (`capacity` > 0)) and (`state` in (_utf8mb4'draft',_utf8mb4'published',_utf8mb4'paused',_utf8mb4'ended'))))
+  CONSTRAINT `offer_valid` CHECK (`campaign` > 0 and `version` > 0 and `epoch` > 0 and json_valid(`definition`) and (`capacity` is null or `capacity` > 0) and `state` in ('draft','published','paused','ended'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 SQL;
 
     private const LEGACY = <<<'SQL'
-((`revision` > 0) and (`policy_version` > 0) and (`subtotal` > 0) and (`fee_min` >= 0) and (`fee_max` >= `fee_min`) and ((`subtotal` % 100) = 0) and ((`fee_min` % 100) = 0) and ((`fee_max` % 100) = 0) and (`total_min` = (`subtotal` + `fee_min`)) and (`total_max` = (`subtotal` + `fee_max`)) and (((`zone` = _utf8mb4'unknown') and (`delivery_agreed` = 0)) or ((`zone` in (_utf8mb4'inside',_utf8mb4'outside')) and (`delivery_agreed` = 1) and (`fee_min` = `fee_max`))))
+`revision` > 0 and `policy_version` > 0 and `subtotal` > 0 and `fee_min` >= 0 and `fee_max` >= `fee_min` and `subtotal` MOD 100 = 0 and `fee_min` MOD 100 = 0 and `fee_max` MOD 100 = 0 and `total_min` = `subtotal` + `fee_min` and `total_max` = `subtotal` + `fee_max` and (`zone` = 'unknown' and `delivery_agreed` = 0 or `zone` in ('inside','outside') and `delivery_agreed` = 1 and `fee_min` = `fee_max`)
 SQL;
 
     private const TOTALS = <<<'SQL'
-(((cast(`pricing_version` as char charset binary) = _utf8mb4'bdt-whole-v1') and (`pricing` is null) and (`total_min` = (`subtotal` + `fee_min`)) and (`total_max` = (`subtotal` + `fee_max`))) or ((cast(`pricing_version` as char charset binary) = _utf8mb4'bdt-net-v2') and (`pricing` is not null) and json_valid(`pricing`) and (`total_min` >= `fee_min`) and (`total_max` >= `total_min`) and (`total_max` <= (`subtotal` + `fee_max`)) and (`total_max` <= 9007199254740991) and ((`total_min` % 100) = 0) and ((`total_max` % 100) = 0)))
+(cast(`pricing_version` as char charset binary) = 'bdt-whole-v1' and `pricing` is null and `total_min` = `subtotal` + `fee_min` and `total_max` = `subtotal` + `fee_max` or cast(`pricing_version` as char charset binary) = 'bdt-net-v2' and `pricing` is not null and json_valid(`pricing`) and `total_min` >= `fee_min` and `total_max` >= `total_min` and `total_max` <= `subtotal` + `fee_max` and `total_max` <= 9007199254740991 and `total_min` MOD 100 = 0 and `total_max` MOD 100 = 0)
 SQL;
 
     private const SEAL = <<<'SQL'
@@ -67,10 +66,10 @@ BEGIN
                 price BIGINT PATH '$.price', extra INT PATH '$.extra'
               )) x JOIN order_lines l ON l.revision_id=rid AND l.sku_id=x.sku AND l.edition_id=x.edition
               WHERE x.qty=l.quantity AND x.price BETWEEN 0 AND l.unit_price AND x.price MOD 100=0
-                AND x.extra BETWEEN 0 AND x.qty AND (x.extra=0 OR x.price>=100) FOR UPDATE OF l;
+                AND x.extra BETWEEN 0 AND x.qty AND (x.extra=0 OR x.price>=100) FOR UPDATE;
             IF matched<>NEW.line_count OR matched<>unique_lines
                OR NOT (matched <=> JSON_LENGTH(doc,CONCAT('$.scenarios[',n,'].units')))
-               OR NOT (value_sum <=> JSON_UNQUOTE(JSON_EXTRACT(doc,CONCAT('$.scenarios[',n,'].net')))) THEN
+               OR NOT (value_sum <=> JSON_VALUE(doc,CONCAT('$.scenarios[',n,'].net'))) THEN
                 SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Invalid unit allocations';
             END IF;
         END WHILE;
@@ -106,20 +105,20 @@ SQL;
         if (! Schema::hasTable('offer_versions')) {
             DB::statement(self::OFFERS);
         }
-        if (Definition::of('offer_versions') !== self::OFFERS) {
+        if (DB::selectOne('SHOW CREATE TABLE offer_versions')->{'Create Table'} !== self::OFFERS) {
             throw new RuntimeException('Unexpected offer_versions definition.');
         }
-        $check = str_replace('(`total_min` = (`subtotal` + `fee_min`)) and (`total_max` = (`subtotal` + `fee_max`))', self::TOTALS, self::LEGACY);
+        $check = str_replace('`total_min` = `subtotal` + `fee_min` and `total_max` = `subtotal` + `fee_max`', self::TOTALS, self::LEGACY);
         if (! Schema::hasColumn('order_revisions', 'pricing')) {
-            $ddl = Definition::of('order_revisions');
-            if (! str_contains($ddl, 'CONSTRAINT `order_revisions_chk_1` CHECK ('.self::LEGACY.')')) {
+            $ddl = DB::selectOne('SHOW CREATE TABLE order_revisions')->{'Create Table'};
+            if (! str_contains($ddl, 'CONSTRAINT `CONSTRAINT_1` CHECK ('.self::LEGACY.')')) {
                 throw new RuntimeException('Unexpected gross revision guard.');
             }
-            DB::statement("ALTER TABLE order_revisions DROP CONSTRAINT order_revisions_chk_1, ADD pricing LONGTEXT NULL,
+            DB::statement("ALTER TABLE order_revisions DROP CONSTRAINT CONSTRAINT_1, ADD pricing LONGTEXT NULL,
                 ADD CONSTRAINT revision_amounts CHECK ($check)");
         }
-        $ddl = Definition::of('order_revisions');
-        if (! str_contains($ddl, '`pricing` longtext,') || ! str_contains($ddl, 'CONSTRAINT `revision_amounts` CHECK ('.$check.')')) {
+        $ddl = DB::selectOne('SHOW CREATE TABLE order_revisions')->{'Create Table'};
+        if (! str_contains($ddl, '`pricing` longtext DEFAULT NULL') || ! str_contains($ddl, 'CONSTRAINT `revision_amounts` CHECK ('.$check.')')) {
             throw new RuntimeException('Unexpected pricing schema.');
         }
         $immutable = "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Immutable offer version'";
@@ -143,7 +142,7 @@ SQL;
         }
         DB::statement('DROP TRIGGER net_terms');
         DB::statement('DROP TRIGGER net_seal');
-        DB::statement('ALTER TABLE order_revisions DROP CONSTRAINT revision_amounts, DROP pricing, ADD CONSTRAINT order_revisions_chk_1 CHECK ('.self::LEGACY.')');
+        DB::statement('ALTER TABLE order_revisions DROP CONSTRAINT revision_amounts, DROP pricing, ADD CONSTRAINT CONSTRAINT_1 CHECK ('.self::LEGACY.')');
         Schema::drop('offer_versions');
     }
 };

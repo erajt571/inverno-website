@@ -53,7 +53,7 @@ $controls = [
     'p6-archive-header' => [$t('test_an_archive_whose_header_cannot_be_written_is_released_once'), 'Released exactly once.', [
         ['app/Operations/Archive.php', "        } catch (\\Throwable \$e) {\n            // The caller never receives this archive, so it cannot discard it: release it here.\n            \$archive->discard();\n            throw \$e;\n        }", "        } finally {\n        }"]]],
     'p6-fail-fast' => ['DatabaseOutageTest::test_an_unreachable_database_fails_each_request_within_ten_seconds_and_the_identical_retry_places_one_order', 'GET /health took', [
-        ['app/Providers/AppServiceProvider.php', "\$this->app->bind('db.connector.mysql', FailFastConnector::class);", '']]],
+        ['app/Providers/AppServiceProvider.php', "\$this->app->bind('db.connector.mariadb', FailFastConnector::class);", '']]],
     'p6-connect-timeout' => ['DatabaseOutageTest::test_an_unreachable_database_fails_each_request_within_ten_seconds_and_the_identical_retry_places_one_order', 'The shipped connect timeout.', [
         ['config/database.php', "            'options' => [PDO::ATTR_TIMEOUT => \$timeout],\n        ],\n        // Isolated", "        ],\n        // Isolated"]]],
     'safelog-channel' =>['BoundaryTest::test_the_configured_channel_applies_the_filter_and_never_falls_back', 'The emergency logger was used.', [

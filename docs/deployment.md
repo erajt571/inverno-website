@@ -215,7 +215,7 @@ The website stores films as uploaded. It never converts video.
 Follow [operations section 10](p5a-operations.md#10-isolated-restore-drill). On this host:
 
 - Download the backup's folder from the bucket: `database.bin`, `media.bin`, `manifest.json` and `manifest.sig`, into one folder named with the backup id. A folder without `manifest.json` is an incomplete copy.
-- Practise on the custodian's computer or another isolated MySQL 8.4 server, never over the live database. For a real recovery, create a new empty database and a user limited to it with ALL PRIVILEGES, and run the restore from a staged release folder that has no cached configuration.
+- Practise on the custodian's computer or another isolated MariaDB 11.4 server, never over the live database. For a real recovery, create a new empty database and a user limited to it with ALL PRIVILEGES, and run the restore from a staged release folder that has no cached configuration.
 - Type `BACKUP_SECRET_KEY` for that one command, as in step 6.2. Never write it into `shared/.env`: Status turns critical if it is there.
 - Afterwards change `DB_DATABASE` in `shared/.env`, move the restored media into `shared/storage/app/private/catalogue`, run `config:cache` and continue at the re-enrolment step.
 
@@ -259,8 +259,8 @@ Deferred from the 2026-12-23 review of PR #17 by the owner's direction. Deferrin
 | A film's decoder settings and picture units are copied without being decoded or validated as H.264. | Upload only films you exported yourself. Watch each one in Studio before confirming permission. |
 | A clip trimmed by up to about half a second can keep those frames in the file. | Export a fresh, fully trimmed file from a video editor. Never rely on a phone's trim to remove something private. |
 | Permission is not confirmed separately for each size, and Studio does not check that the sizes show the same picture. | Make all sizes from one source and watch each before confirming. |
-| `ops:probe` does not strictly require PHP 8.4.28 or later with MySQL 8.4, nor prove every grant, path and setting. | Check the versions and section 9 by hand on the real account. |
+| `ops:probe` does not strictly require PHP 8.4.28 or later with MariaDB 11.4.14, nor prove every grant, path and setting. | Check the versions and section 9 by hand on the real account. |
 | The web rules are not limited to a fixed list of redirect hosts. | Set `SHOP_HOST` and `STUDIO_HOST` exactly and check the redirects in section 9. |
-| Migrations were edited in place. Only a new, empty MySQL 8.4 database is supported; upgrading an existing one is untested. | Never point this release at an earlier MariaDB or demonstration database. |
+| Migrations were restored to MariaDB 11.4 in place. Only a new, empty MariaDB 11.4 database is supported; upgrading an existing or partially migrated database is untested. | Never point this release at an existing, partially migrated or demonstration database. |
 | A rollback after a migration has not been rehearsed between two different releases. | Roll back only releases without a migration; otherwise fix forward or restore into a new database. |
 | The lease check and the publication that follows it are two steps, not one. | Do not run `ops:backup` by hand while cron is running it, and drain before changes. |

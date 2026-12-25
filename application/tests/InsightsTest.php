@@ -151,7 +151,7 @@ final class InsightsTest extends OrderTestCase
 
     public function test_receipt_and_refund_corrections_keep_their_own_event_days_and_csv_columns(): void
     {
-        // MySQL supplies the immutable event timestamps. Move only this test session's clock.
+        // MariaDB supplies the immutable event timestamps. Move only this test session's clock.
         $clock = fn (string $utc) => DB::statement('SET timestamp='.CarbonImmutable::parse($utc, 'UTC')->timestamp);
         $report = fn (string $day) => $this->insights($day, $day, 'website');
         $before = $report('2025-04-02');

@@ -59,7 +59,7 @@ final class ConcurrencyTest extends OwnerTestCase
         $keep = DB::table('passkeys')->max('id');
         $access = new OwnerAccess;
         // Fail immediately on contention. At this point login has not locked a passkey yet.
-        DB::statement('SET SESSION innodb_lock_wait_timeout = 1');
+        DB::statement('SET SESSION innodb_lock_wait_timeout = 0');
         try {
             $access->revokeOthers(1, $keep);
             self::fail('Revocation passed the uncommitted owner read');

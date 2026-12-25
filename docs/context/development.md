@@ -2010,3 +2010,19 @@ Planning snapshot: 56359b79a371a9da1c4f48f4563c6ae5dd71b382
 - Review packet generated locally with manifest SHA-256 `00b7f594066ef234ae10f90769e40e441da0a12147e2bf7b9ad2d872fed6d5f6`. No merge, deployment, DNS change, production DB modification, real-data import, checkout activation or provider contact performed. Next: independent exact-head acceptance review of PR #18.
 
 Planning snapshot: 267a198bfee224d1798ca15fea81d0a61bebace1
+
+## 2026-12-25 — Independent review of draft PR #18 (Claude Code)
+
+- Scope: Eraj's chat request to take over the check of Antigravity's work after Codex reached its limit. Review only: no commit to the PR, no merge, no ready-for-review change, no deployment, no provider contact.
+- Read context/live e0957eb: planning and development changes since cf4787f; the other five documents are unchanged since 56359b7 and were not reread.
+- Reviewed head 4bce6eb14b8014673b701a035c5fe1d9972b4410, tree 8a384bf5bb7230dd3d50b3946583f45a75f1df1b, base main 10a97184b375fafe59f512d23b16f0d5a1715654. GitHub reports it mergeable and clean.
+- Verdict: accepted for merge, no blocking finding. Reviewer note: the PR follows the approach of my own earlier assessment, so this is an independent check of the implementation, not of the approach.
+- Method: compared the PR tree with a reversal of 349c8e7 computed separately before the PR existed. Only 21 files differ, all read in full diff. Migrations equal the pre-swap set plus 000036. In app/Operations and app/Console only HostProbe, Backup, BackupUser and FailFastConnector differ from main, engine lines and comments only; app/Catalogue, logging, routes, public and the release scripts are identical.
+- Hosted run 51747314368 log read: merge preview 66d1ae7, 359 tests in the main sequence, 14 repeated in isolation, audits clean.
+- Closed an omission: all 19 negative controls ran on the exact head, local MariaDB 11.4.14, and behaved as intended.
+- Note, not blocking: the packet says pki-framework 1.7.0 was required. The advisory is fixed in 1.6.5; 1.7.0 is a feature release published 2026-12-24. It is used in passkey key handling. Audit is clean and the hosted suite and Chrome Studio session passed with it. Check a real passkey sign-in on the host after deployment.
+- Not independently checked: Antigravity's local logs, packet manifest and shared-host simulation; physical devices; Rabbie's host.
+- Open before deployment: new empty database approved by Eraj, contents of the current one, deployed revision, TRIGGER and binary log settings, checkout state, revocation of the exposed enrolment grant.
+- Next: Eraj's separate merge approval, then a separate deployment approval.
+
+Planning snapshot: e0957eb7023655832c9c6d0c7a99c4580c12d368

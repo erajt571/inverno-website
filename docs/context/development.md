@@ -2026,3 +2026,15 @@ Planning snapshot: 267a198bfee224d1798ca15fea81d0a61bebace1
 - Next: Eraj's separate merge approval, then a separate deployment approval.
 
 Planning snapshot: e0957eb7023655832c9c6d0c7a99c4580c12d368
+
+## 2026-12-25 — PR #18 merged, MariaDB 11.4 on main (Claude Code)
+
+- Authorization: Eraj's chat instruction "Merge PR #18", after the review recorded at context 7b534cb.
+- Before merge, unchanged: head 4bce6eb14b8014673b701a035c5fe1d9972b4410, base 10a97184b375fafe59f512d23b16f0d5a1715654, tree 8a384bf5bb7230dd3d50b3946583f45a75f1df1b, Foundation run 51747314368 success, context/live 7b534cb.
+- Marked ready and merged 2026-12-25T07:53:53Z with the head pinned.
+- Main: 1408bb4d5965db8c667780fc8abdf1638baeb19c, parents the reviewed base and head, tree equal to the reviewed tree. The workflow runs on pull requests only, so there is no separate run on main.
+- The public checkout page, read without signing in on 2026-12-25, says checkout is closed.
+- No deployment, release build, database change, provider contact or activation. The live site still runs whatever Rabbie deployed earlier.
+- Next: Rabbie's answers (contents of the current database, deployed revision and server edits, TRIGGER and binary log settings), revocation of the exposed enrolment grant, then Eraj's separate approval of a new empty database and of deployment.
+
+Planning snapshot: 7b534cbfd5b517d893a4d65f8e6ced6871e576bb

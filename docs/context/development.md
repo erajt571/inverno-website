@@ -2038,3 +2038,13 @@ Planning snapshot: e0957eb7023655832c9c6d0c7a99c4580c12d368
 - Next: Rabbie's answers (contents of the current database, deployed revision and server edits, TRIGGER and binary log settings), revocation of the exposed enrolment grant, then Eraj's separate approval of a new empty database and of deployment.
 
 Planning snapshot: 7b534cbfd5b517d893a4d65f8e6ced6871e576bb
+
+## 2026-12-26 — Original Edition II restoration prepared locally (Codex)
+
+- Eraj authorized local preparation and isolated tests only. Main 1408bb4d5965db8c667780fc8abdf1638baeb19c, PR #18, PHP 8.4.28 and MariaDB 11.4.14. No app changes. Original stopped demo left untouched. Its tmpfs database was gone. Replayed b982cdb4fbf85da6c13c3a8abf3dd0479c5a919a from the recorded edition --commerce and film steps using the retained assets read-only. All 702 source objects matched by SHA-256. Cannot certify unrecorded subsequent database edits.
+- Private local handoff Inverno-Restoration-1408bb4, archive Inverno-Edition-II-1408bb4.tar.gz, SHA-256 6888c820e66054796c1f36a476da1657460b7e4d15678cff2964da1e4a00724d. Includes content-only standalone CLI, inventory, checksums and cPanel import and rollback instructions. No private bundle or application files pushed.
+- Isolated import verified 12 published pieces, 38 SKUs, 62 placeholder units, BDT 1000–2100, 54 photos and 698 photo objects, Line of sight opening and three Bolero sizes. Retained test descriptions and measurements verbatim. No sample order, identity, credentials, policy, reservation or finance imports. Fresh destination catalogue and stock events only as required by the services. Duplicate, missing approval and checkout-enabled guards refused. All 12 public models matched. All 15 storefront responses matched after normalizing build and clip URLs. Video frames matched after shared-host MP4 cleaning. Local Chrome at 390 and 1440 checked the home, shop, Bolero and muted playback. Checkout closed.
+- Studio service writes tested and rolled back for every product, every SKU, website publication and film withdrawal. Media audit passed. Encrypted before/after backups verified. Pre-import restore into a separate empty DB came up paused with zero pieces. No production access, enrolment, deployment, DNS change or activation. No real passkey or physical device test.
+- Pending separate owner media and publication approvals, secure owner setup, host release and empty-state checks, verified host backup and separate import authorization. Do not reuse synthetic permissions. Keep checkout closed pending owner corrections and separate launch approval. Antigravity handoff saved locally.
+
+Planning snapshot: cf45d477033a22513c33fb1672140fb3ddb635ce

@@ -1195,3 +1195,7 @@ Eraj confirms demo products and media are actual intended content and requires t
 
 ## 2026-12-26 — Hosting access handover
 Eraj reports Rabbie supplied cPanel access; login not yet verified. Owner enrolment delayed due to availability. Recommend credential rotation after disclosure, verify hosting access and release/migrations, prepare catalogue-only transfer independently of owner enrolment. No credentials recorded, no production changes or activation authorized.
+
+
+## 2026-12-26 — Content restoration delegation
+Eraj selects Codex to prepare and locally test the demo content restoration package while GPT guides read-only cPanel verification in parallel. No production import, deployment, checkout activation or credential sharing with Codex authorized by this request.

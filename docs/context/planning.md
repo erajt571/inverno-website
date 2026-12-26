@@ -1191,3 +1191,7 @@ Rabbie reports the updated site is live (user-provided screenshot). GPT independ
 
 ## 2026-12-25 — Confirmed demo content restoration requirement
 Eraj confirms demo products and media are actual intended content and requires the production storefront to match the temporary Cloudflare Tunnel demo, including catalogue, campaign content, presentation, and placeholder demo prices/stock to be corrected by owner in Studio. Transfer only intended catalogue/media/configuration, not synthetic orders/customers or credentials. Keep checkout closed until owner validates prices and stock. Rabbie handled hosting; coordinate safe content-only import and private owner enrolment, verify live migration/release and backup first. No destructive import or production activation authorized.
+
+
+## 2026-12-26 — Hosting access handover
+Eraj reports Rabbie supplied cPanel access; login not yet verified. Owner enrolment delayed due to availability. Recommend credential rotation after disclosure, verify hosting access and release/migrations, prepare catalogue-only transfer independently of owner enrolment. No credentials recorded, no production changes or activation authorized.

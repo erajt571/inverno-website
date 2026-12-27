@@ -2067,3 +2067,15 @@ Planning snapshot: 1d96c935d21267f6635074ffb64bb53e3a55c7dd
 - Context consumed `e6a12be84980c9e844f9be2145bb882458e1e4e3`. Protocol `ca2dbcb19b0fdb16b3eb26101a8b63b26eafa659`, planning `e5c623fac4b17905cee4b3b0bbb77f713d990d6f`, development `7d7fa9b82c7670d21ea176f537eba5e6950fbfef`, Studio `f400979ad796b54c13e8ec0f8e1c8287a94880ae`, architecture `bc8774c5666a9941868aa41fe2aff02681874557`, audit `4bbd80c440ee56e067ceb629852cd9e9e5b86050`, baseline `e934e815e8b5e2c375f1de3d63c57de8159ee419`.
 
 Planning snapshot: e6a12be84980c9e844f9be2145bb882458e1e4e3
+
+## 2026-12-27 — Restoration package rechecked; hosted shell access still unverified (Claude Code, read-only)
+
+- Scope: Eraj's continuation request. No application change, production access, import, deployment, enrolment grant or checkout change. The host was not contacted over SSH.
+- Coverage: protocol and the newest planning and development entries read directly. A delegated read-only pass covered the other four documents and searched older planning and development entries.
+- Package: archive `Inverno-Edition-II-1408bb4.tar.gz`, 144,591,961 bytes, SHA-256 `6888c820e66054796c1f36a476da1657460b7e4d15678cff2964da1e4a00724d`, matches its sidecar and the 2026-12-26 record. 720 entries, no links or unsafe paths, 716/716 payload hashes pass. `content.json` holds 12 products, 38 SKUs, 62 units and 54 media records. `RELEASE.sha256` passes against a fresh export of `1408bb4`. The import and verify rehearsal was not repeated.
+- GitHub: `origin/main` `1408bb4d5965db8c667780fc8abdf1638baeb19c`, no open pull requests, no GitHub deployment records.
+- Public checks without sign-in: `/`, `/shop`, `/health`, `/checkout` and the Studio sign-in page return 200. Home and shop show no pieces. Checkout says closed.
+- Open before import: working shell access and independently checked server fingerprint; deployed revision, `migrate:status`, probe, empty catalogue and backup setup on the host; owner access and backup passkey as `IMPORT.md` section 1 requires; revocation of the exposed enrolment grant; media and publication permission; separate import authorization.
+- For decision: all 12 packaged descriptions read "Isolated visual fixture. Measurements, combinations and prices are test data." and would be public after import. Older baseline clauses forbid unverified prices and stock in production; planning 2026-12-25 confirms the demo set, but no new baseline version records it.
+
+Planning snapshot: 995c6f52b25ed15ae22d66969a0cd768bac8da8c

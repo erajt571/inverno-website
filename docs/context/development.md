@@ -2079,3 +2079,11 @@ Planning snapshot: e6a12be84980c9e844f9be2145bb882458e1e4e3
 - For decision: all 12 packaged descriptions read "Isolated visual fixture. Measurements, combinations and prices are test data." and would be public after import. Older baseline clauses forbid unverified prices and stock in production; planning 2026-12-25 confirms the demo set, but no new baseline version records it.
 
 Planning snapshot: 995c6f52b25ed15ae22d66969a0cd768bac8da8c
+
+## 2026-12-27 — Content import depends on owner enrolment (Claude Code, read-only)
+
+- Source reading of `1408bb4` and the packaged `restore.php`, not a host test. `restore.php check` and `apply` require `users` row 1. `FirstOwner::bootstrap` creates that row only when the owner completes passkey registration; `studio:enrol` itself creates no user.
+- So on a host with no enrolled owner the saved package cannot be imported. This conflicts with the expectation that delayed enrolment would not block content restoration. Host owner state is unverified.
+- Proposal: keep the importer unchanged and schedule enrolment before the import window. Any bypass is an identity-code or importer change needing its own approval and review. Backup preparation and read-only host checks do not depend on enrolment.
+
+Planning snapshot: 3ba38c9dfc4dc8a5a42b646ab219b5ed8ca05ffb

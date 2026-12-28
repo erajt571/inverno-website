@@ -2135,3 +2135,14 @@ Planning snapshot: 13237d8c7cfc24852b50e8237d6c8e6bdf6368ae
 - Awaiting Eraj: dependency update PR. No production change.
 
 Planning snapshot: bec71545fcb295eb1efe99647ce476cb6cef4a66
+
+## 2026-12-29 — One-script install and import prepared; awaiting Eraj's run (Claude Code)
+
+- Eraj asked for the shortest path. Instead of a new database, folder layout and backup bucket, `go.sh` (private, local) installs a release into the existing `~/laravel`, rebuilds the existing database after confirming it holds no users, products or orders, creates owner row 1 with no passkey, and imports the restoration package. It keeps the old app, web folder and a database dump in `~/inverno-before`. Checkout stays off.
+- Release: local commit `e2e6fa8c7d8fd925bc5e59a5b4257f1fa72f60a5`, tree `6c0cf23bcee6dbe81ea0a3b0bc595e75d6cd0d7a`, branch `claude/dependency-advisories` on `1408bb4`; only `composer.lock` changes (the four advisory fixes). Archive SHA-256 `ccb8280bd8083471ea1df4889352633110f49919fe5c233530325f7c8b9985db`. Not pushed, no hosted CI, no independent review.
+- Local evidence: `check` exit 0, 359 tests passed. Docker rehearsal on a flat layout with synthetic data: install and import verified 12 pieces, 38 SKUs, 62 units; pages and sample photos 200; checkout closed; `owner:access recover` printed a code; a forced database-stage failure restored the old app. The importer copy has its release constant repointed. Not rehearsed on the host.
+- A `1408bb4` archive with the advisories accepted was also built at Eraj's permission (SHA-256 `f2d4c1aa991cb06ea04ff863c163b66a46aac378054726d9ed6d8b081d06e45f`, file list matches the package). Unused fallback.
+- Deferred until after go-live: automated backups and cron, limited database users, owner passkeys, pull request and review for `e2e6fa8`.
+- Eraj reports the three files uploaded to the host. `go.sh` not yet run.
+
+Planning snapshot: 9f4cb37a5b61f41d4b718ada8e1e3b0d7b30adda

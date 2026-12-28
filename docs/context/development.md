@@ -2124,3 +2124,14 @@ Planning snapshot: c3d1d5afa035707587f81188062e671a6b83f384
 - Next, awaiting Eraj: prepare the clean `1408bb4` install (release archive and step list, local work only).
 
 Planning snapshot: 13237d8c7cfc24852b50e8237d6c8e6bdf6368ae
+
+## 2026-12-28 — Release build of 1408bb4 refused by dependency audit (Claude Code, local only)
+
+- Eraj approved preparing the clean-install package. `dev/release.sh 1408bb4d5965db8c667780fc8abdf1638baeb19c` stopped at `composer audit --locked --no-dev`; no archive was produced.
+- 6 advisories in 4 packages, reported 2026-12-26 to 28: `egulias/email-validator` 4.0.5 (2 high), `league/commonmark` 2.11.1 (medium), `nesbot/carbon` 3.15.2 (medium, low), `nette/utils` 4.1.6 (low). A static search of `application/app`, `routes` and `config` found no mail sending, email validation or markdown use; vendor paths not analysed.
+- A throwaway-container update to 4.0.7, 2.12.0, 3.17.0 and 4.1.7 gave a clean audit. Nothing committed, not tested.
+- The restoration package is pinned to `1408bb4` and will need repointing and a new rehearsal for a patched commit.
+- Install step list drafted locally. It also records that `ops:probe` refuses a switch on a shared disk unless `BACKUP_COPY_ENDPOINT` names a bucket, so an R2 bucket is needed before going live.
+- Awaiting Eraj: dependency update PR. No production change.
+
+Planning snapshot: bec71545fcb295eb1efe99647ce476cb6cef4a66

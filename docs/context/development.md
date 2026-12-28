@@ -2190,3 +2190,11 @@ Planning snapshot: 19c367c9b24a60f90b551d15b60976d05b529e3e
 - Still open: run `backup-setup.sh` before she edits much (no output reported yet); test-data sentence in descriptions; PR #19 review.
 
 Planning snapshot: 5a16cf5ec71b15275ec3e698e5e1da6ddc60936e
+
+## 2026-12-29 — Backups set up on the host (reported by Eraj)
+
+- Eraj reports the backup steps done through step 7: keys made and stored, `backup-setup.sh` run on the host, the archive downloaded and the off-host check run. Claude Code saw only the key-creation output; the host and check outputs were not shared.
+- Still to confirm: `~/backup-daily.log` shows an `OK` line from the scheduled run on 2026-12-30. Download the archive weekly.
+- Keys in custody are three lines (`BACKUP_PUBLIC_KEY`, `BACKUP_SECRET_KEY`, `BACKUP_VERIFY_KEY`).
+
+Planning snapshot: 87d2d4e82360256f3697c673af147f4c063e3944

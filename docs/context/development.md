@@ -2097,3 +2097,13 @@ Planning snapshot: 3ba38c9dfc4dc8a5a42b646ab219b5ed8ca05ffb
 - Effect: the packaged import stays on hold until the deployed release and layout are reconciled. No production change made.
 
 Planning snapshot: 82f3e544e6d94ac1fce46e80f0bcdb21ddb71c13
+
+## 2026-12-28 — Host state read: modified pre-MariaDB release, no business data (Claude Code, from Eraj's screenshots)
+
+- `~/laravel/RELEASE.json` says `10a97184b375fafe59f512d23b16f0d5a1715654` (PR #17, MySQL). The database is MariaDB 11.4.14, connection name `mysql`, 60 tables, all 33 migrations Ran in one batch. Unmodified `10a9718` cannot migrate on MariaDB, so host code or migrations differ from the repository; extent and trigger coverage unverified.
+- Zero rows in users, passkeys, products, SKUs, media, editions, orders, operations and financial events. Rows exist in cache, sessions, migrations and the singleton state tables. No owner is enrolled.
+- `ops_backups` and `ops_heartbeats` are empty: no backup recorded and no sign cron has run.
+- `public_html/link.php` and `laravel/link-key.php` are on the host and in neither `10a9718` nor `1408bb4`. Purpose unknown; web-reachable script, review needed.
+- Proposal, not approved: keep the current install untouched and install verified `1408bb4` by `docs/deployment.md` with a new empty database, then enrol the owner and import. No production change made.
+
+Planning snapshot: bc27aa1c680646631acc311c69e53eddc2ca69f8

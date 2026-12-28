@@ -2116,3 +2116,11 @@ Planning snapshot: bc27aa1c680646631acc311c69e53eddc2ca69f8
 - Recommended: move it out of the web root now. Awaiting Eraj's approval; not yet done.
 
 Planning snapshot: c3d1d5afa035707587f81188062e671a6b83f384
+
+## 2026-12-28 — Web maintenance page removed from the public folder (run by Eraj, checked by Claude Code)
+
+- Eraj reports moving `public_html/link.php` to `~/link.php.removed`. Afterwards `https://getinverno.com/link` and `/link.php` return 404; `/`, `/shop`, `/health`, `/checkout` and the Studio sign-in page return 200.
+- `~/laravel/link-key.php` remains outside the web root. Rabbie should be told the page is gone.
+- Next, awaiting Eraj: prepare the clean `1408bb4` install (release archive and step list, local work only).
+
+Planning snapshot: 13237d8c7cfc24852b50e8237d6c8e6bdf6368ae

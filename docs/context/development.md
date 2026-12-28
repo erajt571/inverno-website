@@ -2087,3 +2087,13 @@ Planning snapshot: 995c6f52b25ed15ae22d66969a0cd768bac8da8c
 - Proposal: keep the importer unchanged and schedule enrolment before the import window. Any bypass is an identity-code or importer change needing its own approval and review. Backup preparation and read-only host checks do not depend on enrolment.
 
 Planning snapshot: 3ba38c9dfc4dc8a5a42b646ab219b5ed8ca05ffb
+
+## 2026-12-28 — cPanel Terminal works; host layout differs from the import runbook (Claude Code, from Eraj's screenshots)
+
+- Read-only commands run by Eraj in cPanel Terminal. Claude Code did not connect to the host. SSH from Eraj's PC not yet retested.
+- The three SSH host key fingerprints read from inside the server match those saved on Eraj's PC.
+- The app is in `~/laravel` (with `artisan` and `RELEASE.json`), not the documented `~/inverno/current` and `shared/`. `/usr/local/bin/php` is 8.4.29; `/usr/local/bin/ea-php84` does not exist.
+- A `inverno-cpanel-10a97184b375.zip` is in the home folder. `10a9718` is the PR #17 merge, before the MariaDB correction `1408bb4` that the package requires. What `~/laravel` actually runs is not yet verified.
+- Effect: the packaged import stays on hold until the deployed release and layout are reconciled. No production change made.
+
+Planning snapshot: 82f3e544e6d94ac1fce46e80f0bcdb21ddb71c13

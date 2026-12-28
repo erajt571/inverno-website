@@ -2171,3 +2171,12 @@ Planning snapshot: 4bfc61dc3f4e327ecfbe3a3f42d3d47bbb2d9edb
 - Keeping 7 local copies is a simple cap chosen for now, not the provisional 14/8/3 retention.
 
 Planning snapshot: dde86321c2e507aa093794a3272c2b0764333539
+
+## 2026-12-29 — Owner passkey setup fails: "Setup could not start" (Claude Code, open)
+
+- Live `/enrol/options` answers 403 to a deliberately wrong code (CSRF, session, web PHP 8.4.29 healthy). A Docker rehearsal with the placeholder owner answers 200 to a real code.
+- `Enrol.vue` shows the same message when the browser lacks `PublicKeyCredential.parseCreationOptionsFromJSON`; `Session.vue` and `desk/core.ts` use the same JSON methods. MDN compat data gives `toJSON` as Safari 18.4. So Studio enrolment and sign-in need iOS 18.4 or later, which no project note records.
+- The owner's screenshot looks like an older Safari; the iOS version is not yet confirmed, so this is the leading hypothesis only.
+- First step: update the iPhone. A code fallback for older browsers would need a change, review and deployment.
+
+Planning snapshot: 19c367c9b24a60f90b551d15b60976d05b529e3e

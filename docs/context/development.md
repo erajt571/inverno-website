@@ -2155,3 +2155,10 @@ Planning snapshot: 9f4cb37a5b61f41d4b718ada8e1e3b0d7b30adda
 - Open: owner passkey enrolment with `owner:access recover` (owner row exists, so `studio:enrol` refuses); no automated backups or cron; single full-privilege database user; product descriptions still carry the test-data sentence; old install and dump kept in `~/inverno-before`. Rabbie should not re-upload the earlier zip.
 
 Planning snapshot: 25e5f283b12a270c4bf5f6d4f196720e75553653
+
+## 2026-12-29 — Live library update pushed as PR #19 (Claude Code)
+
+- At Eraj's instruction, pushed `claude/dependency-advisories` at `e2e6fa8c7d8fd925bc5e59a5b4257f1fa72f60a5` and opened [PR #19](https://github.com/erajt571/inverno-website/pull/19) against `main` `1408bb4`. Only `application/composer.lock` changes.
+- This head is what `go.sh` installed on the host. Hosted CI had not reported when this was written. Not merged; independent review outstanding.
+
+Planning snapshot: 4bfc61dc3f4e327ecfbe3a3f42d3d47bbb2d9edb

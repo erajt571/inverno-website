@@ -2198,3 +2198,10 @@ Planning snapshot: 5a16cf5ec71b15275ec3e698e5e1da6ddc60936e
 - Keys in custody are three lines (`BACKUP_PUBLIC_KEY`, `BACKUP_SECRET_KEY`, `BACKUP_VERIFY_KEY`).
 
 Planning snapshot: 87d2d4e82360256f3697c673af147f4c063e3944
+
+## 2026-12-29 — First host backup verified off the server (Eraj's output)
+
+- Eraj ran the off-host check on the downloaded archive: backup `20261228191259-a470db00` verified, snapshot 2026-12-28 19:12:59 UTC, 60 tables, 702 media objects; the sealed settings copy opens. A full restore has not been rehearsed.
+- Correction to the previous entry: the first scheduled run is 03:15 server time on 2026-12-29. Server file times suggest UTC-5, so about 14:15 in Bangladesh that day. Confirm by an `OK` line in `~/backup-daily.log`.
+
+Planning snapshot: 8e9ecfa91cbbb78efd455a20bdfeee86ed702cc4

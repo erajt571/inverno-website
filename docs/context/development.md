@@ -2146,3 +2146,12 @@ Planning snapshot: bec71545fcb295eb1efe99647ce476cb6cef4a66
 - Eraj reports the three files uploaded to the host. `go.sh` not yet run.
 
 Planning snapshot: 9f4cb37a5b61f41d4b718ada8e1e3b0d7b30adda
+
+## 2026-12-29 — Demo content is live on getinverno.com (run by Eraj, checked by Claude Code)
+
+- Eraj ran `go.sh` in cPanel Terminal and reports it finished. Its output was not shared, so migration, import verification and media audit lines are not independently recorded.
+- Public checks afterwards, without sign-in: `/`, `/shop`, `/collections/line-of-sight`, `/health`, `/checkout` and Studio sign-in return 200; 12 product pages and one photo from each return 200; a campaign clip returns 200 `video/mp4`; checkout says closed; `/link`, `/.env`, `/RELEASE.json` and `/storage/logs/` return 404. No physical-device check.
+- Deployed code is expected to be local commit `e2e6fa8c7d8fd925bc5e59a5b4257f1fa72f60a5`, which is still not on GitHub, has no hosted CI and no independent review. Treat `main` `1408bb4` as differing from production by `composer.lock`.
+- Open: owner passkey enrolment with `owner:access recover` (owner row exists, so `studio:enrol` refuses); no automated backups or cron; single full-privilege database user; product descriptions still carry the test-data sentence; old install and dump kept in `~/inverno-before`. Rabbie should not re-upload the earlier zip.
+
+Planning snapshot: 25e5f283b12a270c4bf5f6d4f196720e75553653

@@ -2162,3 +2162,12 @@ Planning snapshot: 25e5f283b12a270c4bf5f6d4f196720e75553653
 - This head is what `go.sh` installed on the host. Hosted CI had not reported when this was written. Not merged; independent review outstanding.
 
 Planning snapshot: 4bfc61dc3f4e327ecfbe3a3f42d3d47bbb2d9edb
+
+## 2026-12-29 — Daily backup setup prepared and rehearsed; not yet run on the host (Claude Code)
+
+- Eraj asked for backups. `backup-setup.sh` (private, local) turns on the app's encrypted backup with the site's own database user, runs it once, and schedules one daily cron line (03:15 server time) that prunes transient rows, runs `ops:backup`, keeps the newest 7 folders and writes `~/inverno-latest-backup.tar` with the newest backup and a sealed copy of `.env`.
+- No off-host bucket. The independent copy is Eraj's manual download of that one file. Keys are generated on Eraj's PC; the recovery key never goes to the server.
+- Docker rehearsal with synthetic keys on the flat layout: first backup 60 tables, 702 media objects, about 139 MiB; cron line installed; `ops:restore --verify-only` passed off the host and the sealed settings opened. A full restore was not rehearsed.
+- Keeping 7 local copies is a simple cap chosen for now, not the provisional 14/8/3 retention.
+
+Planning snapshot: dde86321c2e507aa093794a3272c2b0764333539

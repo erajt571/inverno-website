@@ -2205,3 +2205,15 @@ Planning snapshot: 87d2d4e82360256f3697c673af147f4c063e3944
 - Correction to the previous entry: the first scheduled run is 03:15 server time on 2026-12-29. Server file times suggest UTC-5, so about 14:15 in Bangladesh that day. Confirm by an `OK` line in `~/backup-daily.log`.
 
 Planning snapshot: 8e9ecfa91cbbb78efd455a20bdfeee86ed702cc4
+
+## 2026-12-29 — Client proposal document prepared locally (Claude Code)
+
+- At Eraj's request, prepared a 15-page client proposal PDF. It is private and local (`local-only/proposal/`), not in Git. No application, host, DNS, checkout or business-policy change.
+- Product facts were taken from this record, `origin/main` `1408bb4` and unauthenticated loads of the public site. It states that checkout is closed and lists the open launch steps. Performance figures are labelled as the 2026-12-17 test-system readings.
+- Price, payment split, warranty, support times, validity and governing law are marked blanks or suggestions, not decisions. Ownership transfer on final payment, a training session and written guide, and the short agreement terms are drafts awaiting Eraj.
+- Seen on the live site: product descriptions still carry the test-data sentence, and the returns, terms and privacy pages only say to contact Inverno.
+- PR #19 is open, mergeable and its hosted check passed; it is still not merged.
+
+Planning snapshot: adfb558b17bc7a313ce69223053b80ec94f3c782
+
+Planning snapshot: adfb558b17bc7a313ce69223053b80ec94f3c782

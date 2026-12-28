@@ -2107,3 +2107,12 @@ Planning snapshot: 82f3e544e6d94ac1fce46e80f0bcdb21ddb71c13
 - Proposal, not approved: keep the current install untouched and install verified `1408bb4` by `docs/deployment.md` with a new empty database, then enrol the owner and import. No production change made.
 
 Planning snapshot: bc27aa1c680646631acc311c69e53eddc2ca69f8
+
+## 2026-12-28 — Temporary web maintenance page is still live (Claude Code)
+
+- Eraj pasted the source of `public_html/link.php`; Claude Code loaded `https://getinverno.com/link` once without a key. It returns 200 and shows the form. Nothing was submitted.
+- It is a key-protected setup page whose own comment says to delete it after setup. With the key, anyone can run migrations, empty the database while no user or order exists, and issue the first-owner enrolment code, which would give control of Studio while no owner is enrolled.
+- No sign of misuse was checked for or found: users and passkeys were zero on 2026-12-28.
+- Recommended: move it out of the web root now. Awaiting Eraj's approval; not yet done.
+
+Planning snapshot: c3d1d5afa035707587f81188062e671a6b83f384

@@ -2180,3 +2180,13 @@ Planning snapshot: dde86321c2e507aa093794a3272c2b0764333539
 - First step: update the iPhone. A code fallback for older browsers would need a change, review and deployment.
 
 Planning snapshot: 19c367c9b24a60f90b551d15b60976d05b529e3e
+
+## 2026-12-29 — Owner is signed in to Studio from a laptop (reported by Eraj)
+
+- Eraj reports she enrolled a passkey on an updated laptop and is in Studio. Not independently checked.
+- Laptop failure just before: Claude Code had told her to open `/enrol` before the code was made. `owner:access recover` deletes every session (`Emergency::recover`), so the open page was stale. Making the code first and then opening the page worked.
+- iPhone: she has not updated it (no storage space). Its code was accepted on the server but no passkey was saved, consistent with the Safari 18.4 requirement; iOS version still unconfirmed.
+- One passkey as far as known. If the laptop is lost, `owner:access recover` is the way back.
+- Still open: run `backup-setup.sh` before she edits much (no output reported yet); test-data sentence in descriptions; PR #19 review.
+
+Planning snapshot: 5a16cf5ec71b15275ec3e698e5e1da6ddc60936e

@@ -2217,3 +2217,14 @@ Planning snapshot: 8e9ecfa91cbbb78efd455a20bdfeee86ed702cc4
 Planning snapshot: adfb558b17bc7a313ce69223053b80ec94f3c782
 
 Planning snapshot: adfb558b17bc7a313ce69223053b80ec94f3c782
+
+## 2026-12-29 — Pre-project client pitch prepared locally (Claude Code)
+
+- Eraj clarified that the proposal should read as one given before the build. Prepared a new 22-page landscape PDF in `local-only/pitch/` (private, not in Git). It replaces the approach of the earlier handover-style proposal.
+- Pricing and commercial terms come from Eraj's 22 December quotation, Rev. 2. The launch payment timing, month-by-month plan and short agreement terms are drafts awaiting Eraj.
+- Screens are public store captures and the offline Studio demo, labelled as design previews with sample data. Load and last-piece checks are written as pre-launch commitments, not live-host results.
+- No application, host, DNS, checkout or business-policy change.
+
+Planning snapshot: 688f20f2572c045b85507a88b2007f8d88660c5c
+
+Planning snapshot: 688f20f2572c045b85507a88b2007f8d88660c5c

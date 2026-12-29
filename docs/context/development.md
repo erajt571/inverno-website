@@ -2228,3 +2228,14 @@ Planning snapshot: adfb558b17bc7a313ce69223053b80ec94f3c782
 Planning snapshot: 688f20f2572c045b85507a88b2007f8d88660c5c
 
 Planning snapshot: 688f20f2572c045b85507a88b2007f8d88660c5c
+
+## 2026-12-29 — Product details sheet prepared locally (Claude Code)
+
+- At Eraj's request, prepared a fill-in workbook for the 12 published pieces so the test content can be replaced before launch. It is private and local (`local-only/product-sheet/`), not in Git. No application, host, Studio data, stock, checkout or business-policy change, and the owner's Google workbook was not edited.
+- Prefilled from Eraj's 29 December export of the discovery workbook, with the source cell shown beside each value. The two sweaters without a catalogue section use the chart recorded in planning. No live test price, measurement, stock or description was carried over. Actual prices and quantities are not recorded here.
+- Still needed from the owner: prices for nine pieces; fabric and care for ten; stock for the crochet sweater and multicolour crewneck, and for one size each of the drop shoulder and pointelle; XL measurements for the pointelle; body or garment basis; photo permission; launch choice for nine pieces.
+- Flagged for the owner, not resolved: some co-ords stock rows match the bolero set and the square-neck rows match the sleeveless polo, so they may have been copied; the meaning of "Teracotta green"; two co-ords size S readings partly hidden on the chart; no black co-ords or blue polo photo; four photos carry an Instagram mark; whether the generated crochet and crewneck pictures match the real garments.
+- Categories, descriptions, photo descriptions and returns wording are drafts awaiting approval. The returns wording uses only rules already recorded in planning. Five points stay open (return condition, change-of-mind deadline, which delivery legs the customer pays, refused parcels, refund method), and the legal check is still needed.
+- Checks: 266 prefilled workbook values compared with the export, no mismatch; all 279 formulas recalculated in a separate engine without errors; every page rendered with no clipped text. Not opened in Excel or Google Sheets.
+
+Planning snapshot: 8c4ed5b342c60e5d2f73ee80404eeed7923e8671
